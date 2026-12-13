@@ -104,7 +104,8 @@ function render() {
     el.innerHTML = `<b></b><span>${t}</span>`;
     marks.append(el);
   }
-  $('progressText').textContent = `${prog} / ${total} chapters today`;
+  const allRedeemed = (st.missions || []).length > 0 && st.missions.every((m) => m.redeemed);
+  $('progressText').textContent = allRedeemed ? `${prog} / ${total} · all missions redeemed` : `${prog} / ${total} chapters today`;
 
   // Free chapters waiting across stories
   const ft = S.freeTotal || 0;
@@ -113,7 +114,7 @@ function render() {
   fe.classList.toggle('hidden', !ft);
   fe.classList.toggle('ready', se.freeSweep && ft >= at);
   fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready` +
-    (!se.freeSweep ? '' : ft >= at ? (st.running ? ' · using them now' : ' · using them on the next check') : ` · used automatically at ${at}`);
+    (allRedeemed ? ' · saved until the reset' : !se.freeSweep ? '' : ft >= at ? (st.running ? ' · using them now' : ' · using them on the next check') : ` · used automatically at ${at}`);
 
   // Phase
   let phase = 'Idle';

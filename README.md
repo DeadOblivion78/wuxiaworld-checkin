@@ -94,7 +94,7 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 | Launch at login | off |
 | Notifications | on (problems, and once a day when the missions are done) |
 | Show the reader window while it runs | off (it runs off-screen) |
-| Use free chapters once 10 are ready | on. The Today card adds up the free chapters waiting across your stories. Once they reach 10, the app reads each of those stories forward through its free chapters until its countdown starts again, so no free timer sits idle. It only ever uses the free timer, never keys or karma, and skips novels with Auto Unlock on |
+| Use free chapters once 10 are ready | on. The Today card adds up the free chapters waiting across your stories. Once they reach 10 and today's missions aren't finished, the app checks right away and uses them for the missions. It first reads the daily-rewards page, and if all missions are already redeemed it reads nothing and saves the free chapters until the reset. Free timer only, never keys or karma, and novels with Auto Unlock on are skipped |
 | Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 
 **Sign out** clears the app's browser storage and any saved login.

@@ -188,9 +188,12 @@ impl Persisted {
     pub fn free_total(&self, now: i64) -> u32 {
         self.stories.iter().map(|s| s.free_waiting(now)).sum()
     }
-    /// Enough free chapters are waiting to forward through them.
+    /// Enough free chapters are waiting to finish today's missions with them.
+    /// Never once the missions are redeemed: those chapters would earn nothing.
     pub fn sweep_due(&self, now: i64) -> bool {
-        self.settings.free_sweep && self.free_total(now) >= self.settings.free_sweep_at.max(1)
+        self.settings.free_sweep
+            && !self.status.missions_done()
+            && self.free_total(now) >= self.settings.free_sweep_at.max(1)
     }
 }
 
