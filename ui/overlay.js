@@ -10,6 +10,7 @@ function fmtDur(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 function apply(snap) {
@@ -18,33 +19,56 @@ function apply(snap) {
   const st = snap.status || {};
   const se = snap.settings || {};
   $('keys').textContent = st.keys != null ? Number(st.keys).toLocaleString() : '–';
-  const checked = st.resetAtMs && st.checkinForReset === st.resetAtMs;
-  const dot = $('dot');
-  dot.className = `dot ${st.running ? 'run' : st.halted || st.loggedIn === false ? 'warn' : checked ? 'ok' : ''}`;
-  $('headline').textContent = st.running
+
+  const done = st.resetAtMs != null && st.checkinForReset === st.resetAtMs;
+  $('checkin').className = `pill ${st.running ? 'run' : done ? 'ok' : ''}`;
+  $('checkinText').textContent = st.running
     ? st.phase || 'Working…'
-    : st.halted ? 'Halted' : st.loggedIn === false ? 'Sign in needed' : se.paused ? 'Paused' : checked ? 'Checked in' : 'Check-in pending';
-  const missions = st.missions || [];
-  const total = Math.max(1, ...missions.map((m) => m.total || m.target || 0), missions.length ? 0 : se.chapterGoal || 10);
-  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? m.total || m.target : m.progress || 0))));
+    : st.halted ? 'Halted' : st.loggedIn === false ? 'Sign in needed' : se.paused ? 'Paused'
+    : done ? `Checked in${st.checkinAtMs ? ` ${fmtTime(st.checkinAtMs)}` : ''}` : 'Check-in pending';
+  $('streak').textContent = st.streak ? `Streak ${st.streak}` : '';
+
+  // Missions, as the rewards page shows them (2/2, 5/5, 10/10).
+  const missions = st.missions && st.missions.length ? st.missions : [2, 5, 10].map((t) => ({ target: t, total: t, progress: 0 }));
+  const goalOf = (m) => m.target || m.total;
+  const total = Math.max(...missions.map(goalOf));
+  const allRedeemed = (st.missions || []).length > 0 && st.missions.every((m) => m.redeemed);
+  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? goalOf(m) : m.progress || 0))));
+  $('progNum').textContent = prog;
+  $('progTotal').textContent = total;
+  $('progressText').textContent = allRedeemed ? 'all missions redeemed' : 'chapters today';
+  $('progressText').classList.toggle('good', allRedeemed);
   $('fill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
-  const allRedeemed = missions.length > 0 && missions.every((m) => m.redeemed);
-  $('progress').textContent = allRedeemed ? `${prog}/${total} · missions redeemed` : `${prog} / ${total} chapters today`;
+  $('fill').classList.toggle('done', allRedeemed);
+  $('marks').innerHTML = missions
+    .map((m) => {
+      const t = goalOf(m);
+      const p = m.redeemed ? t : Math.min(t, m.progress || 0);
+      return `<div class="chip ${m.redeemed ? 'done' : m.canRedeem ? 'claim' : ''}"><b>${m.redeemed ? '✓' : m.canRedeem ? '★' : ''}</b><span>${p}/${t}</span></div>`;
+    })
+    .join('');
+
   const ft = snap.freeTotal || 0;
-  $('freeTotal').textContent = ft ? `${ft} free ${allRedeemed ? 'saved' : 'ready'}` : '';
-  $('freeTotal').classList.toggle('ready', !allRedeemed && !!se.freeSweep && ft >= (se.freeSweepAt || 10));
+  const fe = $('freeTotal');
+  fe.classList.toggle('hidden', !ft);
+  fe.classList.toggle('ready', !allRedeemed && !!se.freeSweep && ft >= (se.freeSweepAt || 10));
+  fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready${allRedeemed ? ' · saved until the reset' : ''}`;
+
   $('pauseBtn').textContent = se.paused ? 'Resume' : 'Pause';
   $('runBtn').disabled = !!st.running;
+  $('runBtn').textContent = st.running ? 'Running…' : 'Run now';
 
   const stories = snap.stories || [];
   $('empty').classList.toggle('hidden', stories.length > 0);
   $('list').innerHTML = stories
     .map((s, i) => {
       const status = s.chapterStatus === 'owned' ? 'owned' : s.chapterStatus === 'locked' ? (s.freeReady && !s.autoUnlockOn ? 'free' : 'locked') : '';
-      const badge = status ? status.toUpperCase() : '–';
-      return `<li class="${s.enabled ? '' : 'off'}" data-i="${i}">
-        <span class="t">${esc(s.title || s.slug)}</span><span class="b ${status}">${badge}</span>
-        <span class="c">${esc(s.chapterLabel || 'Not checked yet')}</span><span class="f" data-i="${i}"></span></li>`;
+      const badge = status === 'owned' ? 'Owned' : status === 'locked' ? 'Locked' : status === 'free' ? 'Free' : 'Not checked';
+      return `<li class="story ${s.enabled ? '' : 'off'}" title="${esc(s.title || s.slug)}">
+        <div class="s-main">
+          <div class="s-line"><span class="s-title">${esc(s.title || s.slug)}</span><span class="badge ${status}">${badge}</span></div>
+          <div class="s-line sub"><span class="s-chapter">${esc(s.chapterLabel || 'Not checked yet')}</span><span class="s-free" data-i="${i}"></span></div>
+        </div></li>`;
     })
     .join('');
   tick();
@@ -55,7 +79,7 @@ function tick() {
   const r = (S.status || {}).resetAtMs;
   $('reset').textContent = r && r > now() ? `Resets in ${fmtDur(r - now())}` : '';
   const stories = S.stories || [];
-  for (const el of document.querySelectorAll('.f')) {
+  for (const el of document.querySelectorAll('.s-free')) {
     const s = stories[+el.dataset.i];
     if (!s) continue;
     let t = '';
@@ -65,7 +89,7 @@ function tick() {
       const n = s.freeAvailable || s.freePerPeriod || 1;
       t = n > 1 ? `${n} free ready` : 'Free ready';
       ready = true;
-    } else if (s.freeAtMs && s.freeAtMs > now()) t = fmtDur(s.freeAtMs - now());
+    } else if (s.freeAtMs && s.freeAtMs > now()) t = `Free in ${fmtDur(s.freeAtMs - now())}`;
     else if (s.freeAtMs) { t = 'Free ready'; ready = true; }
     el.textContent = t;
     el.classList.toggle('ready', ready);
@@ -85,4 +109,4 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 listen('state', (e) => apply(e.payload));
 invoke('get_state').then(apply);
-setInterval(() => document.visibilityState === 'visible' && tick(), 1000);
+setInterval(tick, 1000);

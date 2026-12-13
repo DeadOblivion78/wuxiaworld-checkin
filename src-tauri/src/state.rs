@@ -122,6 +122,21 @@ pub struct Mission {
     pub can_redeem: bool,
 }
 
+impl Mission {
+    /// "Read N new chapters" always counts to N, and a redeemed one is full.
+    pub fn normalize(&mut self) {
+        if self.target > 0 {
+            self.total = self.target;
+        }
+        if self.redeemed {
+            self.progress = self.total;
+        }
+        if self.total > 0 {
+            self.progress = self.progress.min(self.total);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LogEntry {
@@ -265,8 +280,15 @@ impl AppState {
         for k in ["running", "phase", "nextTickMs"] {
             data.status.extra.remove(k);
         }
+        let mut upgraded = false;
+        for m in data.status.missions.iter_mut() {
+            m.normalize();
+        }
         if data.app_version != version {
             if path.exists() {
+                // Re-read the rewards page and stories with the new version's
+                // reader right away, instead of showing older numbers until the reset.
+                upgraded = true;
                 let old = if data.app_version.is_empty() { "old".to_string() } else { data.app_version.clone() };
                 let _ = std::fs::copy(&path, dir.join(format!("state.v{old}.json")));
             }
@@ -277,7 +299,7 @@ impl AppState {
             path,
             wake: Notify::new(),
             force_run: AtomicBool::new(false),
-            force_scan: AtomicBool::new(false),
+            force_scan: AtomicBool::new(upgraded),
         }
     }
 

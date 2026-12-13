@@ -153,13 +153,17 @@
       seen.add(target);
       const end = i + 1 < heads.length ? heads[i + 1].index : Math.min(body.length, h.index + 300);
       const seg = body.slice(h.index + h[0].length, end);
-      const prog = /(\d+)\s*\/\s*(\d+)/.exec(seg);
+      // The progress for "Read N" is the "x/N" figure. Look for it in this
+      // card's text first, then anywhere on the page, so the page's layout
+      // order can't pair a card with another card's numbers.
+      const ofN = new RegExp(`(\\d+)\\s*\\/\\s*${target}(?!\\d)`);
+      const prog = ofN.exec(seg) || ofN.exec(body) || /(\d+)\s*\/\s*(\d+)/.exec(seg);
       const btn = btns.length === heads.length ? btns[i] : cardButton(target);
       const btxt = btn ? text(btn).toUpperCase() : '';
       const redeemed = /REDEEMED|CLAIMED/.test(btxt) || (!btn && /REDEEMED|CLAIMED/i.test(seg));
       const disabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
       let progress = prog ? +prog[1] : 0;
-      const total = prog ? +prog[2] : target;
+      const total = target;
       if (redeemed) progress = Math.max(progress, total);
       out.push({
         target,

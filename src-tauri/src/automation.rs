@@ -157,6 +157,9 @@ impl Run<'_> {
             }
             if !r.missions.is_empty() {
                 s.missions = r.missions.clone();
+                for m in s.missions.iter_mut() {
+                    m.normalize();
+                }
             }
             // Period boundaries: the page says "Resets in HH:MM Hour(s)".
             // Round to the minute so repeated reads agree.

@@ -88,9 +88,10 @@ function render() {
 
   // Missions, exactly as the rewards page shows them (2/2, 5/5, 10/10).
   const missions = (st.missions && st.missions.length ? st.missions : [2, 5, 10].map((t) => ({ target: t, total: t, progress: 0 })));
-  const total = Math.max(...missions.map((m) => m.total || m.target));
+  const goalOf = (m) => m.target || m.total;
+  const total = Math.max(...missions.map(goalOf));
   const allRedeemed = (st.missions || []).length > 0 && st.missions.every((m) => m.redeemed);
-  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? m.total || m.target : m.progress || 0))));
+  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? goalOf(m) : m.progress || 0))));
   $('progNum').textContent = prog;
   $('progTotal').textContent = total;
   $('progressText').textContent = allRedeemed ? 'all missions redeemed' : 'chapters today';
@@ -100,7 +101,7 @@ function render() {
   const marks = $('marks');
   marks.innerHTML = '';
   for (const m of missions) {
-    const t = m.total || m.target;
+    const t = goalOf(m);
     const p = m.redeemed ? t : Math.min(t, m.progress || 0);
     const el = document.createElement('div');
     el.className = `chip ${m.redeemed ? 'done' : m.canRedeem ? 'claim' : ''}`;
