@@ -16,6 +16,7 @@ const S = {
   novels: {
     overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
     'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
+    'immortality-simulator': { title: 'Immortality Simulator', owned: new Set([1, 2, 3]), last: 20, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
     evil: { title: 'Evil Auto Unlock Novel', owned: new Set([1]), last: 10, cont: 1, free: 1, perPeriod: 1, autoUnlock: true },
   },
 };
@@ -50,7 +51,7 @@ function rewards() {
 
 function novel(slug) {
   const n = S.novels[slug];
-  const status = n.free > 0 ? `<span data-testid="status-text">${n.free} Free Chapter</span>` : `<span data-testid="status-text">22:33:18</span>`;
+  const status = n.free > 0 ? `<span data-testid="status-text">${n.free} Free Chapter${n.free > 1 ? 's' : ''}</span>` : `<span data-testid="status-text">22:33:18</span>`;
   return page(n.title, `<h1>${n.title}</h1>
     <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> ${status}
     <div data-testid="wait-progress" style="width: ${n.free > 0 ? 0 : 40}%"></div></div>

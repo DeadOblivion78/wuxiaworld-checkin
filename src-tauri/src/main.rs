@@ -156,6 +156,11 @@ fn should_run(d: &state::Persisted, now: i64) -> bool {
     if !in_period {
         return true; // new day (or never ran)
     }
+    // Enough free chapters are waiting: forward through them now, at most
+    // once every 30 minutes so a stubborn timer can't cause a loop.
+    if d.sweep_due(now) && s.last_sweep_ms.is_none_or(|t| now - t >= 30 * 60_000) {
+        return true;
+    }
     if s.checkin_done() && (s.missions_done() || d.stories.iter().all(|st| !st.enabled)) {
         return false;
     }
@@ -752,6 +757,41 @@ mod tests {
 #[cfg(test)]
 mod data_tests {
     use super::*;
+
+    #[test]
+    fn counts_free_chapters() {
+        let now = 1_000_000;
+        let story = |ready: bool, avail: Option<u32>, at: Option<i64>, auto: bool| state::Story {
+            slug: "s".into(),
+            enabled: true,
+            free_ready: ready,
+            free_available: avail,
+            free_per_period: Some(2),
+            free_at_ms: at,
+            auto_unlock_on: auto,
+            ..Default::default()
+        };
+        let mut d = state::Persisted::default();
+        d.stories = vec![
+            story(true, Some(2), None, false),
+            story(true, Some(1), None, false),
+            story(false, None, Some(now - 5), false), // timer ran out since the last look
+            story(false, None, Some(now + 5), false), // still counting down
+            story(true, Some(2), None, true),         // Auto Unlock on: never counted
+        ];
+        assert_eq!(d.free_total(now), 5);
+        assert!(!d.sweep_due(now));
+        d.stories.push(story(true, Some(2), None, false));
+        d.stories.push(story(true, Some(2), None, false));
+        d.stories.push(story(true, Some(1), None, false));
+        assert_eq!(d.free_total(now), 10);
+        assert!(d.sweep_due(now));
+        d.settings.free_sweep = false;
+        assert!(!d.sweep_due(now));
+        // Older files without the new settings get them switched on.
+        let old: state::Settings = serde_json::from_str(r#"{"intervalValue":5}"#).unwrap();
+        assert!(old.free_sweep && old.free_sweep_at == 10);
+    }
 
     #[test]
     fn keeps_data_across_versions() {

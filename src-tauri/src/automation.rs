@@ -13,7 +13,7 @@ use crate::bridge::{build_site_window, js_str, Site, SITE};
 use crate::state::{self, now_ms, Mission, Story};
 use serde::Deserialize;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const SECS: fn(u64) -> Duration = Duration::from_secs;
 
@@ -60,6 +60,7 @@ struct Free {
     period_hours: Option<u32>,
     countdown_ms: Option<i64>,
     ready: bool,
+    available: Option<u32>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -115,6 +116,8 @@ struct Run<'a> {
     app: &'a AppHandle,
     site: Site,
     keys: Option<u64>,
+    /// Free chapters opened this run.
+    freed: u32,
     dwell: Duration,
 }
 
@@ -253,7 +256,12 @@ impl Run<'_> {
         };
         let at = free.countdown_ms.map(|ms| now_ms() + ms);
         let ready = free.ready;
+        let (per, avail) = (free.per_period, free.available);
         self.set_story(slug, |s| {
+            if per.is_some() {
+                s.free_per_period = per;
+            }
+            s.free_available = if ready { avail.or(per) } else { Some(0) };
             if !title.is_empty() {
                 s.title = title;
             }
@@ -264,10 +272,18 @@ impl Run<'_> {
     }
 
     /// Read up to `need` chapters of one story, in order. Returns chapters read.
-    async fn read_story(&mut self, story: &Story, need: u32, resume: bool, scan_only: bool) -> Result<u32, String> {
+    /// With `sweep`, keeps going past `need` until the story's waiting free
+    /// chapters are used up and its countdown starts again.
+    async fn read_story(&mut self, story: &Story, need: u32, resume: bool, scan_only: bool, sweep: bool) -> Result<u32, String> {
         let slug = story.slug.clone();
         let novel = self.novel(&slug).await?;
         self.apply_free(&slug, &novel);
+        let mut free_left = if sweep && !scan_only && novel.free.ready {
+            novel.free.available.filter(|&n| n > 0).or(novel.free.per_period).unwrap_or(1)
+        } else {
+            0
+        };
+        let max_steps = need + 6 + if free_left > 0 { 25 } else { 0 };
 
         // A start chapter the user picked wins over the site's Continue Reading.
         let start = if resume || story.pinned_start { story.chapter_url.clone() } else { None };
@@ -285,7 +301,7 @@ impl Run<'_> {
         let mut read = 0u32;
         let mut free_attempted = false;
         let mut steps = 0;
-        while (read < need || scan_only) && steps < need + 6 {
+        while (read < need || scan_only || free_left > 0) && steps < max_steps {
             steps += 1;
             let ch = self.chapter(&slug, &url).await?;
             if ch.blocked_unlock_attempts > 0 {
@@ -388,6 +404,8 @@ impl Run<'_> {
                 self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
                 break;
             }
+            self.freed += 1;
+            free_left = free_left.saturating_sub(1);
             // Loop again: the chapter is now owned and gets read normally.
         }
 
@@ -474,7 +492,7 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     };
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
-    let mut run = Run { app, site, keys: None, dwell: SECS(dwell) };
+    let mut run = Run { app, site, keys: None, freed: 0, dwell: SECS(dwell) };
     let out = run_inner(&mut run, mode, goal).await;
     run.site.close();
     out
@@ -518,11 +536,22 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     .filter(|s| s.enabled)
     .collect();
 
+    // Enough free chapters waiting across stories? Then after the missions,
+    // forward through each story's free chapters so its countdown restarts.
+    let sweep = mode == Mode::Full && {
+        let st = app.state::<state::AppState>();
+        let d = st.data.lock().unwrap();
+        d.sweep_due(state::now_ms())
+    };
+    if sweep {
+        state::update(app, |d| d.status.last_sweep_ms = Some(state::now_ms()));
+    }
+
     let mut total_read = 0;
     if mode == Mode::Scan {
         for (i, st) in stories.iter().enumerate() {
             state::set_phase(app, Some(&format!("Checking stories {}/{}", i + 1, stories.len())));
-            if let Err(e) = run.read_story(st, 0, true, true).await {
+            if let Err(e) = run.read_story(st, 0, true, true, false).await {
                 run.warn(format!("{}: {e}", st.title_or_slug()));
             }
         }
@@ -548,7 +577,7 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
                     continue;
                 }
                 state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
-                match run.read_story(&st, need, round > 0, false).await {
+                match run.read_story(&st, need, round > 0, false, false).await {
                     Ok(n) => {
                         need = need.saturating_sub(n);
                         read_round += n;
@@ -568,6 +597,37 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
             }
             if read_round == 0 {
                 break;
+            }
+        }
+    }
+
+    if sweep {
+        let fresh: Vec<Story> = {
+            let s = state::snapshot(app);
+            serde_json::from_value::<Vec<Story>>(s["stories"].clone()).unwrap_or_default()
+        };
+        let now = state::now_ms();
+        let ready: Vec<Story> = fresh.into_iter().filter(|s| s.free_waiting(now) > 0).collect();
+        if !ready.is_empty() {
+            run.log(format!("{} free chapters waiting, forwarding through them", ready.iter().map(|s| s.free_waiting(now)).sum::<u32>()));
+        }
+        for st in ready.iter() {
+            state::set_phase(app, Some(&format!("Using free chapters: {}", st.title_or_slug())));
+            match run.read_story(st, 0, true, false, true).await {
+                Ok(n) => total_read += n,
+                Err(e) if e.contains("Key balance") || e.contains("halting") => return Outcome::Halted(e),
+                Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
+            }
+        }
+        // Reading may have finished more missions.
+        if run.freed > 0 || total_read > 0 {
+            state::set_phase(app, Some("Redeeming rewards"));
+            match run.redeem_all().await {
+                Ok((after, n)) => {
+                    redeemed += n;
+                    r = after;
+                }
+                Err(e) => run.warn(e),
             }
         }
     }
@@ -593,9 +653,10 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
         "Stories refreshed".to_string()
     } else {
         format!(
-            "{} · {progress}/{total} chapters{}{}{gained}",
+            "{} · {progress}/{total} chapters{}{}{}{gained}",
             if checked { "Checked in" } else { "Check-in not confirmed yet" },
             if total_read > 0 { format!(" (read {total_read})") } else { String::new() },
+            if run.freed > 0 { format!(" · {} free unlocked", run.freed) } else { String::new() },
             if redeemed > 0 { format!(" · redeemed {redeemed}") } else { String::new() },
         )
     };

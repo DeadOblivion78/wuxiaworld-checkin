@@ -257,6 +257,8 @@
       countdownMs: ready ? null : countdownMs,
       width,
       ready,
+      // How many free chapters are waiting right now.
+      available: freeNow ? +freeNow[1] : ready ? (perM ? +perM[1] : 1) : 0,
     };
   }
 
