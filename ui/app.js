@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 let S = null; // latest snapshot
 let skew = 0; // backend clock minus local clock
 let editingSettings = false;
+let editing = null; // slug whose start-chapter editor is open
 
 const pad = (n) => String(n).padStart(2, '0');
 function fmtDur(ms) {
@@ -61,7 +62,7 @@ function render() {
     b.append(btn);
   } else if (st.loggedIn === false) {
     b.className = 'banner warn';
-    b.append(Object.assign(document.createElement('span'), { textContent: 'Sign in to Wuxiaworld to start checking in.' }));
+    b.append(Object.assign(document.createElement('span'), { textContent: st.loginNote || 'Sign in to Wuxiaworld to start checking in.' }));
     const btn = Object.assign(document.createElement('button'), { className: 'primary', textContent: 'Sign in' });
     btn.onclick = () => call('sign_in');
     b.append(btn);
@@ -117,6 +118,8 @@ function render() {
 }
 
 function renderStories(stories) {
+  // Don't redraw under the user's typing.
+  if (editing && document.activeElement && document.activeElement.classList.contains('s-edit-input')) return;
   const ul = $('stories');
   ul.innerHTML = '';
   $('emptyStories').classList.toggle('hidden', stories.length > 0);
@@ -130,8 +133,36 @@ function renderStories(stories) {
     badge.className = `badge ${status}`;
     badge.textContent = status === 'owned' ? 'Owned' : status === 'locked' ? 'Locked' : status === 'free' ? 'Free' : 'Not checked';
     const ch = li.querySelector('.s-chapter');
-    ch.textContent = s.chapterLabel || '';
-    ch.title = s.chapterLabel || '';
+    ch.textContent = s.chapterLabel || 'Continue Reading';
+    if (s.pinnedStart) {
+      const pin = Object.assign(document.createElement('span'), { className: 'pin', textContent: ' · your pick' });
+      ch.append(pin);
+    }
+    ch.title = 'Change where this story starts';
+    const form = li.querySelector('.s-edit');
+    const input = li.querySelector('.s-edit-input');
+    const openEdit = () => {
+      editing = s.slug;
+      form.classList.remove('hidden');
+      input.value = s.pinnedStart && s.chapterUrl ? s.chapterUrl : '';
+      input.focus();
+    };
+    const closeEdit = () => { editing = null; form.classList.add('hidden'); };
+    if (editing === s.slug) { form.classList.remove('hidden'); }
+    ch.onclick = openEdit;
+    li.querySelector('.s-pencil').onclick = openEdit;
+    li.querySelector('.s-cancel').onclick = closeEdit;
+    li.querySelector('.s-follow').onclick = async () => {
+      const msg = await call('set_story_start', { slug: s.slug, input: null });
+      closeEdit();
+      flash(msg, 'warn');
+    };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = await call('set_story_start', { slug: s.slug, input: input.value });
+      closeEdit();
+      flash(msg, 'warn');
+    };
     const free = li.querySelector('.s-free');
     free.dataset.at = s.freeAtMs || '';
     free.dataset.info = s.freeInfo || '';
@@ -157,6 +188,7 @@ function renderSettings() {
   $('launchAtLogin').checked = se.launchAtLogin;
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
+  for (const b of document.querySelectorAll('#appMode button')) b.classList.toggle('on', b.dataset.mode === (se.appMode || 'tray'));
   const st = S.status;
   $('acct').textContent = st.loggedIn ? (st.userName ? `Signed in as ${st.userName}` : 'Signed in') : 'Not signed in';
   $('signOutBtn').classList.toggle('hidden', !st.loggedIn);
@@ -226,8 +258,9 @@ $('addForm').onsubmit = async (e) => {
   e.preventDefault();
   const v = $('addInput').value.trim();
   if (!v) return;
-  await call('add_story', { input: v, title: null });
+  const msg = await call('add_story', { input: v, title: null });
   $('addInput').value = '';
+  if (msg) flash(msg, 'warn');
 };
 
 function saveSettings(patch) {
@@ -251,6 +284,9 @@ for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogi
   el.addEventListener('change', () => saveSettings(readSettingsForm()));
 }
 
+for (const b of document.querySelectorAll('#appMode button')) {
+  b.onclick = () => saveSettings({ appMode: b.dataset.mode });
+}
 $('signInBtn').onclick = () => call('sign_in');
 $('signOutBtn').onclick = () => call('sign_out');
 $('credSave').onclick = async () => {
@@ -261,7 +297,7 @@ $('credSave').onclick = async () => {
 $('credClear').onclick = () => call('clear_credentials');
 $('quitBtn').onclick = () => call('quit');
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') invoke('hide_popup');
+  if (e.key === 'Escape' && S && S.settings.appMode !== 'window') invoke('hide_popup');
 });
 
 // -------------------------------------------------------------------- boot --

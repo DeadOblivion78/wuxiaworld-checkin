@@ -269,7 +269,9 @@ impl Run<'_> {
         let novel = self.novel(&slug).await?;
         self.apply_free(&slug, &novel);
 
-        let start = if resume { story.chapter_url.clone() } else { None };
+        // A start chapter the user picked wins over the site's Continue Reading.
+        let start = if resume || story.pinned_start { story.chapter_url.clone() } else { None };
+        let resume = resume || (story.pinned_start && start.is_some());
         let Some(mut url) = start.or(novel.continue_url.clone()) else {
             self.set_story(&slug, |s| s.note = Some("Couldn't find a Continue Reading chapter".into()));
             self.warn(format!("{}: no Continue Reading link found", story.title_or_slug()));
@@ -428,7 +430,20 @@ async fn ensure_login(app: &AppHandle, site: &mut Site) -> Result<bool, String> 
             SECS(30),
         )
         .await?;
-    site.wait_load(SECS(40)).await;
+    let after = site.wait_load(SECS(40)).await;
+    // Still on the login server: it wants something we can't type for you,
+    // like an authenticator code. Leave that to a manual sign-in.
+    if after.contains("identity.") || after.to_lowercase().contains("/account/login") {
+        state::log(
+            app,
+            "warn",
+            "Wuxiaworld asked for more than the saved login (probably your authenticator code). Click Sign in to finish it.",
+        );
+        state::update(app, |d| {
+            d.status.login_note = Some("Wuxiaworld wants your authenticator code. Sign in to finish.".into())
+        });
+        return Ok(false);
+    }
     site.goto(&format!("{}/", *SITE)).await?;
     let st: LoginState = site.call("return await __ww.waitLogin(10000)", SECS(25)).await?;
     if st.logged_in {

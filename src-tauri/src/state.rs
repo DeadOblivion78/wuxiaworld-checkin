@@ -31,6 +31,8 @@ pub struct Settings {
     pub show_reader: bool,
     pub auto_relogin: bool,
     pub paused: bool,
+    /// "tray" (popup by the tray icon) or "window" (regular app window).
+    pub app_mode: String,
 }
 
 impl Default for Settings {
@@ -45,11 +47,16 @@ impl Default for Settings {
             show_reader: false,
             auto_relogin: false,
             paused: false,
+            app_mode: "tray".into(),
         }
     }
 }
 
 impl Settings {
+    pub fn window_mode(&self) -> bool {
+        self.app_mode == "window"
+    }
+
     pub fn interval(&self) -> Duration {
         let mult = match self.interval_unit.as_str() {
             "seconds" => 1,
@@ -77,6 +84,9 @@ pub struct Story {
     /// When the next free chapter unlocks (unix ms), if counting down.
     pub free_at_ms: Option<i64>,
     pub auto_unlock_on: bool,
+    /// The user chose the start chapter: follow the app's own position
+    /// instead of the site's Continue Reading.
+    pub pinned_start: bool,
     pub note: Option<String>,
     pub read_today: u32,
     pub checked_at_ms: Option<i64>,
@@ -118,6 +128,8 @@ pub struct Status {
     pub next_attempt_ms: Option<i64>,
     /// Set by the key-balance tripwire. Automation stays off until cleared.
     pub halted: Option<String>,
+    /// Why signing in needs the user (e.g. an authenticator code).
+    pub login_note: Option<String>,
     pub log: Vec<LogEntry>,
     #[serde(skip_deserializing)]
     pub running: bool,

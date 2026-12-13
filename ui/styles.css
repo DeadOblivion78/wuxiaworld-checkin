@@ -98,7 +98,14 @@ input:focus, select:focus { border-color: var(--accent); }
 .s-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .s-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-meta { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.s-chapter { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-chapter { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 4px; margin-left: -4px; border-radius: 5px; text-align: left; min-width: 0; }
+.s-chapter:hover { background: var(--panel-2); color: var(--text); }
+.s-chapter .pin { color: var(--accent-2); }
+.s-edit { display: grid; gap: 6px; margin-top: 4px; }
+.s-edit input { width: 100%; }
+.seg { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+.seg button { padding: 5px 12px; border-radius: 7px; color: var(--muted); }
+.seg button.on { background: var(--accent); color: #fff; font-weight: 600; }
 .badge { flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: .3px; padding: 2px 7px; border-radius: 6px; background: var(--panel-2); color: var(--muted); text-transform: uppercase; }
 .badge.owned { background: rgba(52,211,153,.14); color: var(--good); }
 .badge.locked { background: rgba(139,147,167,.14); color: var(--muted); }
@@ -138,3 +145,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .log time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .log .warn { color: var(--warn); }
 .log .error { color: var(--bad); }
+.panel { overflow-x: hidden; }
+.s-edit .row { flex-wrap: wrap; gap: 6px; }
+.s-edit button { padding: 5px 10px; }
+.s-edit .link { padding: 2px 0; }
