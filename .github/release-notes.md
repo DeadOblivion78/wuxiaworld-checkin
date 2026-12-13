@@ -1,0 +1,14 @@
+Tray app (Windows) / menu bar app (macOS) that does the daily Wuxiaworld check-in and the 2 / 5 / 10 chapter missions in the background, then redeems the keys. It never spends keys or karma.
+
+## Download
+
+- **Windows:** the `-setup.exe` (or the `.msi`). Windows 10/11 already have the WebView2 runtime it needs.
+- **macOS (Apple Silicon and Intel):** the `.dmg`. The app isn't signed, so the first time right-click it in Applications → **Open** → **Open**.
+
+## First run
+
+1. Click **Sign in** in the popup and log in to Wuxiaworld in the window that opens.
+2. Add stories by pasting a novel link, or use **Import from bookmarks**.
+3. Leave it in the tray. It checks on the interval you set and does the rest.
+
+See the README for how it works and the safety rules that keep it from spending keys.
