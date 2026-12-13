@@ -3,11 +3,13 @@
   "identifier": "popup",
   "description": "The tray popup (local UI only).",
   "windows": [
-    "popup"
+    "popup",
+    "overlay"
   ],
   "permissions": [
     "core:default",
     "allow-get-state",
+    "allow-overlay-action",
     "allow-save-settings",
     "allow-add-story",
     "allow-remove-story",
