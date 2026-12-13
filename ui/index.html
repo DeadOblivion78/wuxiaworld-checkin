@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wuxiaworld Check-In</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="top" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 12h9M17 12v3M20 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <div>
+          <div class="title">Check-In</div>
+          <div class="sub" id="who">Not signed in</div>
+        </div>
+      </div>
+      <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
+    </header>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <section class="today">
+      <div class="row between">
+        <div class="pill" id="checkin"><span class="dot"></span><span id="checkinText">Check-in pending</span></div>
+        <div class="muted small" id="streak"></div>
+      </div>
+      <div class="missions">
+        <div class="track"><div class="fill" id="fill"></div></div>
+        <div class="marks" id="marks"></div>
+      </div>
+      <div class="row between small muted">
+        <span id="progressText">0 / 10 chapters today</span>
+        <span id="reset"></span>
+      </div>
+      <div class="row between status-row">
+        <span class="small" id="phase">Idle</span>
+        <div class="row gap">
+          <button class="ghost" id="pauseBtn" title="Pause or resume automation">Pause</button>
+          <button class="primary" id="runBtn">Run now</button>
+        </div>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="stories">Stories</button>
+      <button class="tab" data-tab="settings">Settings</button>
+      <button class="tab" data-tab="activity">Activity</button>
+    </nav>
+
+    <section class="panel" id="tab-stories">
+      <form class="add" id="addForm">
+        <input id="addInput" placeholder="Paste a novel link or slug" autocomplete="off" spellcheck="false" />
+        <button class="primary" type="submit">Add</button>
+      </form>
+      <div class="row between small">
+        <button class="link" id="importBtn">Import from bookmarks</button>
+        <button class="link" id="scanBtn">Refresh</button>
+      </div>
+      <ul class="stories" id="stories"></ul>
+      <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order, from where you left off.</p>
+    </section>
+
+    <section class="panel hidden" id="tab-settings">
+      <div class="field">
+        <label>Check every</label>
+        <div class="row gap">
+          <input type="number" min="1" id="intervalValue" class="num" />
+          <select id="intervalUnit">
+            <option value="seconds">seconds</option>
+            <option value="minutes">minutes</option>
+            <option value="hours">hours</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Seconds on each chapter</label>
+        <input type="number" min="1" max="120" id="dwellSeconds" class="num" />
+      </div>
+      <label class="toggle"><span>Launch at login</span><input type="checkbox" id="launchAtLogin" /><i></i></label>
+      <label class="toggle"><span>Notifications</span><input type="checkbox" id="notifications" /><i></i></label>
+      <label class="toggle"><span>Show the reader window while it runs</span><input type="checkbox" id="showReader" /><i></i></label>
+
+      <div class="group">
+        <div class="group-title">Account</div>
+        <div class="row between">
+          <span class="small" id="acct">Not signed in</span>
+          <div class="row gap">
+            <button class="ghost" id="signInBtn">Sign in</button>
+            <button class="ghost danger hidden" id="signOutBtn">Sign out</button>
+          </div>
+        </div>
+        <details class="creds" id="credsBox">
+          <summary>Sign back in automatically</summary>
+          <p class="muted small">Optional. Saved only in your system keychain, used if Wuxiaworld logs you out.</p>
+          <div id="credsForm">
+            <input id="credUser" placeholder="Email or username" autocomplete="off" spellcheck="false" />
+            <input id="credPass" type="password" placeholder="Password" autocomplete="off" />
+            <button class="primary" id="credSave">Save to keychain</button>
+          </div>
+          <div id="credsSaved" class="row between hidden">
+            <span class="small">Saved in keychain</span>
+            <button class="ghost danger" id="credClear">Remove</button>
+          </div>
+        </details>
+      </div>
+
+      <div class="group safety">
+        <div class="group-title">Safety</div>
+        <p class="small muted">This app never spends keys or karma. It only reads chapters you own or that a story's free timer unlocks, and it stops if your key balance ever drops.</p>
+      </div>
+      <div class="row between foot">
+        <span class="muted small" id="version"></span>
+        <button class="ghost danger" id="quitBtn">Quit</button>
+      </div>
+    </section>
+
+    <section class="panel hidden" id="tab-activity">
+      <ul class="log" id="log"></ul>
+    </section>
+  </main>
+  <template id="storyTpl">
+    <li class="story">
+      <div class="s-main">
+        <div class="s-title"></div>
+        <div class="s-meta">
+          <span class="badge"></span>
+          <span class="s-chapter"></span>
+        </div>
+        <div class="s-free small"></div>
+        <div class="s-note small"></div>
+      </div>
+      <div class="s-actions">
+        <label class="toggle mini" title="Read this story"><input type="checkbox" class="s-enabled" /><i></i></label>
+        <div class="s-more">
+          <button class="icon s-up" title="Move up">↑</button>
+          <button class="icon s-remove" title="Remove">×</button>
+        </div>
+      </div>
+    </li>
+  </template>
+  <script src="app.js"></script>
+</body>
+</html>

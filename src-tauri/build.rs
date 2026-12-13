@@ -1,0 +1,29 @@
+// Every app command is listed so each gets an ACL permission. The popup's
+// capability grants the UI commands; the Wuxiaworld pages in the reader and
+// sign-in windows get only `automation_report` (capabilities/wuxiaworld.json).
+const COMMANDS: &[&str] = &[
+    "automation_report",
+    "get_state",
+    "save_settings",
+    "add_story",
+    "remove_story",
+    "set_story_enabled",
+    "move_story",
+    "run_now",
+    "refresh_stories",
+    "clear_halt",
+    "sign_in",
+    "sign_out",
+    "save_credentials",
+    "clear_credentials",
+    "import_bookmarks",
+    "hide_popup",
+    "quit",
+];
+
+fn main() {
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("failed to run tauri-build");
+}

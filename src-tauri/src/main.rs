@@ -1,0 +1,531 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod automation;
+mod bridge;
+mod creds;
+mod state;
+
+use automation::{Mode, Outcome};
+use state::{now_ms, AppState, Story};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_notification::NotificationExt;
+
+const POPUP_W: f64 = 380.0;
+const POPUP_H: f64 = 600.0;
+
+// ------------------------------------------------------------------ popup --
+
+fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.destroy();
+        return;
+    }
+    show_popup(app, anchor);
+}
+
+fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.set_focus();
+        return;
+    }
+    let Ok(win) = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into()))
+        .title("Wuxiaworld Check-In")
+        .inner_size(POPUP_W, POPUP_H)
+        .resizable(false)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(true)
+        .build()
+    else {
+        return;
+    };
+
+    // Place it next to the tray icon, kept on screen.
+    if let (Some(rect), Ok(Some(mon))) = (anchor, win.current_monitor()) {
+        let scale = mon.scale_factor();
+        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
+        let size: tauri::PhysicalSize<f64> = rect.size.to_physical(scale);
+        let (w, h) = (POPUP_W * scale, POPUP_H * scale);
+        let m_pos = mon.position();
+        let m_size = mon.size();
+        let (mx, my) = (m_pos.x as f64, m_pos.y as f64);
+        let (mw, mh) = (m_size.width as f64, m_size.height as f64);
+        let mut x = pos.x + size.width / 2.0 - w / 2.0;
+        // Tray at the top of the screen (macOS menu bar) → below it; otherwise above.
+        let mut y = if pos.y < my + mh / 2.0 { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
+        x = x.clamp(mx + 8.0, mx + mw - w - 8.0);
+        y = y.clamp(my + 8.0, my + mh - h - 8.0);
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = win.center();
+    }
+
+    let app2 = app.clone();
+    win.on_window_event(move |e| {
+        if let WindowEvent::Focused(false) = e {
+            // Close on click-away; destroying it frees the webview's memory.
+            let app3 = app2.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if let Some(w) = app3.get_webview_window("popup") {
+                    if !w.is_focused().unwrap_or(false) {
+                        let _ = w.destroy();
+                    }
+                }
+            });
+        }
+    });
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+// ---------------------------------------------------------- notifications --
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let on = app.state::<AppState>().data.lock().unwrap().settings.notifications;
+    if on {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+// -------------------------------------------------------------- scheduler --
+
+fn should_run(d: &state::Persisted, now: i64) -> bool {
+    let s = &d.status;
+    if d.settings.paused || s.halted.is_some() || s.running {
+        return false;
+    }
+    if s.logged_in == Some(false) && !(d.settings.auto_relogin && creds::has()) {
+        return false; // waiting for the user to sign in
+    }
+    let in_period = s.reset_at_ms.is_some_and(|r| now < r);
+    if !in_period {
+        return true; // new day (or never ran)
+    }
+    if s.checkin_done() && (s.missions_done() || d.stories.iter().all(|st| !st.enabled)) {
+        return false;
+    }
+    now >= s.next_attempt_ms.unwrap_or(0)
+}
+
+/// When to try again if today's work isn't finished.
+fn next_attempt(d: &state::Persisted, now: i64) -> Option<i64> {
+    let s = &d.status;
+    let reset = s.reset_at_ms.unwrap_or(now + 3_600_000);
+    if !s.checkin_done() {
+        return Some((now + 30 * 60_000).min(reset + 60_000));
+    }
+    if s.missions_done() {
+        return Some(reset + 60_000);
+    }
+    let soonest_free = d
+        .stories
+        .iter()
+        .filter(|st| st.enabled && !st.auto_unlock_on)
+        .filter_map(|st| if st.free_ready { Some(now + 30 * 60_000) } else { st.free_at_ms })
+        .filter(|&t| t > now)
+        .min();
+    Some(match soonest_free {
+        Some(t) => (t + 90_000).min(reset + 60_000),
+        None => (now + 3 * 3_600_000).min(reset + 60_000),
+    })
+}
+
+async fn do_run(app: &AppHandle, mode: Mode) {
+    state::update(app, |d| {
+        d.status.running = true;
+        d.status.phase = Some("Starting".into());
+    });
+    let outcome = automation::run(app, mode).await;
+    let now = now_ms();
+    let (title, body, level) = match &outcome {
+        Outcome::Done(m) => ("Wuxiaworld Check-In", m.clone(), "info"),
+        Outcome::NeedsLogin => (
+            "Sign in needed",
+            "Open the tray popup and sign in to Wuxiaworld so the daily check-in can continue.".to_string(),
+            "warn",
+        ),
+        Outcome::Halted(m) => ("Automation halted", m.clone(), "error"),
+    };
+    state::log(app, level, body.clone());
+    let notify_it = state::update(app, |d| {
+        d.status.running = false;
+        d.status.phase = None;
+        d.status.last_run_ms = Some(now);
+        d.status.last_result = Some(body.clone());
+        if let Outcome::Halted(m) = &outcome {
+            d.status.halted = Some(m.clone());
+        }
+        // Reset per-story daily counters when a new period starts.
+        d.status.next_attempt_ms = next_attempt(d, now);
+        // Notify on problems always, on success once per day.
+        !matches!(outcome, Outcome::Done(_)) || (mode == Mode::Full && d.status.missions_done())
+    });
+    if notify_it {
+        notify(app, title, &body);
+    }
+}
+
+async fn scheduler(app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut first = true;
+    loop {
+        let st = app.state::<AppState>();
+        let interval = st.data.lock().unwrap().settings.interval();
+        if !first {
+            state::update(&app, |d| d.status.next_tick_ms = Some(now_ms() + interval.as_millis() as i64));
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = st.wake.notified() => {}
+            }
+        }
+        first = false;
+        let forced = st.force_run.swap(false, Ordering::SeqCst);
+        let scan = st.force_scan.swap(false, Ordering::SeqCst);
+        let now = now_ms();
+        let (go, new_period) = {
+            let d = st.data.lock().unwrap();
+            let new_period = d.status.reset_at_ms.is_some_and(|r| now >= r);
+            (forced || should_run(&d, now), new_period)
+        };
+        if new_period {
+            state::update(&app, |d| {
+                for s in d.stories.iter_mut() {
+                    s.read_today = 0;
+                }
+            });
+        }
+        if go {
+            do_run(&app, Mode::Full).await;
+        } else if scan {
+            do_run(&app, Mode::Scan).await;
+        }
+    }
+}
+
+// --------------------------------------------------------------- sign-in --
+
+fn open_login(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("login") {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    if let Some(p) = app.get_webview_window("popup") {
+        let _ = p.destroy();
+    }
+    let win = bridge::build_site_window(app, "login", &format!("{}/", *bridge::SITE), "Sign in to Wuxiaworld", true, false)
+        .map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut site = bridge::Site::new(win);
+        // Watch page loads until the user is signed in or closes the window.
+        for _ in 0..400 {
+            if !bridge::window_exists(&app, "login") {
+                return;
+            }
+            let url = site.wait_load(Duration::from_secs(3)).await;
+            if !url.is_empty() && !url.starts_with(bridge::SITE.as_str()) {
+                continue;
+            }
+            #[derive(serde::Deserialize, Default)]
+            #[serde(default, rename_all = "camelCase")]
+            struct L {
+                logged_in: bool,
+                user_name: Option<String>,
+            }
+            if let Ok(l) = site.call::<L>("return __ww.loginState()", Duration::from_secs(5)).await {
+                if l.logged_in {
+                    state::update(&app, |d| {
+                        d.status.logged_in = Some(true);
+                        d.status.user_name = l.user_name.clone();
+                    });
+                    state::log(&app, "info", format!("Signed in as {}", l.user_name.unwrap_or_default()));
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    site.close();
+                    app.state::<AppState>().request_run(false);
+                    return;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+// --------------------------------------------------------------- commands --
+
+#[tauri::command]
+fn get_state(app: AppHandle) -> serde_json::Value {
+    state::snapshot(&app)
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), String> {
+    let autostart = settings.launch_at_login;
+    state::update(&app, |d| d.settings = settings);
+    let al = app.autolaunch();
+    let _ = if autostart { al.enable() } else { al.disable() };
+    app.state::<AppState>().wake.notify_one();
+    Ok(())
+}
+
+fn parse_slug(input: &str) -> Option<String> {
+    let t = input.trim().trim_end_matches('/');
+    let slug = if let Some(i) = t.find("/novel/") {
+        t[i + 7..].split(['/', '?', '#']).next().unwrap_or("")
+    } else {
+        t
+    };
+    let ok = !slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| slug.to_lowercase())
+}
+
+#[tauri::command]
+fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<(), String> {
+    let slug = parse_slug(&input).ok_or("Paste a novel link like wuxiaworld.com/novel/overgeared")?;
+    let added = state::update(&app, |d| {
+        if d.stories.iter().any(|s| s.slug == slug) {
+            return false;
+        }
+        d.stories.push(Story {
+            title: title.unwrap_or_default(),
+            slug: slug.clone(),
+            enabled: true,
+            chapter_status: "unknown".into(),
+            ..Default::default()
+        });
+        true
+    });
+    if !added {
+        return Err("That story is already in the list".into());
+    }
+    app.state::<AppState>().request_run(true);
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_story(app: AppHandle, slug: String) {
+    state::update(&app, |d| d.stories.retain(|s| s.slug != slug));
+}
+
+#[tauri::command]
+fn set_story_enabled(app: AppHandle, slug: String, enabled: bool) {
+    state::update(&app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            s.enabled = enabled;
+        }
+    });
+}
+
+#[tauri::command]
+fn move_story(app: AppHandle, slug: String, up: bool) {
+    state::update(&app, |d| {
+        if let Some(i) = d.stories.iter().position(|s| s.slug == slug) {
+            let j = if up { i.checked_sub(1) } else { (i + 1 < d.stories.len()).then_some(i + 1) };
+            if let Some(j) = j {
+                d.stories.swap(i, j);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn run_now(app: AppHandle) {
+    state::update(&app, |d| d.status.next_attempt_ms = None);
+    app.state::<AppState>().request_run(false);
+}
+
+#[tauri::command]
+fn refresh_stories(app: AppHandle) {
+    app.state::<AppState>().request_run(true);
+}
+
+#[tauri::command]
+fn clear_halt(app: AppHandle) {
+    state::update(&app, |d| d.status.halted = None);
+    state::log(&app, "info", "Halt cleared by you");
+}
+
+#[tauri::command]
+fn sign_in(app: AppHandle) -> Result<(), String> {
+    open_login(&app)
+}
+
+#[tauri::command]
+async fn sign_out(app: AppHandle) -> Result<(), String> {
+    let _guard = automation::WORKER_LOCK.lock().await;
+    let win = bridge::build_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true)
+        .map_err(|e| e.to_string())?;
+    let res = win.clear_all_browsing_data().map_err(|e| e.to_string());
+    let _ = win.destroy();
+    creds::clear();
+    state::update(&app, |d| {
+        d.status.logged_in = Some(false);
+        d.status.user_name = None;
+        d.settings.auto_relogin = false;
+    });
+    state::log(&app, "info", "Signed out and cleared the saved session");
+    res
+}
+
+#[tauri::command]
+fn save_credentials(app: AppHandle, username: String, password: String) -> Result<(), String> {
+    if username.trim().is_empty() || password.is_empty() {
+        return Err("Enter both your email/username and password".into());
+    }
+    creds::set(&creds::Credentials { username: username.trim().into(), password })?;
+    state::update(&app, |d| d.settings.auto_relogin = true);
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_credentials(app: AppHandle) {
+    creds::clear();
+    state::update(&app, |d| d.settings.auto_relogin = false);
+}
+
+#[tauri::command]
+async fn import_bookmarks(app: AppHandle) -> Result<u32, String> {
+    let items = automation::import_bookmarks(&app).await?;
+    let added = state::update(&app, |d| {
+        let mut n = 0;
+        for it in items {
+            if !d.stories.iter().any(|s| s.slug == it.slug) {
+                d.stories.push(Story {
+                    slug: it.slug,
+                    title: it.title,
+                    enabled: false,
+                    chapter_status: "unknown".into(),
+                    ..Default::default()
+                });
+                n += 1;
+            }
+        }
+        n
+    });
+    Ok(added)
+}
+
+#[tauri::command]
+fn hide_popup(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.destroy();
+    }
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+// ------------------------------------------------------------------- main --
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popup(app, None)))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let path = app.path().app_data_dir()?.join("state.json");
+            app.manage(AppState::load(path));
+
+            let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+            let run = MenuItem::with_id(app, "run", "Run now", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "pause", "Pause / resume", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &run, &pause, &sep, &quit])?;
+
+            #[cfg(target_os = "macos")]
+            let tray = TrayIconBuilder::with_id("main")
+                .icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?);
+            #[cfg(not(target_os = "macos"))]
+            let tray = TrayIconBuilder::with_id("main")
+                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+
+            tray
+                .tooltip("Wuxiaworld Check-In")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => show_popup(app, None),
+                    "run" => run_now(app.clone()),
+                    "pause" => {
+                        state::update(app, |d| d.settings.paused = !d.settings.paused);
+                        app.state::<AppState>().wake.notify_one();
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = e
+                    {
+                        toggle_popup(tray.app_handle(), Some(rect));
+                    }
+                })
+                .build(app)?;
+
+            // Keep autostart in step with the saved setting.
+            let want = app.state::<AppState>().data.lock().unwrap().settings.launch_at_login;
+            let al = app.autolaunch();
+            if al.is_enabled().unwrap_or(false) != want {
+                let _ = if want { al.enable() } else { al.disable() };
+            }
+
+            // First launch: show the popup so there's something to set up.
+            let fresh = {
+                let st = app.state::<AppState>();
+                let d = st.data.lock().unwrap();
+                d.stories.is_empty() && d.status.logged_in != Some(true)
+            };
+            if fresh {
+                show_popup(app.handle(), None);
+            }
+
+            tauri::async_runtime::spawn(scheduler(app.handle().clone()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            bridge::automation_report,
+            get_state,
+            save_settings,
+            add_story,
+            remove_story,
+            set_story_enabled,
+            move_story,
+            run_now,
+            refresh_stories,
+            clear_halt,
+            sign_in,
+            sign_out,
+            save_credentials,
+            clear_credentials,
+            import_bookmarks,
+            hide_popup,
+            quit,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the app");
+
+    app.run(|_app, event| {
+        // Closing every window must not quit a tray app.
+        if let RunEvent::ExitRequested { api, code: None, .. } = event {
+            api.prevent_exit();
+        }
+    });
+}

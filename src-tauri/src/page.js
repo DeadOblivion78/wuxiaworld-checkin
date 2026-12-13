@@ -1,0 +1,426 @@
+// Injected into every page the reader and sign-in windows load, before the
+// site's own scripts run. Two jobs:
+//   1. SAFETY GUARD: make it impossible for this window to spend keys or karma.
+//   2. TOOLKIT: small read-only probes the Rust side calls with eval().
+(() => {
+  if (window.__ww) return;
+
+  // ---------------------------------------------------------------- guard --
+  // Requests that can spend anything are refused outright, always.
+  const ALWAYS_BLOCK = /(purchase|buy|checkout|payment|billing\/|autounlock|auto-unlock|spend|karma\/(?!get))/i;
+  // Unlock requests are refused unless this exact page load was armed for a
+  // *free* timed unlock (the app checks the free timer and the key balance
+  // before and after). Read-only calls (GetX, ListX, ...) are let through.
+  const UNLOCK = /unlock/i;
+  const READ_ONLY = /\/(get|list|search|count|check|has|is)[a-z]*\/?(\?.*)?$/i;
+
+  const start = Date.now();
+  const armedPath = location.hash === '#ww-free-unlock' ? location.pathname : null;
+  const isArmed = () => armedPath !== null && location.pathname === armedPath && Date.now() - start < 45000;
+
+  const blocked = [];
+  const allowedUnlocks = [];
+
+  function verdict(url) {
+    const u = String(url || '');
+    if (ALWAYS_BLOCK.test(u)) return 'block';
+    if (UNLOCK.test(u) && !READ_ONLY.test(u)) {
+      if (isArmed()) { allowedUnlocks.push(u); return 'allow'; }
+      return 'block';
+    }
+    return 'allow';
+  }
+  function note(u) { blocked.push(String(u).slice(0, 200)); }
+
+  const origFetch = window.fetch;
+  const guardedFetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    if (verdict(url) === 'block') {
+      note(url);
+      return Promise.reject(new TypeError('Blocked by Wuxiaworld Check-In: this app never spends keys or karma.'));
+    }
+    return origFetch.apply(this, arguments);
+  };
+  try {
+    Object.defineProperty(window, 'fetch', { configurable: false, get: () => guardedFetch, set: () => {} });
+  } catch (_) { window.fetch = guardedFetch; }
+
+  const XHR = XMLHttpRequest.prototype;
+  const origOpen = XHR.open;
+  const origSend = XHR.send;
+  XHR.open = function (method, url) {
+    this.__wwBlocked = verdict(url) === 'block';
+    if (this.__wwBlocked) note(url);
+    return origOpen.apply(this, arguments);
+  };
+  XHR.send = function () {
+    if (this.__wwBlocked) {
+      setTimeout(() => { try { this.dispatchEvent(new ProgressEvent('error')); } catch (_) {} }, 0);
+      return;
+    }
+    return origSend.apply(this, arguments);
+  };
+  if (navigator.sendBeacon) {
+    const origBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = (url, data) => (verdict(url) === 'block' ? (note(url), false) : origBeacon(url, data));
+  }
+
+  // Clicks on anything that spends (or turns on auto-spending) are swallowed,
+  // whether a person or a script makes them.
+  const DANGER = /(unlock\s*with|buy\s*and\s*read|\bbuy\b|purchase|subscribe|auto\s*-?\s*unlock|karma\s*shop|unlock\s*more|champion)/i;
+  function dangerous(target) {
+    if (!(target instanceof Element)) return false;
+    const el = target.closest('button, a, [role="button"], [role="switch"], [role="checkbox"], label, input');
+    if (!el) return false;
+    if (el.tagName !== 'A' && el.querySelector && el.querySelector('[data-testid="voucher-amount"], [data-testid="karma-icon"]')) return true;
+    const text = `${el.innerText || ''} ${el.value || ''} ${el.getAttribute('aria-label') || ''}`;
+    if (DANGER.test(text)) return true;
+    // A checkbox/switch whose label mentions auto unlock.
+    const label = el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`));
+    return !!(label && DANGER.test(label.innerText || ''));
+  }
+  for (const type of ['click', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'keydown', 'change']) {
+    window.addEventListener(type, (e) => {
+      if (type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+      if (dangerous(e.target)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        note(`click:${(e.target.innerText || '').slice(0, 40)}`);
+      }
+    }, true);
+  }
+
+  // -------------------------------------------------------------- toolkit --
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const text = (el) => clean(el && (el.innerText || el.textContent));
+  const bodyText = () => (document.body ? document.body.innerText || '' : '');
+  async function waitFor(fn, timeout = 20000, step = 250) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      try { const v = fn(); if (v) return v; } catch (_) {}
+      await sleep(step);
+    }
+    return null;
+  }
+  const hms = (h, m, s) => ((+h * 60 + +m) * 60 + +s) * 1000;
+
+  // Keep timers and lazy content running when the reader window is off-screen.
+  try {
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { get: () => false });
+  } catch (_) {}
+
+  function loginState() {
+    try {
+      const u = JSON.parse(localStorage.getItem('user') || 'null');
+      const name = u && (u.userName || u.username || u.name || (u.profile && u.profile.name));
+      if (name) return { loggedIn: true, userName: String(name) };
+    } catch (_) {}
+    return { loggedIn: false, userName: null };
+  }
+
+  const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  function parseAwardTime(s, utc) {
+    const m = /([A-Za-z]{3})\w*\s+(\d{1,2}),?\s+(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)/i.exec(s);
+    if (!m) return null;
+    let h = +m[4] % 12;
+    if (/pm/i.test(m[7])) h += 12;
+    const mon = MONTHS[m[1].toLowerCase()];
+    if (mon === undefined) return null;
+    return utc ? Date.UTC(+m[3], mon, +m[2], h, +m[5], +m[6]) : new Date(+m[3], mon, +m[2], h, +m[5], +m[6]).getTime();
+  }
+
+  function missionCards() {
+    const out = [];
+    const seen = new Set();
+    const labels = [...document.querySelectorAll('body *')].filter(
+      (el) => el.children.length <= 3 && /^Read\s+(\d+)\s+new\s+chapters?/i.test(text(el)) && text(el).length < 60,
+    );
+    for (const label of labels) {
+      const target = +/Read\s+(\d+)/i.exec(text(label))[1];
+      if (seen.has(target)) continue;
+      let card = label;
+      for (let i = 0; i < 6 && card; i++) {
+        card = card.parentElement;
+        if (card && card.querySelector('button') && /\d+\s*\/\s*\d+/.test(text(card))) break;
+      }
+      if (!card) continue;
+      seen.add(target);
+      const t = text(card).replace(/Read\s+\d+\s+new\s+chapters?/i, '');
+      const prog = /(\d+)\s*\/\s*(\d+)/.exec(t);
+      const btn = card.querySelector('button');
+      const btxt = text(btn).toUpperCase();
+      const disabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
+      out.push({
+        target,
+        progress: prog ? +prog[1] : 0,
+        total: prog ? +prog[2] : target,
+        redeemed: /REDEEMED|CLAIMED/.test(btxt),
+        canRedeem: !disabled && /^(REDEEM|CLAIM)\b/.test(btxt) && !/REDEEMED|CLAIMED/.test(btxt),
+        _btn: btn,
+      });
+    }
+    return out.sort((a, b) => a.target - b.target);
+  }
+
+  function probeRewardsNow() {
+    const body = bodyText();
+    const keysM = /My Cultivation Keys[^\d]{0,40}([\d,]+)/i.exec(body);
+    const streakM = /(\d+)\s*\/\s*(\d+)\s*DAYS/i.exec(body);
+    const resetM = /Resets in\s*(\d+)\s*:\s*(\d+)\s*Hour/i.exec(body);
+    const utc = (() => {
+      const lab = [...document.querySelectorAll('label, span, p, div')].find((e) => /Show awarded time in UTC/i.test(text(e)) && text(e).length < 40);
+      const input = lab && (lab.querySelector('input') || (lab.parentElement && lab.parentElement.querySelector('input')));
+      return !!(input && input.checked);
+    })();
+    const rows = [];
+    const re = /(\d+)\s+([A-Za-z]{3}\w*\s+\d{1,2},?\s+\d{4}\s+\d{1,2}:\d{2}:\d{2}\s*[AP]M)\s*\((Local|UTC)\)\s*(Check-?In|Chapter read|[^\n\t]{1,40})/gi;
+    let m;
+    while ((m = re.exec(body)) && rows.length < 60) {
+      rows.push({ keys: +m[1], at: parseAwardTime(m[2], /utc/i.test(m[3]) || utc), reason: clean(m[4]) });
+    }
+    const missions = missionCards().map(({ _btn, ...rest }) => rest);
+    return {
+      url: location.href,
+      ...loginState(),
+      hasRewards: /Mission rewards/i.test(body),
+      keys: keysM ? +keysM[1].replace(/,/g, '') : null,
+      streak: streakM ? `${streakM[1]}/${streakM[2]}` : null,
+      resetInMs: resetM ? hms(resetM[1], resetM[2], 0) : null,
+      missions,
+      awards: rows,
+      blocked: blocked.slice(),
+    };
+  }
+
+  async function probeRewards() {
+    await waitFor(() => /Mission rewards/i.test(bodyText()) && missionCards().length > 0 && /My Cultivation Keys[^\d]{0,40}\d/i.test(bodyText()), 25000);
+    await sleep(800);
+    return probeRewardsNow();
+  }
+
+  // One at a time: the page may reload or re-render after each click, so the
+  // app re-opens the rewards page and calls this again until none are left.
+  async function redeemOne() {
+    await probeRewards();
+    const m = missionCards().find((x) => x.canRedeem && x._btn);
+    if (!m) return { clicked: false, target: null };
+    m._btn.click();
+    return { clicked: true, target: m.target };
+  }
+
+  function findFreeWidget() {
+    const all = [...document.querySelectorAll('body *')].filter((el) => /Free Chapters?\s+Every\s+\d+\s*H/i.test(text(el)));
+    // innermost element that still says "N Free Chapter(s) Every X Hrs"
+    const inner = all.filter((el) => !all.some((o) => o !== el && el.contains(o)));
+    return inner[0] || null;
+  }
+
+  function freeInfo() {
+    const label = findFreeWidget();
+    const wp = document.querySelector('[data-testid="wait-progress"]');
+    const st = document.querySelector('[data-testid="status-text"]');
+    let container = label;
+    for (let i = 0; i < 4 && container && container.parentElement; i++) {
+      container = container.parentElement;
+      if (/\d{1,2}:\d{2}:\d{2}|Free Chapter(?!s?\s+Every)/i.test(text(container).replace(/\d+\s+Free Chapters?\s+Every\s+\d+\s*Hrs?/i, ''))) break;
+    }
+    const lt = text(label);
+    const perM = /(\d+)\s+Free Chapters?\s+Every\s+(\d+)\s*H/i.exec(lt);
+    const status = clean((st && text(st)) || text(container).replace(/\d+\s+Free Chapters?\s+Every\s+\d+\s*Hrs?/i, ''));
+    const cd = /(\d{1,2}):(\d{2}):(\d{2})/.exec(status);
+    const freeNow = /(\d+)\s*Free Chapters?\b/i.exec(status);
+    let width = null;
+    if (wp) {
+      const w = /width:\s*([\d.]+)%/.exec(wp.getAttribute('style') || '');
+      if (w) width = parseFloat(w[1]);
+    }
+    const periodMs = perM ? +perM[2] * 3600000 : null;
+    const countdownMs = cd ? hms(cd[1], cd[2], cd[3]) : null;
+    // "Ready" signals: the widget says "N Free Chapter", or the timer is
+    // parked at full/empty (not counting down). The chapter page check and the
+    // key-balance check back this up before anything is unlocked.
+    const ready = !!freeNow || (countdownMs === null && width !== null && (width <= 0 || width >= 100)) ||
+      (countdownMs !== null && periodMs !== null && countdownMs >= periodMs - 1000);
+    return {
+      found: !!label || !!wp,
+      perPeriod: perM ? +perM[1] : null,
+      periodHours: perM ? +perM[2] : null,
+      status,
+      countdownMs: ready ? null : countdownMs,
+      width,
+      ready,
+    };
+  }
+
+  function continueLink(slug) {
+    const cands = [...document.querySelectorAll('a, button')].filter((el) => /(continue|start)\s+reading|read\s+(first|now)/i.test(text(el)));
+    for (const el of cands) {
+      const a = el.tagName === 'A' ? el : el.closest('a') || el.querySelector('a');
+      const label = clean(text(el).replace(/(continue|start)\s+reading|read\s+(first|now)/i, ''));
+      if (a && a.href && new URL(a.href).pathname.startsWith(`/novel/${slug}/`)) return { url: a.href, label, el };
+      return { url: null, label, el };
+    }
+    return null;
+  }
+
+  async function probeNovel(slug) {
+    await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()), 25000);
+    await sleep(1200);
+    const c = continueLink(slug);
+    let url = c && c.url;
+    if (c && !url && c.el) {
+      // Button without a link: let the site route, then report where it went.
+      const before = location.pathname;
+      c.el.click();
+      const moved = await waitFor(() => location.pathname !== before && location.pathname.startsWith(`/novel/${slug}/`), 15000);
+      if (moved) url = location.href;
+    }
+    return {
+      url: location.href,
+      title: text(document.querySelector('h1')) || document.title,
+      continueUrl: url || null,
+      continueLabel: c ? c.label : null,
+      free: freeInfo(),
+      ...loginState(),
+    };
+  }
+
+  function chapterLocked() {
+    const body = bodyText();
+    if (document.querySelector('.shadow-chapter-lock')) return true;
+    if (/Time Until Free Chapter|Unlock more chapters|UNLOCK WITH|BUY AND READ/i.test(body)) return true;
+    const heads = [...document.querySelectorAll('h1, h2, h3, h4')].map(text);
+    return heads.some((h) => /\(Teaser\)/i.test(h));
+  }
+
+  function chapterTitle() {
+    const heads = [...document.querySelectorAll('h1, h2, h3, h4')].map(text).filter((h) => /chapter|prologue|epilogue|side story/i.test(h));
+    return (heads[0] || document.title || '').replace(/\s*\(Teaser\)\s*/i, '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+  }
+
+  function nextLink(slug) {
+    const rel = document.querySelector('link[rel="next"], a[rel="next"]');
+    if (rel && rel.href && new URL(rel.href).pathname.startsWith(`/novel/${slug}/`)) return rel.href;
+    const here = location.pathname;
+    const links = [...document.querySelectorAll('a[href]')].filter((a) => {
+      try {
+        const p = new URL(a.href).pathname;
+        return p.startsWith(`/novel/${slug}/`) && p !== here;
+      } catch (_) { return false; }
+    });
+    const nxt = links.find((a) => /\bnext\b/i.test(`${text(a)} ${a.getAttribute('aria-label') || ''} ${a.title || ''}`));
+    return nxt ? nxt.href : null;
+  }
+
+  function autoUnlockOn() {
+    const labels = [...document.querySelectorAll('label, span, p, div')].filter((e) => /^Enable Auto Unlock/i.test(text(e)) && text(e).length < 40);
+    for (const l of labels) {
+      const scope = l.closest('label') || l.parentElement;
+      const input = scope && scope.querySelector('input[type="checkbox"], [role="switch"], [role="checkbox"]');
+      if (input) return !!(input.checked || input.getAttribute('aria-checked') === 'true');
+      if (scope && scope.querySelector('.Mui-checked, [data-checked="true"]')) return true;
+    }
+    return false;
+  }
+
+  function freeButton() {
+    return [...document.querySelectorAll('button')].find((b) => /free/i.test(text(b)) && !dangerous(b) && !b.disabled) || null;
+  }
+
+  async function probeChapter(slug, opts = {}) {
+    await waitFor(() => chapterTitle() && (chapterLocked() || bodyText().length > 1500), 25000);
+    // Give the page a moment: the site may try an unlock right after loading.
+    await sleep(opts.settleMs || 2500);
+    if (opts.waitUnlocked) {
+      const btn = freeButton();
+      if (btn && isArmed()) { btn.click(); await sleep(1500); }
+      await waitFor(() => !chapterLocked(), opts.waitUnlocked);
+      await sleep(1000);
+    }
+    const body = bodyText();
+    const cd = /Time Until Free Chapter[\s\S]{0,60}?(\d+)\s*h\s*:\s*(\d+)\s*m\s*:\s*(\d+)/i.exec(body);
+    return {
+      url: location.href,
+      title: chapterTitle(),
+      locked: chapterLocked(),
+      next: nextLink(slug),
+      countdownMs: cd ? hms(cd[1], cd[2], cd[3]) : null,
+      autoUnlock: autoUnlockOn(),
+      freeButton: !!freeButton(),
+      blockedUnlockAttempts: blocked.filter((u) => /unlock/i.test(u)).length,
+      allowedUnlocks: allowedUnlocks.length,
+      blocked: blocked.slice(),
+      ...loginState(),
+    };
+  }
+
+  async function readChapter(dwellMs) {
+    const steps = 12;
+    for (let i = 1; i <= steps; i++) {
+      const h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      window.scrollTo({ top: (h * i) / steps, behavior: 'auto' });
+      await sleep(Math.max(150, dwellMs / steps));
+    }
+    return { locked: chapterLocked() };
+  }
+
+  async function probeBookmarks() {
+    await waitFor(() => document.querySelectorAll('a[href*="/novel/"]').length > 0, 20000);
+    await sleep(1500);
+    const map = new Map();
+    for (const a of document.querySelectorAll('a[href*="/novel/"]')) {
+      let p;
+      try { p = new URL(a.href).pathname.split('/').filter(Boolean); } catch (_) { continue; }
+      if (p.length !== 2 || p[0] !== 'novel') continue;
+      const t = text(a);
+      if (!map.has(p[1]) || (t && t.length > (map.get(p[1]) || '').length && t.length < 120)) map.set(p[1], t);
+    }
+    return { ...loginState(), items: [...map].map(([slug, title]) => ({ slug, title })) };
+  }
+
+  async function startLogin() {
+    const btnText = /^(log\s*in|sign\s*in)$/i;
+    let btn = [...document.querySelectorAll('button, a')].find((b) => btnText.test(text(b)));
+    if (!btn) {
+      const nav = document.querySelector('[aria-label="profile nav"]');
+      if (nav) { nav.click(); btn = await waitFor(() => [...document.querySelectorAll('button, a')].find((b) => btnText.test(text(b))), 8000); }
+    }
+    if (!btn) return { started: false };
+    btn.click();
+    return { started: true };
+  }
+
+  async function fillLogin(user, pass) {
+    const u = await waitFor(() => document.querySelector('#Username, input[name="Username"], input[type="email"]'), 15000);
+    const p = document.querySelector('#Password, input[name="Password"], input[type="password"]');
+    if (!u || !p) return { filled: false };
+    const set = (el, v) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    set(u, user);
+    set(p, pass);
+    const submit = document.querySelector('button[type="submit"], input[type="submit"]');
+    if (!submit) return { filled: false };
+    submit.click();
+    return { filled: true };
+  }
+
+  async function waitLogin(timeout) {
+    await waitFor(() => loginState().loggedIn, timeout || 8000);
+    return loginState();
+  }
+
+  Object.defineProperty(window, '__ww', {
+    configurable: false,
+    writable: false,
+    value: Object.freeze({
+      probeRewards, redeemOne, probeNovel, probeChapter, readChapter, probeBookmarks,
+      startLogin, fillLogin, waitLogin, loginState,
+      armed: isArmed, blocked: () => blocked.slice(),
+    }),
+  });
+})();

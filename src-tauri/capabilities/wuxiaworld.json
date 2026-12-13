@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "wuxiaworld-pages",
+  "description": "Wuxiaworld pages in the reader and sign-in windows may only report probe results back. Nothing else.",
+  "windows": ["worker", "login"],
+  "remote": { "urls": ["https://www.wuxiaworld.com/*", "https://wuxiaworld.com/*", "https://identity.wuxiaworld.com/*"] },
+  "permissions": ["allow-automation-report"]
+}

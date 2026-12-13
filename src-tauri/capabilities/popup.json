@@ -1,0 +1,27 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "popup",
+  "description": "The tray popup (local UI only).",
+  "windows": [
+    "popup"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-get-state",
+    "allow-save-settings",
+    "allow-add-story",
+    "allow-remove-story",
+    "allow-set-story-enabled",
+    "allow-move-story",
+    "allow-run-now",
+    "allow-refresh-stories",
+    "allow-clear-halt",
+    "allow-sign-in",
+    "allow-sign-out",
+    "allow-save-credentials",
+    "allow-clear-credentials",
+    "allow-import-bookmarks",
+    "allow-hide-popup",
+    "allow-quit"
+  ]
+}

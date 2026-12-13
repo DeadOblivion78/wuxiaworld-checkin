@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-halt"
+description = "Enables the clear_halt command without any pre-configured scope."
+commands.allow = ["clear_halt"]
+
+[[permission]]
+identifier = "deny-clear-halt"
+description = "Denies the clear_halt command without any pre-configured scope."
+commands.deny = ["clear_halt"]

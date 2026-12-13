@@ -1,0 +1,165 @@
+//! Drives a Wuxiaworld webview: navigate, wait for the page to load, and run
+//! one of the `window.__ww` probes from `page.js`, getting its result back
+//! through the `automation_report` command.
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::{oneshot, watch};
+
+pub const PAGE_JS: &str = include_str!("page.js");
+/// The site. Debug builds can point at a local mock with `WW_SITE` for the
+/// end-to-end test in `e2e/`; release builds always use the real site.
+pub static SITE: LazyLock<String> = LazyLock::new(|| {
+    #[cfg(debug_assertions)]
+    if let Ok(s) = std::env::var("WW_SITE") {
+        return s;
+    }
+    "https://www.wuxiaworld.com".to_string()
+});
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static PENDING: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
+    LazyLock::new(Default::default);
+/// label -> (load counter, last loaded URL)
+static LOADS: LazyLock<Mutex<HashMap<String, watch::Sender<(u64, String)>>>> =
+    LazyLock::new(Default::default);
+
+/// Called by page.js. Only the reader and sign-in windows may call it (see
+/// capabilities/wuxiaworld.json); it can only deliver a result for a probe
+/// this app started.
+#[tauri::command]
+pub fn automation_report(webview: tauri::Webview, id: u64, ok: bool, data: Option<Value>, error: Option<String>) {
+    if !matches!(webview.label(), "worker" | "login") {
+        return;
+    }
+    if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
+        let _ = tx.send(if ok { Ok(data.unwrap_or(Value::Null)) } else { Err(error.unwrap_or_default()) });
+    }
+}
+
+pub fn loads(label: &str) -> watch::Receiver<(u64, String)> {
+    let mut map = LOADS.lock().unwrap();
+    map.entry(label.to_string())
+        .or_insert_with(|| watch::channel((0, String::new())).0)
+        .subscribe()
+}
+
+fn load_sender(label: &str) -> watch::Sender<(u64, String)> {
+    let mut map = LOADS.lock().unwrap();
+    map.entry(label.to_string())
+        .or_insert_with(|| watch::channel((0, String::new())).0)
+        .clone()
+}
+
+/// A webview window on wuxiaworld.com with the safety guard installed.
+pub fn build_site_window(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+    visible: bool,
+    offscreen: bool,
+) -> tauri::Result<WebviewWindow> {
+    let tx = load_sender(label);
+    let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.parse().expect("valid url")))
+        .title(title)
+        .inner_size(1180.0, 860.0)
+        .initialization_script(PAGE_JS)
+        .on_page_load(move |_w, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                tx.send_modify(|(n, u)| {
+                    *n += 1;
+                    *u = payload.url().to_string();
+                });
+            }
+        });
+    if offscreen {
+        b = b
+            .position(-20000.0, -20000.0)
+            .skip_taskbar(true)
+            .focused(false)
+            .decorations(false)
+            .visible(true);
+    } else {
+        b = b.center().visible(visible);
+    }
+    b.build()
+}
+
+pub struct Site {
+    pub win: WebviewWindow,
+    loads: watch::Receiver<(u64, String)>,
+}
+
+impl Site {
+    pub fn new(win: WebviewWindow) -> Self {
+        let loads = loads(win.label());
+        Self { win, loads }
+    }
+
+    /// Wait for the next finished page load (or time out quietly).
+    pub async fn wait_load(&mut self, timeout: Duration) -> String {
+        let _ = tokio::time::timeout(timeout, self.loads.changed()).await;
+        self.loads.borrow_and_update().1.clone()
+    }
+
+    pub fn mark_seen(&mut self) {
+        self.loads.borrow_and_update();
+    }
+
+    pub async fn goto(&mut self, url: &str) -> Result<String, String> {
+        self.mark_seen();
+        let parsed: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
+        self.win.navigate(parsed).map_err(|e| e.to_string())?;
+        let at = self.wait_load(Duration::from_secs(45)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(at)
+    }
+
+    /// Run `body` (an async function body using `window.__ww`) in the page.
+    pub async fn call<T: DeserializeOwned>(&self, body: &str, timeout: Duration) -> Result<T, String> {
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        PENDING.lock().unwrap().insert(id, tx);
+        let js = format!(
+            r#"(async () => {{
+  let ok = true, data = null, error = null;
+  try {{
+    if (!window.__ww) throw new Error('page toolkit missing');
+    data = await (async () => {{ {body} }})();
+  }} catch (e) {{ ok = false; error = String((e && e.message) || e); }}
+  const send = () => window.__TAURI_INTERNALS__.invoke('automation_report', {{ id: {id}, ok, data: data === undefined ? null : data, error }});
+  try {{ await send(); }} catch (e) {{ setTimeout(() => send().catch(() => {{}}), 500); }}
+}})();"#
+        );
+        if let Err(e) = self.win.eval(&js) {
+            PENDING.lock().unwrap().remove(&id);
+            return Err(e.to_string());
+        }
+        let res = tokio::time::timeout(timeout, rx).await;
+        PENDING.lock().unwrap().remove(&id);
+        match res {
+            Ok(Ok(Ok(v))) => serde_json::from_value(v).map_err(|e| format!("bad probe result: {e}")),
+            Ok(Ok(Err(e))) => Err(e),
+            _ => Err("the page did not answer in time".into()),
+        }
+    }
+
+    pub fn close(self) {
+        let _ = self.win.destroy();
+    }
+}
+
+pub fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+pub fn window_exists(app: &AppHandle, label: &str) -> bool {
+    app.get_webview_window(label).is_some()
+}
