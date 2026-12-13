@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "get_state",
     "save_settings",
     "add_story",
+    "set_story_start",
     "remove_story",
     "set_story_enabled",
     "move_story",

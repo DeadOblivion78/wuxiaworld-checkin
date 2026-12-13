@@ -23,13 +23,19 @@ workflow) or from a release:
 
 1. The popup opens. Click **Sign in** and log in to Wuxiaworld in the window
    that appears, the same way you do in your browser. It closes on its own once
-   you're signed in. Your password goes to Wuxiaworld only; the app keeps the
-   site's session cookie in its own private browser storage, like a browser
-   does.
+   you're signed in. If your account uses an authenticator app, enter the code
+   there as usual; the window waits for you. Your password goes to Wuxiaworld
+   only; the app keeps the site's session cookie in its own private browser
+   storage, like a browser does, so you rarely need to sign in again.
 2. Add stories: paste a novel link (for example
    `https://www.wuxiaworld.com/novel/overgeared`) or slug, or use **Import from
    bookmarks** and switch on the ones you want. Stories are read top to bottom;
    use ↑ to reorder.
+   - By default a story starts at its **Continue Reading** chapter. To pick
+     the chapter yourself, paste a chapter link (for example
+     `https://www.wuxiaworld.com/novel/overgeared/og-chapter-21`) into the add
+     box, or click the story's chapter (or ✎) and paste one there. **Use
+     Continue Reading** switches back.
 3. That's it. It checks on the interval you set (seconds, minutes or hours)
    and only does real work when something is left for the day.
 
@@ -75,12 +81,13 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 
 | Setting | Default |
 | --- | --- |
+| App style | Tray (popup by the tray icon). **Window** makes it a regular app window with a taskbar/dock icon; closing the window keeps it checking in from the tray |
 | Check every | 15 minutes (any number of seconds, minutes or hours) |
 | Seconds on each chapter | 6 |
 | Launch at login | off |
 | Notifications | on (problems, and once a day when the missions are done) |
 | Show the reader window while it runs | off (it runs off-screen) |
-| Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only |
+| Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 
 **Sign out** clears the app's browser storage and any saved login.
 

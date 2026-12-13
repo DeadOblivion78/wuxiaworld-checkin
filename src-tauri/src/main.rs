@@ -20,12 +20,32 @@ const POPUP_H: f64 = 600.0;
 
 // ------------------------------------------------------------------ popup --
 
+fn window_mode(app: &AppHandle) -> bool {
+    app.state::<AppState>().data.lock().unwrap().settings.window_mode()
+}
+
 fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     if let Some(w) = app.get_webview_window("popup") {
-        let _ = w.destroy();
+        if window_mode(app) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        } else {
+            let _ = w.destroy();
+        }
         return;
     }
     show_popup_async(app, anchor);
+}
+
+/// macOS: a dock icon only in window mode; menu-bar only in tray mode.
+fn apply_activation_policy(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if window_mode(app) { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// Tray, menu and single-instance callbacks are event handlers. On Windows,
@@ -37,7 +57,23 @@ fn show_popup_async(app: &AppHandle, anchor: Option<tauri::Rect>) {
 
 fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     if let Some(w) = app.get_webview_window("popup") {
+        let _ = w.unminimize();
         let _ = w.set_focus();
+        return;
+    }
+    if window_mode(app) {
+        // Regular app window: title bar, taskbar/dock entry, stays open.
+        // Closing it keeps the app checking in from the tray.
+        if let Ok(win) = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into()))
+            .title("Wuxiaworld Check-In")
+            .inner_size(420.0, 700.0)
+            .min_inner_size(360.0, 520.0)
+            .resizable(true)
+            .center()
+            .build()
+        {
+            let _ = win.set_focus();
+        }
         return;
     }
     let Ok(win) = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into()))
@@ -77,6 +113,9 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     let app2 = app.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(false) = e {
+            if window_mode(&app2) {
+                return;
+            }
             // Close on click-away; destroying it frees the webview's memory.
             let app3 = app2.clone();
             tauri::async_runtime::spawn(async move {
@@ -259,7 +298,8 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn(async move {
         let mut site = bridge::Site::new(win);
         // Watch page loads until the user is signed in or closes the window.
-        for _ in 0..400 {
+        // Up to an hour: plenty of time for an authenticator code.
+        for _ in 0..1200 {
             if LOGIN_GEN.load(Ordering::SeqCst) != gen || !bridge::window_exists(&app, "login") {
                 return; // closed, or replaced by a newer sign-in window
             }
@@ -278,6 +318,7 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
                     state::update(&app, |d| {
                         d.status.logged_in = Some(true);
                         d.status.user_name = l.user_name.clone();
+                        d.status.login_note = None;
                     });
                     state::log(&app, "info", format!("Signed in as {}", l.user_name.unwrap_or_default()));
                     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -303,47 +344,131 @@ fn get_state(app: AppHandle) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), String> {
+async fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), String> {
     let autostart = settings.launch_at_login;
-    state::update(&app, |d| d.settings = settings);
+    let mode_changed = state::update(&app, |d| {
+        let changed = d.settings.app_mode != settings.app_mode;
+        d.settings = settings;
+        changed
+    });
+    if mode_changed {
+        // Reopen the UI in the new style.
+        apply_activation_policy(&app);
+        if let Some(w) = app.get_webview_window("popup") {
+            let _ = w.destroy();
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        show_popup(&app, None);
+    }
     let al = app.autolaunch();
     let _ = if autostart { al.enable() } else { al.disable() };
     app.state::<AppState>().wake.notify_one();
     Ok(())
 }
 
-fn parse_slug(input: &str) -> Option<String> {
+/// Accepts a slug, a novel link or a chapter link.
+/// Returns the novel slug and, for a chapter link, the chapter part.
+fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim().trim_end_matches('/');
-    let slug = if let Some(i) = t.find("/novel/") {
-        t[i + 7..].split(['/', '?', '#']).next().unwrap_or("")
+    let valid = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let (slug, chapter) = if let Some(i) = t.find("/novel/") {
+        let rest = t[i + 7..].split(['?', '#']).next().unwrap_or("");
+        let mut parts = rest.split('/');
+        (parts.next().unwrap_or(""), parts.next().filter(|p| !p.is_empty()))
     } else {
-        t
+        (t, None)
     };
-    let ok = !slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then(|| slug.to_lowercase())
+    if !valid(slug) || chapter.is_some_and(|c| !valid(c)) {
+        return None;
+    }
+    Some((slug.to_lowercase(), chapter.map(|c| c.to_lowercase())))
+}
+
+/// "og-chapter-21" → "Chapter 21"; otherwise the slug in words.
+fn chapter_label(chapter: &str) -> String {
+    let nums: Vec<&str> = chapter.split('-').filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).collect();
+    match nums.last() {
+        Some(n) => format!("Chapter {n}"),
+        None => chapter.replace('-', " "),
+    }
+}
+
+fn pin_start(story: &mut Story, slug: &str, chapter: &str) {
+    story.chapter_url = Some(format!("{}/novel/{slug}/{chapter}", *bridge::SITE));
+    story.chapter_label = Some(chapter_label(chapter));
+    story.chapter_status = "unknown".into();
+    story.pinned_start = true;
+    story.note = None;
 }
 
 #[tauri::command]
-fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<(), String> {
-    let slug = parse_slug(&input).ok_or("Paste a novel link like wuxiaworld.com/novel/overgeared")?;
-    let added = state::update(&app, |d| {
-        if d.stories.iter().any(|s| s.slug == slug) {
-            return false;
+fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<String, String> {
+    let (slug, chapter) =
+        parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared/og-chapter-21")?;
+    let msg = state::update(&app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            return match &chapter {
+                Some(c) => {
+                    pin_start(s, &slug, c);
+                    Ok(format!("{} will now start from {}", if s.title.is_empty() { &slug } else { &s.title }, chapter_label(c)))
+                }
+                None => Err("That story is already in the list".to_string()),
+            };
         }
-        d.stories.push(Story {
+        let mut st = Story {
             title: title.unwrap_or_default(),
             slug: slug.clone(),
             enabled: true,
             chapter_status: "unknown".into(),
             ..Default::default()
-        });
-        true
-    });
-    if !added {
-        return Err("That story is already in the list".into());
-    }
+        };
+        if let Some(c) = &chapter {
+            pin_start(&mut st, &slug, c);
+        }
+        d.stories.push(st);
+        Ok(match &chapter {
+            Some(c) => format!("Added, starting from {}", chapter_label(c)),
+            None => "Added, starting from Continue Reading".into(),
+        })
+    })?;
     app.state::<AppState>().request_run(true);
-    Ok(())
+    Ok(msg)
+}
+
+/// Set where a story starts: a chapter link, or None to follow the site's
+/// Continue Reading again.
+#[tauri::command]
+fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Result<String, String> {
+    let chapter = match input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(i) => {
+            let (s, c) = parse_link(i).ok_or("Paste a chapter link, like wuxiaworld.com/novel/overgeared/og-chapter-21")?;
+            if s != slug {
+                return Err("That link is for a different novel".into());
+            }
+            Some(c.ok_or("That's the novel page; paste a chapter link instead")?)
+        }
+    };
+    let msg = state::update(&app, |d| {
+        let Some(st) = d.stories.iter_mut().find(|s| s.slug == slug) else {
+            return Err("Story not found".to_string());
+        };
+        Ok(match &chapter {
+            Some(c) => {
+                pin_start(st, &slug, c);
+                format!("Starts from {}", chapter_label(c))
+            }
+            None => {
+                st.pinned_start = false;
+                st.chapter_url = None;
+                st.chapter_label = None;
+                st.chapter_status = "unknown".into();
+                "Follows Continue Reading again".into()
+            }
+        })
+    })?;
+    app.state::<AppState>().request_run(true);
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -471,11 +596,9 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
             let path = app.path().app_data_dir()?.join("state.json");
             app.manage(AppState::load(path));
+            apply_activation_policy(app.handle());
 
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
             let run = MenuItem::with_id(app, "run", "Run now", true, None::<&str>)?;
@@ -529,7 +652,7 @@ fn main() {
             let fresh = {
                 let st = app.state::<AppState>();
                 let d = st.data.lock().unwrap();
-                d.stories.is_empty() && d.status.logged_in != Some(true)
+                (d.stories.is_empty() && d.status.logged_in != Some(true)) || d.settings.window_mode()
             };
             if fresh {
                 show_popup(app.handle(), None);
@@ -543,6 +666,7 @@ fn main() {
             get_state,
             save_settings,
             add_story,
+            set_story_start,
             remove_story,
             set_story_enabled,
             move_story,
@@ -566,4 +690,29 @@ fn main() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_links() {
+        assert_eq!(parse_link("overgeared"), Some(("overgeared".into(), None)));
+        assert_eq!(
+            parse_link("https://www.wuxiaworld.com/novel/overgeared"),
+            Some(("overgeared".into(), None))
+        );
+        assert_eq!(
+            parse_link("https://www.wuxiaworld.com/novel/overgeared/og-chapter-21"),
+            Some(("overgeared".into(), Some("og-chapter-21".into())))
+        );
+        assert_eq!(
+            parse_link("wuxiaworld.com/novel/realm-walker/chapter-1-the-gift/?x=1#top"),
+            Some(("realm-walker".into(), Some("chapter-1-the-gift".into())))
+        );
+        assert_eq!(parse_link("https://www.wuxiaworld.com/novel/bad slug"), None);
+        assert_eq!(chapter_label("og-chapter-21"), "Chapter 21");
+        assert_eq!(chapter_label("prologue"), "prologue");
+    }
 }

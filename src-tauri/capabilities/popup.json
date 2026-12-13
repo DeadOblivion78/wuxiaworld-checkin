@@ -22,6 +22,7 @@
     "allow-clear-credentials",
     "allow-import-bookmarks",
     "allow-hide-popup",
-    "allow-quit"
+    "allow-quit",
+    "allow-set-story-start"
   ]
 }

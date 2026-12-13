@@ -13,7 +13,7 @@ WAIT="${WAIT:-150}"
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false},
- "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},{"slug":"realm-walker","enabled":true}]}
+ "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},{"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3"}]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock.log 2>&1 & MOCK=$!
 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
@@ -34,6 +34,7 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   if (s.progress < 10) fail.push(`only ${s.progress} chapters read`);
   if (!(s.redeemed[2] && s.redeemed[5] && s.redeemed[10])) fail.push("missions not all redeemed");
   if (!d.status.lastResult || !d.status.lastResult.startsWith("Checked in")) fail.push(`app result: ${d.status.lastResult}`);
+  if (s.readSet.includes("realm-walker/1") || !s.readSet.includes("realm-walker/3")) fail.push("pinned start chapter ignored");
   const evil = d.stories.find((x) => x.slug === "evil");
   if (!evil.autoUnlockOn) fail.push("auto-unlock novel not flagged");
   console.log("app:", d.status.lastResult, "| keys", s.keys);

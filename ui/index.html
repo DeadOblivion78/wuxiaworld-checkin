@@ -51,7 +51,7 @@
 
     <section class="panel" id="tab-stories">
       <form class="add" id="addForm">
-        <input id="addInput" placeholder="Paste a novel link or slug" autocomplete="off" spellcheck="false" />
+        <input id="addInput" placeholder="Paste a novel or chapter link" autocomplete="off" spellcheck="false" />
         <button class="primary" type="submit">Add</button>
       </form>
       <div class="row between small">
@@ -63,6 +63,13 @@
     </section>
 
     <section class="panel hidden" id="tab-settings">
+      <div class="field">
+        <label>App style</label>
+        <div class="seg" id="appMode">
+          <button data-mode="tray" title="Lives in the system tray; opens as a popup">Tray</button>
+          <button data-mode="window" title="A regular window with a taskbar icon; closing it keeps checking in from the tray">Window</button>
+        </div>
+      </div>
       <div class="field">
         <label>Check every</label>
         <div class="row gap">
@@ -93,7 +100,7 @@
         </div>
         <details class="creds" id="credsBox">
           <summary>Sign back in automatically</summary>
-          <p class="muted small">Optional. Saved only in your system keychain, used if Wuxiaworld logs you out.</p>
+          <p class="muted small">Optional. Saved only in your system keychain, used if Wuxiaworld logs you out. If your account uses an authenticator app, you'll be asked to sign in by hand for the code instead.</p>
           <div id="credsForm">
             <input id="credUser" placeholder="Email or username" autocomplete="off" spellcheck="false" />
             <input id="credPass" type="password" placeholder="Password" autocomplete="off" />
@@ -126,14 +133,25 @@
         <div class="s-title"></div>
         <div class="s-meta">
           <span class="badge"></span>
-          <span class="s-chapter"></span>
+          <button class="s-chapter" title="Change where this story starts"></button>
         </div>
+        <form class="s-edit hidden">
+          <input class="s-edit-input" placeholder="Paste a chapter link to start from" autocomplete="off" spellcheck="false" />
+          <div class="row between">
+            <button type="button" class="link s-follow">Use Continue Reading</button>
+            <div class="row gap">
+              <button type="button" class="ghost s-cancel">Cancel</button>
+              <button type="submit" class="primary">Save</button>
+            </div>
+          </div>
+        </form>
         <div class="s-free small"></div>
         <div class="s-note small"></div>
       </div>
       <div class="s-actions">
         <label class="toggle mini" title="Read this story"><input type="checkbox" class="s-enabled" /><i></i></label>
         <div class="s-more">
+          <button class="icon s-pencil" title="Change start chapter">✎</button>
           <button class="icon s-up" title="Move up">↑</button>
           <button class="icon s-remove" title="Remove">×</button>
         </div>
