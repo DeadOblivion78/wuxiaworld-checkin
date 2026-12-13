@@ -90,6 +90,17 @@ fn download(asset: &Asset, version: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The Windows update steps: wait for this app to quit, install silently,
+/// then start the app again.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_script(installer: &std::path::Path, exe: &std::path::Path) -> String {
+    format!(
+        "@echo off\r\nchcp 65001 >NUL\r\nping -n 4 127.0.0.1 >NUL\r\n\"{}\" /S\r\nstart \"\" \"{}\"\r\n",
+        installer.display(),
+        exe.display()
+    )
+}
+
 /// Start the swap in a helper process that waits for this app to exit.
 fn launch_installer(file: &PathBuf) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -97,14 +108,14 @@ fn launch_installer(file: &PathBuf) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Silent per-user install over the current one, then start the app again.
-        let script = format!(
-            "ping -n 3 127.0.0.1 >NUL & \"{}\" /S & start \"\" \"{}\"",
-            file.display(),
-            exe.display()
-        );
+        // Silent per-user install over the current one, then start the app
+        // again. The steps go in a small batch file next to the installer:
+        // passing them to cmd as one argument let Rust's quoting turn every
+        // `"` into `\"`, which cmd can't read ("Windows cannot find '\\'").
+        let bat = file.with_file_name("install-update.cmd");
+        std::fs::write(&bat, windows_script(file, &exe)).map_err(|e| e.to_string())?;
         std::process::Command::new("cmd")
-            .args(["/C", &script])
+            .raw_arg(format!("/C call \"{}\"", bat.display()))
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
@@ -232,6 +243,17 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}/Wuxiaworld-Check-In_9.9.9_x64-setup.exe")
+    }
+
+    #[test]
+    fn windows_update_script() {
+        let s = windows_script(
+            std::path::Path::new(r"C:\Users\A B\AppData\Local\Temp\x\setup.exe"),
+            std::path::Path::new(r"C:\Users\A B\AppData\Local\Wuxiaworld Check-In\app.exe"),
+        );
+        assert!(s.contains("\r\n\"C:\\Users\\A B\\AppData\\Local\\Temp\\x\\setup.exe\" /S\r\n"));
+        assert!(s.contains("start \"\" \"C:\\Users\\A B\\AppData\\Local\\Wuxiaworld Check-In\\app.exe\""));
+        assert!(!s.contains("\\\""), "no backslash-escaped quotes");
     }
 
     #[test]
