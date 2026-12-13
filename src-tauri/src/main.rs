@@ -44,13 +44,13 @@ fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
 // only hidden between uses, so it appears instantly. After a few idle minutes
 // it's dropped again to keep the app light.
 
-const OVERLAY_W: f64 = 300.0;
+const OVERLAY_W: f64 = 320.0;
 const OVERLAY_IDLE: Duration = Duration::from_secs(5 * 60);
 static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn overlay_height(app: &AppHandle) -> f64 {
     let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
-    (128.0 + n * 54.0).clamp(190.0, 580.0)
+    (262.0 + n * 59.0).clamp(320.0, 640.0)
 }
 
 /// Builds the hidden overlay window. Must not run inside an event handler
@@ -930,6 +930,21 @@ mod tests {
 #[cfg(test)]
 mod data_tests {
     use super::*;
+
+    #[test]
+    fn fixes_mission_totals() {
+        // What v0.1.7 saved for the user: every card read as 2/2.
+        let mut ms: Vec<state::Mission> = [2, 5, 10]
+            .iter()
+            .map(|&t| state::Mission { target: t, progress: 2, total: 2, redeemed: true, can_redeem: false })
+            .collect();
+        ms.iter_mut().for_each(|m| m.normalize());
+        let got: Vec<(u32, u32)> = ms.iter().map(|m| (m.progress, m.total)).collect();
+        assert_eq!(got, vec![(2, 2), (5, 5), (10, 10)]);
+        let mut m = state::Mission { target: 10, progress: 4, total: 10, redeemed: false, can_redeem: false };
+        m.normalize();
+        assert_eq!((m.progress, m.total), (4, 10));
+    }
 
     #[test]
     fn counts_free_chapters() {

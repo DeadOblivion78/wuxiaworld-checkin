@@ -3,27 +3,37 @@
 <head>
   <meta charset="utf-8" />
   <title>Stories</title>
+  <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="overlay.css" />
 </head>
 <body>
-  <main class="ov">
-    <header>
-      <div class="row">
-        <span class="dot" id="dot"></span>
-        <span id="headline">Loading…</span>
+  <main class="app ov">
+    <section class="today glass-card">
+      <div class="hero">
+        <div class="count">
+          <div class="big"><span id="progNum">0</span><span class="of">/<span id="progTotal">10</span></span></div>
+          <div class="cap" id="progressText">chapters today</div>
+        </div>
+        <div class="col-end">
+          <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
+          <div class="chips" id="marks"></div>
+        </div>
       </div>
-      <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
-    </header>
-    <div class="bar"><div class="fill" id="fill"></div></div>
-    <div class="sub"><span id="progress"></span><span id="freeTotal"></span></div>
-    <div class="sub"><span id="reset"></span></div>
-    <ul id="list"></ul>
-    <p class="empty hidden" id="empty">No stories yet. Open the app to add some.</p>
+      <div class="track"><div class="fill" id="fill"></div></div>
+      <div class="facts">
+        <span class="pill" id="checkin"><span class="dot"></span><span id="checkinText">Check-in pending</span></span>
+        <span id="streak"></span>
+        <span id="reset"></span>
+      </div>
+      <div class="free-total hidden" id="freeTotal"></div>
+    </section>
+    <ul class="stories" id="list"></ul>
+    <p class="empty muted small hidden" id="empty">No stories yet. Open the app to add some.</p>
     <footer>
-      <button id="openBtn">Open</button>
-      <button id="runBtn">Run now</button>
-      <button id="pauseBtn">Pause</button>
-      <button id="quitBtn" class="dim">Quit</button>
+      <button class="ghost" id="openBtn">Open</button>
+      <button class="primary" id="runBtn">Run now</button>
+      <button class="ghost" id="pauseBtn">Pause</button>
+      <button class="icon quit" id="quitBtn" title="Quit">⏻</button>
     </footer>
   </main>
   <script src="overlay.js"></script>
