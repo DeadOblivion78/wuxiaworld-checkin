@@ -83,36 +83,38 @@ function render() {
   const done = st.resetAtMs != null && st.checkinForReset === st.resetAtMs;
   const pill = $('checkin');
   pill.className = `pill ${st.running ? 'run' : done ? 'ok' : ''}`;
-  $('checkinText').textContent = done
-    ? `Checked in${st.checkinAtMs ? ` · ${fmtTime(st.checkinAtMs)}` : ''}`
-    : 'Check-in pending';
-  $('streak').textContent = st.streak ? `Streak ${st.streak} days` : '';
+  $('checkinText').textContent = done ? `Checked in${st.checkinAtMs ? ` ${fmtTime(st.checkinAtMs)}` : ''}` : 'Check-in pending';
+  $('streak').textContent = st.streak ? `Streak ${st.streak}` : '';
 
-  // Missions bar
+  // Missions, exactly as the rewards page shows them (2/2, 5/5, 10/10).
   const missions = (st.missions && st.missions.length ? st.missions : [2, 5, 10].map((t) => ({ target: t, total: t, progress: 0 })));
-  const total = Math.max(...missions.map((m) => m.total || m.target), se.chapterGoal || 10);
-  const prog = Math.max(0, ...missions.map((m) => m.progress || 0));
+  const total = Math.max(...missions.map((m) => m.total || m.target));
+  const allRedeemed = (st.missions || []).length > 0 && st.missions.every((m) => m.redeemed);
+  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? m.total || m.target : m.progress || 0))));
+  $('progNum').textContent = prog;
+  $('progTotal').textContent = total;
+  $('progressText').textContent = allRedeemed ? 'all missions redeemed' : 'chapters today';
+  $('progressText').classList.toggle('good', allRedeemed);
   $('fill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
+  $('fill').classList.toggle('done', allRedeemed);
   const marks = $('marks');
   marks.innerHTML = '';
   for (const m of missions) {
-    const el = document.createElement('div');
     const t = m.total || m.target;
-    el.className = `mk ${m.redeemed ? 'done' : m.canRedeem ? 'claim' : prog >= t ? 'reached' : ''}`;
-    el.style.left = `${Math.min(97, Math.max(3, (t / total) * 100))}%`;
-    el.title = m.redeemed ? `${t} chapters · redeemed` : m.canRedeem ? `${t} chapters · ready to redeem` : `Read ${t} chapters`;
-    el.innerHTML = `<b></b><span>${t}</span>`;
+    const p = m.redeemed ? t : Math.min(t, m.progress || 0);
+    const el = document.createElement('div');
+    el.className = `chip ${m.redeemed ? 'done' : m.canRedeem ? 'claim' : ''}`;
+    el.title = m.redeemed ? `Read ${t}: redeemed` : m.canRedeem ? `Read ${t}: ready to redeem` : `Read ${t}: ${p}/${t}`;
+    el.innerHTML = `<b>${m.redeemed ? '✓' : m.canRedeem ? '★' : ''}</b><span>${p}/${t}</span>`;
     marks.append(el);
   }
-  const allRedeemed = (st.missions || []).length > 0 && st.missions.every((m) => m.redeemed);
-  $('progressText').textContent = allRedeemed ? `${prog} / ${total} · all missions redeemed` : `${prog} / ${total} chapters today`;
 
   // Free chapters waiting across stories
   const ft = S.freeTotal || 0;
   const at = se.freeSweepAt || 10;
   const fe = $('freeTotal');
   fe.classList.toggle('hidden', !ft);
-  fe.classList.toggle('ready', se.freeSweep && ft >= at);
+  fe.classList.toggle('ready', !allRedeemed && se.freeSweep && ft >= at);
   fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready` +
     (allRedeemed ? ' · saved until the reset' : !se.freeSweep ? '' : ft >= at ? (st.running ? ' · using them now' : ' · using them on the next check') : ` · used automatically at ${at}`);
 
@@ -150,11 +152,8 @@ function renderStories(stories) {
     badge.textContent = status === 'owned' ? 'Owned' : status === 'locked' ? 'Locked' : status === 'free' ? 'Free' : 'Not checked';
     const ch = li.querySelector('.s-chapter');
     ch.textContent = s.chapterLabel || 'Continue Reading';
-    if (s.pinnedStart) {
-      const pin = Object.assign(document.createElement('span'), { className: 'pin', textContent: ' · your pick' });
-      ch.append(pin);
-    }
-    ch.title = 'Change where this story starts';
+    if (s.pinnedStart) ch.append(Object.assign(document.createElement('span'), { className: 'pin', textContent: ' •', title: 'Start chapter you picked' }));
+    ch.title = `${s.chapterLabel || 'Continue Reading'}${s.pinnedStart ? ' (your pick)' : ''}. Click to change where this story starts`;
     const form = li.querySelector('.s-edit');
     const input = li.querySelector('.s-edit-input');
     const openEdit = () => {
@@ -184,8 +183,7 @@ function renderStories(stories) {
     free.dataset.info = s.freeInfo || '';
     free.dataset.ready = s.freeReady ? '1' : '';
     free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
-    li.querySelector('.s-note').textContent = s.note || (s.readToday ? `Read ${s.readToday} today` : '');
-    if (!s.note && s.readToday) li.querySelector('.s-note').style.color = 'var(--muted)';
+    li.querySelector('.s-note').textContent = s.note || '';
     const en = li.querySelector('.s-enabled');
     en.checked = !!s.enabled;
     en.onchange = () => call('set_story_enabled', { slug: s.slug, enabled: en.checked });
@@ -246,10 +244,11 @@ function tick() {
     const info = el.dataset.info;
     el.classList.toggle('ready', !!el.dataset.ready);
     const n = +el.dataset.n;
-    if (el.dataset.ready) el.textContent = `${n > 1 ? `${n} free chapters` : 'Free chapter'} ready${info ? ` · ${info}` : ''}`;
-    else if (at && at > now()) el.textContent = `Next free in ${fmtDur(at - now())}${info ? ` · ${info}` : ''}`;
-    else if (at) el.textContent = `Free chapter should be ready${info ? ` · ${info}` : ''}`;
-    else el.textContent = info;
+    el.title = info || '';
+    if (el.dataset.ready) el.textContent = `${n > 1 ? `${n} free` : 'Free'} ready`;
+    else if (at && at > now()) el.textContent = `Free in ${fmtDur(at - now())}`;
+    else if (at) el.textContent = 'Free ready';
+    else el.textContent = '';
   }
 }
 setInterval(tick, 1000);

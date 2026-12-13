@@ -21,22 +21,23 @@
 
     <div id="banner" class="banner hidden"></div>
 
-    <section class="today">
-      <div class="row between">
-        <div class="pill" id="checkin"><span class="dot"></span><span id="checkinText">Check-in pending</span></div>
-        <div class="muted small" id="streak"></div>
+    <section class="today glass-card">
+      <div class="hero">
+        <div class="count">
+          <div class="big"><span id="progNum">0</span><span class="of">/<span id="progTotal">10</span></span></div>
+          <div class="cap" id="progressText">chapters today</div>
+        </div>
+        <div class="chips" id="marks"></div>
       </div>
-      <div class="missions">
-        <div class="track"><div class="fill" id="fill"></div></div>
-        <div class="marks" id="marks"></div>
-      </div>
-      <div class="row between small muted">
-        <span id="progressText">0 / 10 chapters today</span>
+      <div class="track"><div class="fill" id="fill"></div></div>
+      <div class="facts">
+        <span class="pill" id="checkin"><span class="dot"></span><span id="checkinText">Check-in pending</span></span>
+        <span id="streak"></span>
         <span id="reset"></span>
       </div>
-      <div class="small free-total hidden" id="freeTotal"></div>
-      <div class="row between status-row">
-        <span class="small" id="phase">Idle</span>
+      <div class="free-total hidden" id="freeTotal"></div>
+      <div class="status-row">
+        <span id="phase">Idle</span>
         <div class="row gap">
           <button class="ghost" id="pauseBtn" title="Pause or resume automation">Pause</button>
           <button class="primary" id="runBtn">Run now</button>
@@ -141,10 +142,13 @@
   <template id="storyTpl">
     <li class="story">
       <div class="s-main">
-        <div class="s-title"></div>
-        <div class="s-meta">
+        <div class="s-line">
+          <span class="s-title"></span>
           <span class="badge"></span>
+        </div>
+        <div class="s-line sub">
           <button class="s-chapter" title="Change where this story starts"></button>
+          <span class="s-free"></span>
         </div>
         <form class="s-edit hidden">
           <input class="s-edit-input" placeholder="Paste a chapter link to start from" autocomplete="off" spellcheck="false" />
@@ -156,8 +160,7 @@
             </div>
           </div>
         </form>
-        <div class="s-free small"></div>
-        <div class="s-note small"></div>
+        <div class="s-note"></div>
       </div>
       <div class="s-actions">
         <label class="toggle mini" title="Read this story"><input type="checkbox" class="s-enabled" /><i></i></label>

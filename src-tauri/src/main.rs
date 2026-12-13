@@ -59,7 +59,7 @@ fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window("overlay") {
         return Some(w);
     }
-    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let win = glass(WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into())), false)
         .title("Wuxiaworld stories")
         .inner_size(OVERLAY_W, overlay_height(app))
         .resizable(false)
@@ -177,6 +177,34 @@ fn overlay_action(app: AppHandle, action: String) {
     }
 }
 
+/// Frosted-glass window background: Acrylic (popups) or Mica (the regular
+/// window, which stays smooth while dragging) on Windows, vibrancy on macOS.
+/// The page gets a `glass` class so it lets the blur show through.
+fn glass<'a, M: Manager<tauri::Wry>>(
+    b: WebviewWindowBuilder<'a, tauri::Wry, M>,
+    regular_window: bool,
+) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        use tauri::window::{Effect, EffectState, EffectsBuilder};
+        let fx = if cfg!(target_os = "macos") {
+            EffectsBuilder::new().effect(Effect::HudWindow).state(EffectState::Active)
+        } else if regular_window {
+            EffectsBuilder::new().effect(Effect::MicaDark)
+        } else {
+            EffectsBuilder::new().effect(Effect::Acrylic).color(tauri::window::Color(12, 15, 22, 120))
+        };
+        b.transparent(true)
+            .effects(fx.build())
+            .initialization_script("document.documentElement.classList.add('glass');")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = regular_window;
+        b
+    }
+}
+
 /// macOS: a dock icon only in window mode; menu-bar only in tray mode.
 fn apply_activation_policy(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -204,7 +232,7 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     if window_mode(app) {
         // Regular app window: title bar, taskbar/dock entry, stays open.
         // Closing it keeps the app checking in from the tray.
-        if let Ok(win) = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into()))
+        if let Ok(win) = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
             .title("Wuxiaworld Check-In")
             .inner_size(420.0, 700.0)
             .min_inner_size(360.0, 520.0)
@@ -216,7 +244,7 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         }
         return;
     }
-    let Ok(win) = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into()))
+    let Ok(win) = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), false)
         .title("Wuxiaworld Check-In")
         .inner_size(POPUP_W, POPUP_H)
         .resizable(false)

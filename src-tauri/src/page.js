@@ -137,37 +137,55 @@
     return utc ? Date.UTC(+m[3], mon, +m[2], h, +m[5], +m[6]) : new Date(+m[3], mon, +m[2], h, +m[5], +m[6]).getTime();
   }
 
+  // Reads the three mission cards ("Read 2/5/10 new chapters") the way the
+  // page shows them. The numbers come from the page text, split at each
+  // "Read N new chapters" heading, so the layout's nesting doesn't matter.
+  // The REDEEM buttons are matched in page order.
   function missionCards() {
+    const body = bodyText();
+    const heads = [...body.matchAll(/Read\s+(\d+)\s+new\s+chapters?/gi)];
+    const btns = [...document.querySelectorAll('button')].filter((b) => /^\s*(REDEEM(ED)?|CLAIM(ED)?)\s*$/i.test(text(b)));
     const out = [];
     const seen = new Set();
-    const labels = [...document.querySelectorAll('body *')].filter(
-      (el) => el.children.length <= 3 && /^Read\s+(\d+)\s+new\s+chapters?/i.test(text(el)) && text(el).length < 60,
-    );
-    for (const label of labels) {
-      const target = +/Read\s+(\d+)/i.exec(text(label))[1];
-      if (seen.has(target)) continue;
-      let card = label;
-      for (let i = 0; i < 6 && card; i++) {
-        card = card.parentElement;
-        if (card && card.querySelector('button') && /\d+\s*\/\s*\d+/.test(text(card))) break;
-      }
-      if (!card) continue;
+    heads.forEach((h, i) => {
+      const target = +h[1];
+      if (seen.has(target)) return;
       seen.add(target);
-      const t = text(card).replace(/Read\s+\d+\s+new\s+chapters?/i, '');
-      const prog = /(\d+)\s*\/\s*(\d+)/.exec(t);
-      const btn = card.querySelector('button');
-      const btxt = text(btn).toUpperCase();
+      const end = i + 1 < heads.length ? heads[i + 1].index : Math.min(body.length, h.index + 300);
+      const seg = body.slice(h.index + h[0].length, end);
+      const prog = /(\d+)\s*\/\s*(\d+)/.exec(seg);
+      const btn = btns.length === heads.length ? btns[i] : cardButton(target);
+      const btxt = btn ? text(btn).toUpperCase() : '';
+      const redeemed = /REDEEMED|CLAIMED/.test(btxt) || (!btn && /REDEEMED|CLAIMED/i.test(seg));
       const disabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true';
+      let progress = prog ? +prog[1] : 0;
+      const total = prog ? +prog[2] : target;
+      if (redeemed) progress = Math.max(progress, total);
       out.push({
         target,
-        progress: prog ? +prog[1] : 0,
-        total: prog ? +prog[2] : target,
-        redeemed: /REDEEMED|CLAIMED/.test(btxt),
-        canRedeem: !disabled && /^(REDEEM|CLAIM)\b/.test(btxt) && !/REDEEMED|CLAIMED/.test(btxt),
+        progress,
+        total,
+        redeemed,
+        canRedeem: !disabled && !redeemed && /^(REDEEM|CLAIM)\b/.test(btxt),
         _btn: btn,
       });
-    }
+    });
     return out.sort((a, b) => a.target - b.target);
+  }
+
+  // Fallback: the button inside the smallest box around one mission heading.
+  function cardButton(target) {
+    const re = new RegExp(`Read\\s+${target}\\s+new\\s+chapters?`, 'i');
+    const label = [...document.querySelectorAll('body *')].find((el) => el.children.length <= 3 && re.test(text(el)) && text(el).length < 60);
+    let card = label;
+    for (let i = 0; i < 8 && card; i++) {
+      card = card.parentElement;
+      if (!card) break;
+      if ((text(card).match(/Read\s+\d+\s+new\s+chapters?/gi) || []).length > 1) return null;
+      const b = card.querySelector('button');
+      if (b) return b;
+    }
+    return null;
   }
 
   function probeRewardsNow() {
@@ -201,7 +219,13 @@
   }
 
   async function probeRewards() {
-    await waitFor(() => /Mission rewards/i.test(bodyText()) && missionCards().length > 0 && /My Cultivation Keys[^\d]{0,40}\d/i.test(bodyText()), 25000);
+    // Wait for every mission card and its button, not just the first one.
+    await waitFor(() => {
+      const body = bodyText();
+      const n = (body.match(/Read\s+\d+\s+new\s+chapters?/gi) || []).length;
+      const cards = n ? missionCards() : [];
+      return /Mission rewards/i.test(body) && n > 0 && cards.length >= Math.min(n, 3) && cards.every((c) => c._btn) && /My Cultivation Keys[^\d]{0,40}\d/i.test(body);
+    }, 25000);
     await sleep(800);
     return probeRewardsNow();
   }
