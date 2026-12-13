@@ -1,11 +1,13 @@
 :root {
-  --bg: #0d0f14; --panel: #151922; --panel-2: #1b202b; --line: #252b38;
-  --text: #e8ebf1; --muted: #8b93a7; --accent: #3b82f6; --accent-2: #60a5fa;
+  --bg: #0b0e15; --panel: rgba(255,255,255,.055); --panel-2: rgba(255,255,255,.1); --line: rgba(255,255,255,.09);
+  --text: #eef1f7; --muted: rgba(226,232,245,.58); --accent: #3b82f6; --accent-2: #60a5fa;
   --good: #34d399; --warn: #fbbf24; --gold: #facc15;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+html, body { margin: 0; height: 100%; color: var(--text); }
+html:not(.glass) body { background: radial-gradient(120% 60% at 0% 0%, rgba(79,140,255,.18), transparent 60%), var(--bg); }
+html.glass, html.glass body { background: rgba(10,13,20,.38); }
 body {
   font: 12.5px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased; user-select: none; overflow: hidden; cursor: default;
@@ -27,14 +29,14 @@ header { display: flex; justify-content: space-between; align-items: center; fon
 .sub { display: flex; justify-content: space-between; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 #freeTotal.ready { color: var(--accent-2); }
 ul { list-style: none; margin: 2px 0 0; padding: 0; overflow-y: auto; flex: 1; display: grid; gap: 4px; align-content: start; }
-li { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 7px 9px; border-radius: 9px; background: var(--panel); }
+li { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 7px 9px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
 li:hover { background: var(--panel-2); }
 li.off { opacity: .45; }
 .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .b { font-size: 10px; font-weight: 700; letter-spacing: .4px; padding: 1px 6px; border-radius: 5px; justify-self: end; align-self: center; background: var(--panel-2); color: var(--muted); }
 .b.owned { color: var(--good); background: rgba(52,211,153,.12); }
-.b.locked { color: var(--warn); background: rgba(251,191,36,.12); }
+.b.locked { color: var(--muted); background: rgba(255,255,255,.07); }
 .b.free { color: var(--accent-2); background: rgba(96,165,250,.14); }
 .f { font-size: 11.5px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .f.ready { color: var(--accent-2); }

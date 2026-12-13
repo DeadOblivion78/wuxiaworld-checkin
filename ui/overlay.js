@@ -25,8 +25,8 @@ function apply(snap) {
     ? st.phase || 'Working…'
     : st.halted ? 'Halted' : st.loggedIn === false ? 'Sign in needed' : se.paused ? 'Paused' : checked ? 'Checked in' : 'Check-in pending';
   const missions = st.missions || [];
-  const total = Math.max(se.chapterGoal || 10, ...missions.map((m) => m.total || m.target || 0));
-  const prog = Math.max(0, ...missions.map((m) => m.progress || 0));
+  const total = Math.max(1, ...missions.map((m) => m.total || m.target || 0), missions.length ? 0 : se.chapterGoal || 10);
+  const prog = Math.min(total, Math.max(0, ...missions.map((m) => (m.redeemed ? m.total || m.target : m.progress || 0))));
   $('fill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
   const allRedeemed = missions.length > 0 && missions.every((m) => m.redeemed);
   $('progress').textContent = allRedeemed ? `${prog}/${total} · missions redeemed` : `${prog} / ${total} chapters today`;
