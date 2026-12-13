@@ -32,18 +32,24 @@
   }
   function note(u) { blocked.push(String(u).slice(0, 200)); }
 
-  const origFetch = window.fetch;
-  const guardedFetch = function (input, init) {
-    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
-    if (verdict(url) === 'block') {
-      note(url);
-      return Promise.reject(new TypeError('Blocked by Wuxiaworld Check-In: this app never spends keys or karma.'));
-    }
-    return origFetch.apply(this, arguments);
-  };
-  try {
-    Object.defineProperty(window, 'fetch', { configurable: false, get: () => guardedFetch, set: () => {} });
-  } catch (_) { window.fetch = guardedFetch; }
+  // Wrap fetch with a plain assignment (no locked properties the site could
+  // trip over). If the site later swaps in its own fetch, wrap that one too.
+  function wrapFetch(inner) {
+    const guarded = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      if (verdict(url) === 'block') {
+        note(url);
+        return Promise.reject(new TypeError('Blocked by Wuxiaworld Check-In: this app never spends keys or karma.'));
+      }
+      return inner.apply(this, arguments);
+    };
+    guarded.__wwGuard = true;
+    return guarded;
+  }
+  window.fetch = wrapFetch(window.fetch);
+  setInterval(() => {
+    if (typeof window.fetch === 'function' && !window.fetch.__wwGuard) window.fetch = wrapFetch(window.fetch);
+  }, 200);
 
   const XHR = XMLHttpRequest.prototype;
   const origOpen = XHR.open;
@@ -107,8 +113,8 @@
 
   // Keep timers and lazy content running when the reader window is off-screen.
   try {
-    Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
-    Object.defineProperty(document, 'hidden', { get: () => false });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
   } catch (_) {}
 
   function loginState() {

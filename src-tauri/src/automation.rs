@@ -453,7 +453,7 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
             s["settings"]["chapterGoal"].as_u64().unwrap_or(10) as u32,
         )
     };
-    let win = match build_site_window(app, "worker", &format!("{}/", *SITE), "Wuxiaworld reader", show, !show) {
+    let win = match build_site_window(app, "worker", &format!("{}/", *SITE), "Wuxiaworld reader", show, !show, true) {
         Ok(w) => w,
         Err(e) => return Outcome::Done(format!("Couldn't open the reader: {e}")),
     };
@@ -589,7 +589,7 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
 
 pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
     let _guard = WORKER_LOCK.lock().await;
-    let win = build_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true)
+    let win = build_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true, true)
         .map_err(|e| e.to_string())?;
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
