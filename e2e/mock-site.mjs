@@ -20,6 +20,13 @@ const S = {
     evil: { title: 'Evil Auto Unlock Novel', owned: new Set([1]), last: 10, cont: 1, free: 1, perPeriod: 1, autoUnlock: true },
   },
 };
+// MOCK_DONE=1: today's missions were already read and redeemed.
+if (process.env.MOCK_DONE) {
+  S.progress = 10;
+  S.redeemed = { 2: true, 5: true, 10: true };
+  S.checkins.push(new Date().toDateString());
+  S.awards.push({ keys: 8, at: new Date(), reason: 'Check-In' });
+}
 const log = (e) => { S.events.push(e); console.log(e); };
 
 const fmt = (d) => {

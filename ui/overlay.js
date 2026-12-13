@@ -28,10 +28,11 @@ function apply(snap) {
   const total = Math.max(se.chapterGoal || 10, ...missions.map((m) => m.total || m.target || 0));
   const prog = Math.max(0, ...missions.map((m) => m.progress || 0));
   $('fill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
-  $('progress').textContent = `${prog} / ${total} chapters today`;
+  const allRedeemed = missions.length > 0 && missions.every((m) => m.redeemed);
+  $('progress').textContent = allRedeemed ? `${prog}/${total} · missions redeemed` : `${prog} / ${total} chapters today`;
   const ft = snap.freeTotal || 0;
-  $('freeTotal').textContent = ft ? `${ft} free ready` : '';
-  $('freeTotal').classList.toggle('ready', !!se.freeSweep && ft >= (se.freeSweepAt || 10));
+  $('freeTotal').textContent = ft ? `${ft} free ${allRedeemed ? 'saved' : 'ready'}` : '';
+  $('freeTotal').classList.toggle('ready', !allRedeemed && !!se.freeSweep && ft >= (se.freeSweepAt || 10));
   $('pauseBtn').textContent = se.paused ? 'Resume' : 'Pause';
   $('runBtn').disabled = !!st.running;
 
@@ -51,6 +52,8 @@ function apply(snap) {
 
 function tick() {
   if (!S) return;
+  const r = (S.status || {}).resetAtMs;
+  $('reset').textContent = r && r > now() ? `Resets in ${fmtDur(r - now())}` : '';
   const stories = S.stories || [];
   for (const el of document.querySelectorAll('.f')) {
     const s = stories[+el.dataset.i];

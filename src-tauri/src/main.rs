@@ -50,7 +50,7 @@ static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 fn overlay_height(app: &AppHandle) -> f64 {
     let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
-    (110.0 + n * 54.0).clamp(190.0, 580.0)
+    (128.0 + n * 54.0).clamp(190.0, 580.0)
 }
 
 /// Builds the hidden overlay window. Must not run inside an event handler
@@ -931,6 +931,10 @@ mod data_tests {
         d.stories.push(story(true, Some(1), None, false));
         assert_eq!(d.free_total(now), 10);
         assert!(d.sweep_due(now));
+        // Missions already redeemed today: keep the free chapters.
+        d.status.missions = vec![state::Mission { target: 10, progress: 10, total: 10, redeemed: true, can_redeem: false }];
+        assert!(!d.sweep_due(now));
+        d.status.missions.clear();
         d.settings.free_sweep = false;
         assert!(!d.sweep_due(now));
         // Older files without the new settings get them switched on.
