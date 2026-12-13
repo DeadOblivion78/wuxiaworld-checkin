@@ -57,7 +57,8 @@ fn load_sender(label: &str) -> watch::Sender<(u64, String)> {
         .clone()
 }
 
-/// A webview window on wuxiaworld.com with the safety guard installed.
+/// A webview window on wuxiaworld.com. `guarded` installs page.js (the safety
+/// guard and probes); the reader always uses it.
 pub fn build_site_window(
     app: &AppHandle,
     label: &str,
@@ -65,12 +66,20 @@ pub fn build_site_window(
     title: &str,
     visible: bool,
     offscreen: bool,
+    guarded: bool,
 ) -> tauri::Result<WebviewWindow> {
     let tx = load_sender(label);
     let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.parse().expect("valid url")))
         .title(title)
-        .inner_size(1180.0, 860.0)
-        .initialization_script(PAGE_JS)
+        .inner_size(1180.0, 860.0);
+    if guarded {
+        b = b.initialization_script(PAGE_JS);
+    } else {
+        // Plain browser window for signing in: let login pop-ups (e.g.
+        // "Sign in with Google") open the way they would in a browser.
+        b = b.on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Allow);
+    }
+    let mut b = b
         .on_page_load(move |_w, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 tx.send_modify(|(n, u)| {
@@ -131,7 +140,6 @@ impl Site {
             r#"(async () => {{
   let ok = true, data = null, error = null;
   try {{
-    if (!window.__ww) throw new Error('page toolkit missing');
     data = await (async () => {{ {body} }})();
   }} catch (e) {{ ok = false; error = String((e && e.message) || e); }}
   const send = () => window.__TAURI_INTERNALS__.invoke('automation_report', {{ id: {id}, ok, data: data === undefined ? null : data, error }});

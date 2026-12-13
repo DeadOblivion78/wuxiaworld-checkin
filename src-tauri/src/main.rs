@@ -25,7 +25,14 @@ fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         let _ = w.destroy();
         return;
     }
-    show_popup(app, anchor);
+    show_popup_async(app, anchor);
+}
+
+/// Tray, menu and single-instance callbacks are event handlers. On Windows,
+/// building a webview inside one deadlocks WebView2, so do it on another thread.
+fn show_popup_async(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { show_popup(&app, anchor) });
 }
 
 fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
@@ -212,24 +219,49 @@ async fn scheduler(app: AppHandle) {
 
 // --------------------------------------------------------------- sign-in --
 
+/// Reads the site's own "who is signed in" value. Runs in the plain sign-in
+/// window, which has none of page.js.
+const LOGIN_PROBE: &str = r#"
+  let u = null;
+  try { u = JSON.parse(localStorage.getItem('user') || 'null'); } catch (_) {}
+  const name = u && (u.userName || u.username || u.name || (u.profile && u.profile.name));
+  return { loggedIn: !!name, userName: name ? String(name) : null };
+"#;
+
 fn open_login(app: &AppHandle) -> Result<(), String> {
+    // Always start from a fresh window, so a stuck or crashed one can never
+    // block signing in until the app restarts.
     if let Some(w) = app.get_webview_window("login") {
-        let _ = w.set_focus();
-        return Ok(());
+        let _ = w.destroy();
     }
     if let Some(p) = app.get_webview_window("popup") {
         let _ = p.destroy();
     }
-    let win = bridge::build_site_window(app, "login", &format!("{}/", *bridge::SITE), "Sign in to Wuxiaworld", true, false)
+    let win = bridge::build_site_window(app, "login", &format!("{}/", *bridge::SITE), "Sign in to Wuxiaworld", true, false, false)
         .map_err(|e| e.to_string())?;
+    let gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        // Record why the window goes away, so a surprise close shows up in Activity.
+        let app = app.clone();
+        win.on_window_event(move |e| {
+            if let WindowEvent::Destroyed = e {
+                if LOGIN_GEN.load(Ordering::SeqCst) == gen {
+                    let signed_in = app.state::<AppState>().data.lock().unwrap().status.logged_in == Some(true);
+                    if !signed_in {
+                        state::log(&app, "warn", "Sign-in window closed before sign-in finished");
+                    }
+                }
+            }
+        });
+    }
     let _ = win.set_focus();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut site = bridge::Site::new(win);
         // Watch page loads until the user is signed in or closes the window.
         for _ in 0..400 {
-            if !bridge::window_exists(&app, "login") {
-                return;
+            if LOGIN_GEN.load(Ordering::SeqCst) != gen || !bridge::window_exists(&app, "login") {
+                return; // closed, or replaced by a newer sign-in window
             }
             let url = site.wait_load(Duration::from_secs(3)).await;
             if !url.is_empty() && !url.starts_with(bridge::SITE.as_str()) {
@@ -241,7 +273,7 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
                 logged_in: bool,
                 user_name: Option<String>,
             }
-            if let Ok(l) = site.call::<L>("return __ww.loginState()", Duration::from_secs(5)).await {
+            if let Ok(l) = site.call::<L>(LOGIN_PROBE, Duration::from_secs(5)).await {
                 if l.logged_in {
                     state::update(&app, |d| {
                         d.status.logged_in = Some(true);
@@ -258,6 +290,10 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
     });
     Ok(())
 }
+
+/// Bumped for each new sign-in window, so an old watcher stops when a newer
+/// window replaces its own.
+static LOGIN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // --------------------------------------------------------------- commands --
 
@@ -353,15 +389,17 @@ fn clear_halt(app: AppHandle) {
     state::log(&app, "info", "Halt cleared by you");
 }
 
+// Async on purpose: on Windows, creating a webview window from a synchronous
+// command (or an event handler) deadlocks WebView2.
 #[tauri::command]
-fn sign_in(app: AppHandle) -> Result<(), String> {
+async fn sign_in(app: AppHandle) -> Result<(), String> {
     open_login(&app)
 }
 
 #[tauri::command]
 async fn sign_out(app: AppHandle) -> Result<(), String> {
     let _guard = automation::WORKER_LOCK.lock().await;
-    let win = bridge::build_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true)
+    let win = bridge::build_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true, true)
         .map_err(|e| e.to_string())?;
     let res = win.clear_all_browsing_data().map_err(|e| e.to_string());
     let _ = win.destroy();
@@ -429,7 +467,7 @@ fn quit(app: AppHandle) {
 
 fn main() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popup(app, None)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popup_async(app, None)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -458,7 +496,7 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
-                    "open" => show_popup(app, None),
+                    "open" => show_popup_async(app, None),
                     "run" => run_now(app.clone()),
                     "pause" => {
                         state::update(app, |d| d.settings.paused = !d.settings.paused);
