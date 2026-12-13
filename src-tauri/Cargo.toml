@@ -1,6 +1,6 @@
 [package]
 name = "wuxiaworld-checkin"
-version = "0.1.2"
+version = "0.1.3"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false
@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["time", "sync", "macros"] }
 url = "2"
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+sha2 = "0.10"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }

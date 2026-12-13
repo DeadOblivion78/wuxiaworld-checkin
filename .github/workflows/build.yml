@@ -1,11 +1,14 @@
 name: Build
 
+# Every merge to main that carries a new version number (src-tauri/tauri.conf.json)
+# publishes a release with the Windows and macOS installers, here and in the
+# public downloads repo that installed apps update from. Nothing to click:
+# bump the version in the PR, merge it, and the update goes out.
+
 on:
   push:
     branches: [main]
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
 
 jobs:
@@ -26,8 +29,29 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: ./e2e/run.sh
 
+  version:
+    name: Is this a new version?
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: v
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ] && ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "v$VERSION is new: this run will publish it."
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.name }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -43,9 +67,8 @@ jobs:
             args: "--target universal-apple-darwin"
             artifacts: |
               src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,16 +80,83 @@ jobs:
         with: { workspaces: src-tauri }
       - run: npm ci
       - run: npx tauri build ${{ matrix.args }}
+      - name: Pack the .app for self-update (macOS)
+        if: matrix.os == 'macos-latest'
+        working-directory: src-tauri/target/universal-apple-darwin/release/bundle/macos
+        run: tar -czf "Wuxiaworld-Check-In.app.tar.gz" "Wuxiaworld Check-In.app"
       - uses: actions/upload-artifact@v4
         with:
-          name: wuxiaworld-checkin-${{ matrix.os }}
+          name: installers-${{ matrix.os }}
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
-      - name: Attach installers to the GitHub release
-        if: github.event_name == 'release'
+
+  release:
+    name: Publish release v${{ needs.version.outputs.version }}
+    needs: [version, build, e2e-linux]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DOWNLOADS_REPO: DeadOblivion78/wuxiaworld-checkin-releases
+      HAS_DOWNLOADS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: raw
+          merge-multiple: true
+      - name: Name files and write the update feed (latest.json)
+        run: |
+          mkdir dist
+          find raw -type f | while read -r f; do
+            n=$(basename "$f"); n=${n// /-}
+            case "$n" in
+              *.app.tar.gz) n="Wuxiaworld-Check-In_${VERSION}_macos.app.tar.gz" ;;
+            esac
+            cp "$f" "dist/$n"
+          done
+          node - <<'JS'
+          const fs = require('fs'), crypto = require('crypto');
+          const v = process.env.VERSION, repo = process.env.DOWNLOADS_REPO;
+          const files = fs.readdirSync('dist');
+          const asset = (re) => {
+            const f = files.find((x) => re.test(x));
+            if (!f) throw new Error(`missing ${re}`);
+            return {
+              url: `https://github.com/${repo}/releases/download/v${v}/${f}`,
+              sha256: crypto.createHash('sha256').update(fs.readFileSync(`dist/${f}`)).digest('hex'),
+            };
+          };
+          const feed = { version: v, pub_date: new Date().toISOString(), windows: asset(/-setup\.exe$/), macos: asset(/\.app\.tar\.gz$/) };
+          fs.writeFileSync('dist/latest.json', JSON.stringify(feed, null, 2));
+          console.log(feed);
+          JS
+          ls -la dist
+      - name: Release in this repo
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.release.tag_name }}
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: Wuxiaworld Check-In v${{ env.VERSION }}
           body_path: .github/release-notes.md
-          files: ${{ matrix.artifacts }}
+          files: dist/*
           fail_on_unmatched_files: true
+          make_latest: true
+      - name: Release in the public downloads repo (feeds in-app updates)
+        if: env.HAS_DOWNLOADS_TOKEN == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.DOWNLOADS_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: v${{ env.VERSION }}
+          name: Wuxiaworld Check-In v${{ env.VERSION }}
+          body_path: .github/release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true
+          make_latest: true
+      - name: Downloads repo not connected yet
+        if: env.HAS_DOWNLOADS_TOKEN != 'true'
+        run: echo "::warning::RELEASES_TOKEN secret is missing, so installed apps won't see this update. See README > Releases."
