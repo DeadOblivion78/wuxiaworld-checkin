@@ -35,6 +35,10 @@ pub struct Settings {
     pub app_mode: String,
     /// Off by default: updates install on their own. On: only notify.
     pub manual_updates: bool,
+    /// Forward through free chapters once enough are waiting across stories.
+    pub free_sweep: bool,
+    /// How many waiting free chapters trigger that (default 10).
+    pub free_sweep_at: u32,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -55,6 +59,8 @@ impl Default for Settings {
             paused: false,
             app_mode: "tray".into(),
             manual_updates: false,
+            free_sweep: true,
+            free_sweep_at: 10,
             extra: Default::default(),
         }
     }
@@ -91,6 +97,10 @@ pub struct Story {
     pub free_ready: bool,
     /// When the next free chapter unlocks (unix ms), if counting down.
     pub free_at_ms: Option<i64>,
+    /// Free chapters per period (e.g. 2 for "2 free every 23h").
+    pub free_per_period: Option<u32>,
+    /// Free chapters waiting right now, as the site last showed.
+    pub free_available: Option<u32>,
     pub auto_unlock_on: bool,
     /// The user chose the start chapter: follow the app's own position
     /// instead of the site's Continue Reading.
@@ -142,6 +152,8 @@ pub struct Status {
     pub update_available: Option<String>,
     /// Why signing in needs the user (e.g. an authenticator code).
     pub login_note: Option<String>,
+    /// Last time a free-chapter sweep started (unix ms).
+    pub last_sweep_ms: Option<i64>,
     pub log: Vec<LogEntry>,
     #[serde(skip_deserializing)]
     pub running: bool,
@@ -151,6 +163,35 @@ pub struct Status {
     pub next_tick_ms: Option<i64>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Story {
+    /// Free chapters this story can use now: counted only for enabled stories
+    /// without Auto Unlock, and including timers that have run out since the
+    /// last look.
+    pub fn free_waiting(&self, now: i64) -> u32 {
+        if !self.enabled || self.auto_unlock_on {
+            return 0;
+        }
+        if self.free_ready {
+            return self.free_available.filter(|&n| n > 0).or(self.free_per_period).unwrap_or(1);
+        }
+        match self.free_at_ms {
+            Some(t) if t <= now => self.free_per_period.unwrap_or(1),
+            _ => 0,
+        }
+    }
+}
+
+impl Persisted {
+    /// Free chapters waiting across all stories.
+    pub fn free_total(&self, now: i64) -> u32 {
+        self.stories.iter().map(|s| s.free_waiting(now)).sum()
+    }
+    /// Enough free chapters are waiting to forward through them.
+    pub fn sweep_due(&self, now: i64) -> bool {
+        self.settings.free_sweep && self.free_total(now) >= self.settings.free_sweep_at.max(1)
+    }
 }
 
 impl Status {
@@ -281,6 +322,7 @@ pub fn snapshot(app: &AppHandle) -> serde_json::Value {
         "stories": d.stories,
         "status": d.status,
         "now": now_ms(),
+        "freeTotal": d.free_total(now_ms()),
         "hasCredentials": crate::creds::has(),
         "version": app.package_info().version.to_string(),
     })

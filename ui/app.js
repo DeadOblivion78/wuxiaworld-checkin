@@ -106,6 +106,15 @@ function render() {
   }
   $('progressText').textContent = `${prog} / ${total} chapters today`;
 
+  // Free chapters waiting across stories
+  const ft = S.freeTotal || 0;
+  const at = se.freeSweepAt || 10;
+  const fe = $('freeTotal');
+  fe.classList.toggle('hidden', !ft);
+  fe.classList.toggle('ready', se.freeSweep && ft >= at);
+  fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready` +
+    (!se.freeSweep ? '' : ft >= at ? (st.running ? ' · using them now' : ' · using them on the next check') : ` · used automatically at ${at}`);
+
   // Phase
   let phase = 'Idle';
   if (st.running) phase = st.phase || 'Working…';
@@ -173,6 +182,7 @@ function renderStories(stories) {
     free.dataset.at = s.freeAtMs || '';
     free.dataset.info = s.freeInfo || '';
     free.dataset.ready = s.freeReady ? '1' : '';
+    free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
     li.querySelector('.s-note').textContent = s.note || (s.readToday ? `Read ${s.readToday} today` : '');
     if (!s.note && s.readToday) li.querySelector('.s-note').style.color = 'var(--muted)';
     const en = li.querySelector('.s-enabled');
@@ -194,6 +204,8 @@ function renderSettings() {
   $('launchAtLogin').checked = se.launchAtLogin;
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
+  $('freeSweep').checked = se.freeSweep !== false;
+  $('freeSweepLabel').textContent = `Use free chapters once ${se.freeSweepAt || 10} are ready`;
   for (const b of document.querySelectorAll('#appMode button')) b.classList.toggle('on', b.dataset.mode === (se.appMode || 'tray'));
   const st = S.status;
   $('acct').textContent = st.loggedIn ? (st.userName ? `Signed in as ${st.userName}` : 'Signed in') : 'Not signed in';
@@ -232,7 +244,8 @@ function tick() {
     const at = +el.dataset.at;
     const info = el.dataset.info;
     el.classList.toggle('ready', !!el.dataset.ready);
-    if (el.dataset.ready) el.textContent = `Free chapter ready${info ? ` · ${info}` : ''}`;
+    const n = +el.dataset.n;
+    if (el.dataset.ready) el.textContent = `${n > 1 ? `${n} free chapters` : 'Free chapter'} ready${info ? ` · ${info}` : ''}`;
     else if (at && at > now()) el.textContent = `Next free in ${fmtDur(at - now())}${info ? ` · ${info}` : ''}`;
     else if (at) el.textContent = `Free chapter should be ready${info ? ` · ${info}` : ''}`;
     else el.textContent = info;
@@ -283,9 +296,10 @@ function readSettingsForm() {
     launchAtLogin: $('launchAtLogin').checked,
     notifications: $('notifications').checked,
     showReader: $('showReader').checked,
+    freeSweep: $('freeSweep').checked,
   };
 }
-for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'notifications', 'showReader']) {
+for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'notifications', 'showReader', 'freeSweep']) {
   const el = $(id);
   el.addEventListener('focus', () => (editingSettings = true));
   el.addEventListener('blur', () => (editingSettings = false));

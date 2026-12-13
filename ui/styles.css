@@ -112,6 +112,8 @@ input:focus, select:focus { border-color: var(--accent); }
 .badge.free { background: rgba(59,130,246,.16); color: var(--accent-2); }
 .s-free { color: var(--muted); font-variant-numeric: tabular-nums; }
 .s-free.ready { color: var(--accent-2); }
+.free-total { color: var(--muted); font-variant-numeric: tabular-nums; }
+.free-total.ready { color: var(--accent-2); }
 .s-note { color: var(--warn); }
 .s-note:empty, .s-free:empty { display: none; }
 .s-actions { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 6px; }
