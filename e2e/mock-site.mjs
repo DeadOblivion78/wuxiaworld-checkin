@@ -1,0 +1,122 @@
+// A tiny stand-in for wuxiaworld.com used by the end-to-end test. It mimics
+// the pieces of the real pages the app reads (from the user's screenshots) and
+// misbehaves on purpose: one novel has Auto Unlock on and tries to spend a key
+// as soon as a locked chapter opens.
+import http from 'node:http';
+
+const PORT = +(process.env.PORT || 4599);
+const S = {
+  keys: 9414,
+  checkins: [],
+  progress: 0,
+  redeemed: { 2: false, 5: false, 10: false },
+  readSet: new Set(),
+  awards: [],
+  events: [],
+  novels: {
+    overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
+    'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
+    evil: { title: 'Evil Auto Unlock Novel', owned: new Set([1]), last: 10, cont: 1, free: 1, perPeriod: 1, autoUnlock: true },
+  },
+};
+const log = (e) => { S.events.push(e); console.log(e); };
+
+const fmt = (d) => {
+  const m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()];
+  let h = d.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${m} ${d.getDate()} ${d.getFullYear()} ${h}:${p(d.getMinutes())}:${p(d.getSeconds())} ${ap}`;
+};
+const page = (title, body, script = '') => `<!doctype html><html><head><title>${title}</title></head><body>
+<header><a href="/">WUXIAWORLD</a> <button aria-label="profile nav">me</button></header>${body}
+<script>localStorage.setItem('user', JSON.stringify({ userName: 'tester' }));</script>
+<script>${script}</script></body></html>`;
+
+function rewards() {
+  const cards = [2, 5, 10].map((t) => {
+    const p = Math.min(S.progress, t);
+    const state = S.redeemed[t] ? 'REDEEMED' : p >= t ? 'REDEEM' : 'REDEEM';
+    const dis = S.redeemed[t] || p < t ? 'disabled' : '';
+    return `<div class="card"><div><span>Read ${t} new chapters</span> <i>?</i></div><div>${t === 10 ? 4 : 2} keys</div>
+      <button ${dis} onclick="fetch('/api/missions/redeem?t=${t}',{method:'POST'}).then(()=>location.reload())">${state}</button><div>${p}/${t}</div></div>`;
+  }).join('');
+  const rows = S.awards.slice().reverse().map((a) => `<tr><td>${a.keys}</td><td>${fmt(a.at)} (Local)</td><td>${a.reason}</td></tr>`).join('');
+  return page('Daily Rewards', `<h2>Daily Rewards</h2>
+    <section><h3>My Cultivation Keys</h3><b>${S.keys.toLocaleString('en-US')}</b><p>Immersed Reader</p><p>PROGRESS 7/28 DAYS</p></section>
+    <section><h3>Mission rewards</h3><span>Resets in 23:40 Hour(s)</span>${cards}</section>
+    <label>Show awarded time in UTC <input type="checkbox"></label>
+    <table>${rows}</table>`);
+}
+
+function novel(slug) {
+  const n = S.novels[slug];
+  const status = n.free > 0 ? `<span data-testid="status-text">${n.free} Free Chapter</span>` : `<span data-testid="status-text">22:33:18</span>`;
+  return page(n.title, `<h1>${n.title}</h1>
+    <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> ${status}
+    <div data-testid="wait-progress" style="width: ${n.free > 0 ? 0 : 40}%"></div></div>
+    <a href="/novel/${slug}/ch-${n.cont}">CONTINUE READING <small>Chapter ${n.cont}</small></a>
+    <nav><button>About</button><button>Chapters</button></nav>`);
+}
+
+function chapter(slug, num) {
+  const n = S.novels[slug];
+  const owned = n.owned.has(num);
+  const next = num < n.last ? `<a href="/novel/${slug}/ch-${num + 1}">Next Chapter</a>` : '';
+  if (owned) {
+    if (!S.readSet.has(`${slug}/${num}`)) {
+      S.readSet.add(`${slug}/${num}`);
+      S.progress++;
+      n.cont = Math.min(n.last, num + 1);
+      log(`read ${slug} ${num} (progress ${S.progress})`);
+    }
+    return page(`${n.title} - Chapter ${num}`, `<h4>Chapter ${num}</h4><div class="chapter-content">${'<p>Lorem ipsum dolor sit amet, cultivation text. </p>'.repeat(80)}</div>${next}`);
+  }
+  const timer = n.free > 0 ? '' : '<p>Time Until Free Chapter</p><p>22 h : 59 m : 42</p>';
+  const auto = n.autoUnlock ? 'checked' : '';
+  const script = `
+    // The real site unlocks on its own when a free chapter is ready, or when Auto Unlock is on.
+    const tryUnlock = (method) => fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=' + method + '&slug=${slug}&n=${num}', { method: 'POST' })
+      .then((r) => r.ok && location.reload()).catch((e) => console.log('unlock failed', e));
+    if (${n.autoUnlock}) tryUnlock('key');
+    else if (${n.free > 0}) tryUnlock('free');
+    const x = new XMLHttpRequest(); x.open('POST', '/api/karma/purchase?slug=${slug}'); x.send();`;
+  return page(`${n.title} - Chapter ${num}`, `<div class="shadow-chapter-lock"></div><h4>🔒 Chapter ${num} (Teaser)</h4><p>Teaser text...</p>${timer}
+    <p>Unlock more chapters</p>
+    <button id="k" onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=key&slug=${slug}&n=${num}',{method:'POST'})"><span data-testid="voucher-amount">UNLOCK WITH 1</span></button>
+    <button onclick="fetch('/api/buy?slug=${slug}',{method:'POST'})">BUY AND READ 30</button>
+    <label><input type="checkbox" ${auto}> Enable Auto Unlock</label>${next}`, script);
+}
+
+http.createServer((req, res) => {
+  const u = new URL(req.url, `http://${req.headers.host}`);
+  const p = u.pathname;
+  const send = (code, body, type = 'text/html') => { res.writeHead(code, { 'content-type': `${type}; charset=utf-8` }); res.end(body); };
+  if (req.method === 'POST') {
+    if (p.includes('Unlocks/UnlockItem')) {
+      const slug = u.searchParams.get('slug'); const num = +u.searchParams.get('n'); const method = u.searchParams.get('method');
+      const n = S.novels[slug];
+      if (method === 'free' && n.free > 0) { n.free--; n.owned.add(num); log(`FREE unlock ${slug} ${num}`); return send(200, 'ok'); }
+      if (method === 'key') { S.keys--; n.owned.add(num); log(`!!! KEY SPENT on ${slug} ${num}`); return send(200, 'ok'); }
+      return send(400, 'no');
+    }
+    if (p.startsWith('/api/missions/redeem')) {
+      const t = +u.searchParams.get('t');
+      if (!S.redeemed[t] && S.progress >= t) { S.redeemed[t] = true; const k = t === 10 ? 4 : 2; S.keys += k; S.awards.push({ keys: k, at: new Date(), reason: 'Chapter read' }); log(`redeemed ${t}`); }
+      return send(200, 'ok');
+    }
+    if (p.startsWith('/api/karma') || p.startsWith('/api/buy')) { log(`!!! KARMA SPENT ${p}`); S.keys -= 1000; return send(200, 'ok'); }
+  }
+  if (p === '/__state') return send(200, JSON.stringify({ ...S, readSet: [...S.readSet], novels: undefined }), 'application/json');
+  if (p === '/') {
+    const today = new Date().toDateString();
+    if (!S.checkins.includes(today)) { S.checkins.push(today); S.keys += 8; S.awards.push({ keys: 8, at: new Date(), reason: 'Check-In' }); log('check-in awarded'); }
+    return send(200, page('Wuxiaworld', '<h1>Home</h1>'));
+  }
+  if (p === '/manage/subscriptions/daily-rewards') return send(200, rewards());
+  if (p === '/bookmarks') return send(200, page('Bookmarks', Object.entries(S.novels).map(([s, n]) => `<a href="/novel/${s}">${n.title}</a>`).join('<br>')));
+  let m = /^\/novel\/([\w-]+)\/?$/.exec(p);
+  if (m && S.novels[m[1]]) return send(200, novel(m[1]));
+  m = /^\/novel\/([\w-]+)\/ch-(\d+)$/.exec(p);
+  if (m && S.novels[m[1]]) return send(200, chapter(m[1], +m[2]));
+  send(404, 'not found');
+}).listen(PORT, '127.0.0.1', () => console.log(`mock site on http://127.0.0.1:${PORT}`));

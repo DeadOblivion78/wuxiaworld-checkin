@@ -1,2 +1,121 @@
-# wuxiaworld-checkin
-Lightweight background program that does the daily Wuxiaworld check-in automatically
+# Wuxiaworld Check-In
+
+A small tray app (Windows system tray, macOS menu bar) that does the daily
+Wuxiaworld check-in and the "read 2 / 5 / 10 new chapters" missions in the
+background, then redeems the mission keys. **It never spends keys or karma.**
+
+Click the tray icon for the popup: today's check-in, mission progress, your key
+balance, and your stories, each with the next chapter, whether you own it, and
+a live countdown to its next free chapter.
+
+## Install
+
+Download the latest build from the **Actions** tab (artifacts of the *Build*
+workflow) or from a release:
+
+- **Windows:** run the `.exe` (or `.msi`) installer. Windows 10/11 already
+  include the WebView2 runtime it uses.
+- **macOS:** open the `.dmg` and drag the app to Applications. The build isn't
+  signed, so the first time right-click the app → **Open** → **Open** (or run
+  `xattr -dr com.apple.quarantine "/Applications/Wuxiaworld Check-In.app"`).
+
+## First run
+
+1. The popup opens. Click **Sign in** and log in to Wuxiaworld in the window
+   that appears, the same way you do in your browser. It closes on its own once
+   you're signed in. Your password goes to Wuxiaworld only; the app keeps the
+   site's session cookie in its own private browser storage, like a browser
+   does.
+2. Add stories: paste a novel link (for example
+   `https://www.wuxiaworld.com/novel/overgeared`) or slug, or use **Import from
+   bookmarks** and switch on the ones you want. Stories are read top to bottom;
+   use ↑ to reorder.
+3. That's it. It checks on the interval you set (seconds, minutes or hours)
+   and only does real work when something is left for the day.
+
+## What a run does
+
+1. Opens wuxiaworld.com signed in (this is what grants the daily check-in) and
+   confirms the Check-In line on the Daily Rewards page.
+2. Redeems any finished missions.
+3. For each switched-on story, starting at its **Continue Reading** chapter,
+   reads chapters in order (scrolling through each for a few seconds) until 10
+   new chapters have been read today:
+   - owned and free chapters are read;
+   - a locked chapter is opened with the story's **free chapter timer** only
+     when the timer says a free chapter is ready;
+   - otherwise the story stops there and the popup shows when its next free
+     chapter is due.
+4. Redeems the 2, 5 and 10 chapter missions.
+
+If a run can't finish (not enough free chapters yet), it waits until the next
+story timer is due, then tries again. A new day starts at the site's reset
+(the "Resets in" timer, 00:00 UTC).
+
+## Never spending keys or karma
+
+The reader is an ordinary browser window, so the app adds layers of protection
+in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
+`src-tauri/src/automation.rs`):
+
+- Every purchase/karma/auto-unlock request the page tries to send is refused,
+  and every unlock request is refused unless that one page load was opened for
+  a free timed chapter.
+- Clicks on "Unlock with", "Buy and read", "Enable Auto Unlock" and similar are
+  swallowed, whoever makes them.
+- A locked chapter is only opened for its free chapter when the novel's timer
+  says one is ready, the chapter page shows no countdown, and Auto Unlock is
+  off for that novel (if it's on, the story only reads chapters you already
+  own and says so in the popup).
+- The key balance is read before and after every free unlock and after every
+  run. If it ever goes down, automation **halts** and the popup asks you to
+  look before resuming.
+
+## Settings
+
+| Setting | Default |
+| --- | --- |
+| Check every | 15 minutes (any number of seconds, minutes or hours) |
+| Seconds on each chapter | 6 |
+| Launch at login | off |
+| Notifications | on (problems, and once a day when the missions are done) |
+| Show the reader window while it runs | off (it runs off-screen) |
+| Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only |
+
+**Sign out** clears the app's browser storage and any saved login.
+
+## Light by design
+
+- Rust + the system's own webview ([Tauri 2](https://tauri.app)); no bundled
+  browser. The installer is a few MB.
+- When idle it's just a tray icon and a timer: no web pages are loaded. On
+  Linux the idle process uses about 20 MB of private memory and ~0% CPU.
+- The popup and the reader window are created when needed and destroyed when
+  done, so their memory is given back.
+- Requests are polite: one page at a time, a few seconds per chapter, about
+  25–40 page loads per day.
+
+## Develop
+
+Needs Node 22+ and Rust (stable). On Linux also install the Tauri system
+packages (`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev`).
+
+```sh
+npm install
+npm run dev      # run with hot reload of ui/
+npm run build    # installers in src-tauri/target/release/bundle/
+```
+
+End-to-end test (Linux, needs `xvfb`): `./e2e/run.sh`. It runs the app against
+`e2e/mock-site.mjs`, a stand-in for the site that includes a novel with Auto
+Unlock on and pages that try to spend keys and karma, and checks that the app
+checks in, reads 10 chapters, redeems all three missions and spends nothing.
+
+### How it works with the site
+
+Wuxiaworld has no public API for check-ins or missions, so the app drives the
+real pages in a webview with your session, like you would in a browser. The
+page probes look for the same things you see on screen ("Mission rewards",
+"Read N new chapters", "N Free Chapters Every 23 Hrs", "Continue Reading", the
+chapter lock). If the site changes its layout, those probes in
+`src-tauri/src/page.js` are the place to update.

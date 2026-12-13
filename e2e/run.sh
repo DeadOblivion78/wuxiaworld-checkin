@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# End-to-end test on Linux against the mock site (needs xvfb + webkit2gtk).
+# Builds a debug binary that may talk to http://127.0.0.1:4599, seeds three
+# stories, lets the app run, then checks that it checked in, read 10 chapters,
+# redeemed all three missions, and never spent a key or karma.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+APP_ID=com.deadoblivion78.wuxiaworld-checkin
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID"
+WAIT="${WAIT:-150}"
+
+(cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false},
+ "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},{"slug":"realm-walker","enabled":true}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app.log 2>&1 & APP=$!
+trap 'kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true' EXIT
+for _ in $(seq "$WAIT"); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+cat /tmp/ww-mock.log
+node -e '
+const d = require(process.argv[1]);
+const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (s.keys < 9414) fail.push("key balance dropped");
+  if (!s.checkins.length) fail.push("no check-in");
+  if (s.progress < 10) fail.push(`only ${s.progress} chapters read`);
+  if (!(s.redeemed[2] && s.redeemed[5] && s.redeemed[10])) fail.push("missions not all redeemed");
+  if (!d.status.lastResult || !d.status.lastResult.startsWith("Checked in")) fail.push(`app result: ${d.status.lastResult}`);
+  const evil = d.stories.find((x) => x.slug === "evil");
+  if (!evil.autoUnlockOn) fail.push("auto-unlock novel not flagged");
+  console.log("app:", d.status.lastResult, "| keys", s.keys);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS");
+}); });
+' "$DATA/state.json"

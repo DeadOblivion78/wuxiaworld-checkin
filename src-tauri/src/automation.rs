@@ -1,0 +1,599 @@
+//! One run: check in, read chapters for the daily missions, redeem rewards.
+//!
+//! HARD RULE: this never spends keys or karma. Layers that enforce it:
+//!   1. page.js refuses every purchase/unlock request and swallows clicks on
+//!      "Unlock with", "Buy and read", auto-unlock and similar controls.
+//!   2. A locked chapter is only ever opened with unlocks allowed when the
+//!      novel's own free-chapter timer says a free chapter is ready, the
+//!      chapter page shows no running countdown, and auto-unlock is off.
+//!   3. The key balance is read before and after every such free unlock. If it
+//!      ever drops, automation halts until the user looks at it.
+
+use crate::bridge::{build_site_window, js_str, Site, SITE};
+use crate::state::{self, now_ms, Mission, Story};
+use serde::Deserialize;
+use std::time::Duration;
+use tauri::AppHandle;
+
+const SECS: fn(u64) -> Duration = Duration::from_secs;
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LoginState {
+    logged_in: bool,
+    user_name: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Award {
+    keys: u64,
+    at: Option<i64>,
+    reason: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Rewards {
+    logged_in: bool,
+    user_name: Option<String>,
+    has_rewards: bool,
+    keys: Option<u64>,
+    streak: Option<String>,
+    reset_in_ms: Option<i64>,
+    missions: Vec<Mission>,
+    awards: Vec<Award>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Redeem {
+    clicked: bool,
+    target: Option<u32>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Free {
+    found: bool,
+    per_period: Option<u32>,
+    period_hours: Option<u32>,
+    countdown_ms: Option<i64>,
+    ready: bool,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Novel {
+    title: String,
+    continue_url: Option<String>,
+    continue_label: Option<String>,
+    free: Free,
+    logged_in: bool,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Chapter {
+    title: String,
+    locked: bool,
+    next: Option<String>,
+    countdown_ms: Option<i64>,
+    auto_unlock: bool,
+    free_button: bool,
+    blocked_unlock_attempts: u32,
+    blocked: Vec<String>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+struct Bookmarks {
+    items: Vec<BookmarkItem>,
+}
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(default)]
+pub struct BookmarkItem {
+    pub slug: String,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Check in, read for missions, redeem.
+    Full,
+    /// Only refresh rewards and each story's next chapter / free timer.
+    Scan,
+}
+
+pub enum Outcome {
+    Done(String),
+    NeedsLogin,
+    Halted(String),
+}
+
+struct Run<'a> {
+    app: &'a AppHandle,
+    site: Site,
+    keys: Option<u64>,
+    dwell: Duration,
+}
+
+impl Run<'_> {
+    fn log(&self, msg: impl Into<String>) {
+        state::log(self.app, "info", msg);
+    }
+    fn warn(&self, msg: impl Into<String>) {
+        state::log(self.app, "warn", msg);
+    }
+
+    async fn rewards(&mut self) -> Result<Rewards, String> {
+        self.site.goto(&format!("{}/manage/subscriptions/daily-rewards", *SITE)).await?;
+        let r: Rewards = self.site.call("return await __ww.probeRewards()", SECS(40)).await?;
+        self.apply_rewards(&r);
+        Ok(r)
+    }
+
+    fn apply_rewards(&mut self, r: &Rewards) {
+        let now = now_ms();
+        if r.keys.is_some() {
+            self.keys = r.keys;
+        }
+        state::update(self.app, |d| {
+            let s = &mut d.status;
+            if r.logged_in || r.has_rewards {
+                s.logged_in = Some(true);
+            }
+            if r.user_name.is_some() {
+                s.user_name = r.user_name.clone();
+            }
+            if r.keys.is_some() {
+                s.keys = r.keys;
+            }
+            if r.streak.is_some() {
+                s.streak = r.streak.clone();
+            }
+            if !r.missions.is_empty() {
+                s.missions = r.missions.clone();
+            }
+            // Period boundaries: the page says "Resets in HH:MM Hour(s)".
+            // Round to the minute so repeated reads agree.
+            // The page only shows minutes, so snap to the nearest 15 minutes
+            // (the real reset is on the hour) to keep repeated reads equal.
+            let q = 15 * 60_000;
+            let reset_at = r
+                .reset_in_ms
+                .map(|ms| ((now + ms + q / 2) / q) * q)
+                .or_else(|| {
+                    // Fallback: the reset observed for this account is 00:00 UTC.
+                    let day = 86_400_000;
+                    Some((now / day + 1) * day)
+                });
+            s.reset_at_ms = reset_at;
+            if let Some(reset) = reset_at {
+                let period_start = reset - 86_400_000 - 120_000;
+                if let Some(a) = r
+                    .awards
+                    .iter()
+                    .filter(|a| a.reason.to_lowercase().replace('-', "").contains("checkin"))
+                    .filter_map(|a| a.at)
+                    .find(|&at| at >= period_start)
+                {
+                    s.checkin_for_reset = Some(reset);
+                    s.checkin_at_ms = Some(a);
+                }
+            }
+        });
+    }
+
+    /// Redeem every finished mission, one per page load. Returns the fresh
+    /// rewards state and how many were redeemed.
+    async fn redeem_all(&mut self) -> Result<(Rewards, u32), String> {
+        let mut n = 0;
+        for _ in 0..4 {
+            let r = self.rewards().await?;
+            if !r.missions.iter().any(|m| m.can_redeem) {
+                return Ok((r, n));
+            }
+            match self.site.call::<Redeem>("return await __ww.redeemOne()", SECS(40)).await {
+                Ok(x) if x.clicked => {
+                    n += 1;
+                    self.log(format!("Redeemed the {}-chapter mission", x.target.unwrap_or(0)));
+                }
+                Ok(_) => {}
+                // The click may reload the page before the answer arrives.
+                Err(_) => n += 1,
+            }
+            tokio::time::sleep(SECS(3)).await;
+        }
+        Ok((self.rewards().await?, n))
+    }
+
+    /// Tripwire: the balance may only ever go up.
+    async fn verify_keys(&mut self, before: u64, context: &str) -> Result<(), String> {
+        let r = self.rewards().await?;
+        match r.keys {
+            Some(k) if k < before => Err(format!(
+                "Key balance dropped from {before} to {k} after {context}. Automation is halted so you can check."
+            )),
+            Some(_) => Ok(()),
+            None => Err(format!("Couldn't read the key balance after {context}; halting to be safe.")),
+        }
+    }
+
+    async fn novel(&mut self, slug: &str) -> Result<Novel, String> {
+        self.site.goto(&format!("{}/novel/{slug}", *SITE)).await?;
+        self.site
+            .call(&format!("return await __ww.probeNovel({})", js_str(slug)), SECS(45))
+            .await
+    }
+
+    async fn chapter(&mut self, slug: &str, url: &str) -> Result<Chapter, String> {
+        self.site.goto(url).await?;
+        self.site
+            .call(&format!("return await __ww.probeChapter({})", js_str(slug)), SECS(40))
+            .await
+    }
+
+    fn set_story(&self, slug: &str, f: impl FnOnce(&mut Story)) {
+        state::update(self.app, |d| {
+            if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+                f(s);
+                s.checked_at_ms = Some(now_ms());
+            }
+        });
+    }
+
+    fn apply_free(&self, slug: &str, n: &Novel) {
+        let free = &n.free;
+        let title = n.title.clone();
+        let info = match (free.per_period, free.period_hours) {
+            (Some(c), Some(h)) => Some(format!("{c} free every {h}h")),
+            _ if !free.found => Some("No free timer".into()),
+            _ => None,
+        };
+        let at = free.countdown_ms.map(|ms| now_ms() + ms);
+        let ready = free.ready;
+        self.set_story(slug, |s| {
+            if !title.is_empty() {
+                s.title = title;
+            }
+            s.free_info = info;
+            s.free_ready = ready;
+            s.free_at_ms = if ready { None } else { at };
+        });
+    }
+
+    /// Read up to `need` chapters of one story, in order. Returns chapters read.
+    async fn read_story(&mut self, story: &Story, need: u32, resume: bool, scan_only: bool) -> Result<u32, String> {
+        let slug = story.slug.clone();
+        let novel = self.novel(&slug).await?;
+        self.apply_free(&slug, &novel);
+
+        let start = if resume { story.chapter_url.clone() } else { None };
+        let Some(mut url) = start.or(novel.continue_url.clone()) else {
+            self.set_story(&slug, |s| s.note = Some("Couldn't find a Continue Reading chapter".into()));
+            self.warn(format!("{}: no Continue Reading link found", story.title_or_slug()));
+            return Ok(0);
+        };
+        if let Some(label) = novel.continue_label.as_ref().filter(|_| !resume) {
+            let label = label.clone();
+            self.set_story(&slug, |s| s.chapter_label = Some(label));
+        }
+
+        let mut read = 0u32;
+        let mut free_attempted = false;
+        let mut steps = 0;
+        while (read < need || scan_only) && steps < need + 6 {
+            steps += 1;
+            let ch = self.chapter(&slug, &url).await?;
+            if ch.blocked_unlock_attempts > 0 {
+                self.log(format!(
+                    "{}: guard refused {} unlock request(s) on {}",
+                    story.title_or_slug(),
+                    ch.blocked_unlock_attempts,
+                    ch.title
+                ));
+            }
+            let (title, u) = (ch.title.clone(), url.clone());
+            if !ch.locked {
+                if scan_only {
+                    self.set_story(&slug, |s| {
+                        s.chapter_label = Some(title);
+                        s.chapter_url = Some(u);
+                        s.chapter_status = "owned".into();
+                        s.note = None;
+                    });
+                    return Ok(0);
+                }
+                let _: serde_json::Value = self
+                    .site
+                    .call(&format!("return await __ww.readChapter({})", self.dwell.as_millis()), self.dwell + SECS(30))
+                    .await?;
+                read += 1;
+                self.log(format!("Read {} · {}", story.title_or_slug(), ch.title));
+                let next = ch.next.clone();
+                self.set_story(&slug, |s| {
+                    s.read_today += 1;
+                    s.note = None;
+                    match &next {
+                        Some(n) => {
+                            s.chapter_url = Some(n.clone());
+                            s.chapter_label = Some(format!("After {title}"));
+                            s.chapter_status = "unknown".into();
+                        }
+                        None => {
+                            s.chapter_url = Some(u.clone());
+                            s.chapter_label = Some(title.clone());
+                            s.chapter_status = "owned".into();
+                            s.note = Some("Caught up: no next chapter yet".into());
+                        }
+                    }
+                });
+                match next {
+                    Some(n) => {
+                        url = n;
+                        free_attempted = false;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+
+            // ---- locked chapter ----
+            let auto = ch.auto_unlock;
+            self.set_story(&slug, |s| {
+                s.chapter_label = Some(title.clone());
+                s.chapter_url = Some(u.clone());
+                s.chapter_status = "locked".into();
+                s.auto_unlock_on = auto;
+                s.note = if auto {
+                    Some("Auto Unlock is on for this novel, so free chapters are skipped to protect your keys".into())
+                } else {
+                    None
+                };
+            });
+            if scan_only || auto || free_attempted {
+                break;
+            }
+            let Some(keys_before) = self.keys else {
+                self.warn("Key balance unknown, so free unlocks are skipped this run");
+                break;
+            };
+            // Fresh look at the free timer right before deciding.
+            let novel = self.novel(&slug).await?;
+            self.apply_free(&slug, &novel);
+            let countdown_running = ch.countdown_ms.is_some_and(|ms| {
+                let period = novel.free.period_hours.unwrap_or(23) as i64 * 3_600_000;
+                ms > 0 && ms < period - 60_000
+            });
+            if !novel.free.ready || countdown_running {
+                break;
+            }
+            free_attempted = true;
+            self.log(format!("{}: using the free chapter timer on {}", story.title_or_slug(), ch.title));
+            let armed = format!("{}#ww-free-unlock", url.split('#').next().unwrap_or(&url));
+            self.site.goto(&armed).await?;
+            let after: Chapter = self
+                .site
+                .call(
+                    &format!("return await __ww.probeChapter({}, {{ waitUnlocked: 15000 }})", js_str(&slug)),
+                    SECS(60),
+                )
+                .await?;
+            self.verify_keys(keys_before, &format!("opening a free chapter of {}", story.title_or_slug()))
+                .await?;
+            if after.locked {
+                self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+                break;
+            }
+            // Loop again: the chapter is now owned and gets read normally.
+        }
+
+        // Refresh the timer shown in the popup.
+        if let Ok(n) = self.novel(&slug).await {
+            self.apply_free(&slug, &n);
+        }
+        Ok(read)
+    }
+}
+
+trait TitleOr {
+    fn title_or_slug(&self) -> String;
+}
+impl TitleOr for Story {
+    fn title_or_slug(&self) -> String {
+        if self.title.is_empty() { self.slug.clone() } else { self.title.clone() }
+    }
+}
+
+async fn ensure_login(app: &AppHandle, site: &mut Site) -> Result<bool, String> {
+    site.goto(&format!("{}/", *SITE)).await?;
+    let st: LoginState = site.call("return await __ww.waitLogin(8000)", SECS(20)).await?;
+    if st.logged_in {
+        state::update(app, |d| {
+            d.status.logged_in = Some(true);
+            d.status.user_name = st.user_name.clone();
+        });
+        return Ok(true);
+    }
+    let auto = state::snapshot(app)["settings"]["autoRelogin"] == true;
+    let creds = if auto { crate::creds::get() } else { None };
+    let Some(c) = creds else { return Ok(false) };
+    state::log(app, "info", "Session expired; signing in again with your saved login");
+    let _: serde_json::Value = site.call("return await __ww.startLogin()", SECS(20)).await?;
+    site.wait_load(SECS(30)).await;
+    let _: serde_json::Value = site
+        .call(
+            &format!("return await __ww.fillLogin({}, {})", js_str(&c.username), js_str(&c.password)),
+            SECS(30),
+        )
+        .await?;
+    site.wait_load(SECS(40)).await;
+    site.goto(&format!("{}/", *SITE)).await?;
+    let st: LoginState = site.call("return await __ww.waitLogin(10000)", SECS(25)).await?;
+    if st.logged_in {
+        state::update(app, |d| {
+            d.status.logged_in = Some(true);
+            d.status.user_name = st.user_name.clone();
+        });
+    }
+    Ok(st.logged_in)
+}
+
+/// Only one reader window at a time.
+pub static WORKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
+    let _guard = WORKER_LOCK.lock().await;
+    let (show, dwell, goal) = {
+        let s = state::snapshot(app);
+        (
+            s["settings"]["showReader"] == true,
+            s["settings"]["dwellSeconds"].as_u64().unwrap_or(6).clamp(1, 120),
+            s["settings"]["chapterGoal"].as_u64().unwrap_or(10) as u32,
+        )
+    };
+    let win = match build_site_window(app, "worker", &format!("{}/", *SITE), "Wuxiaworld reader", show, !show) {
+        Ok(w) => w,
+        Err(e) => return Outcome::Done(format!("Couldn't open the reader: {e}")),
+    };
+    let mut site = Site::new(win);
+    site.wait_load(SECS(45)).await;
+    let mut run = Run { app, site, keys: None, dwell: SECS(dwell) };
+    let out = run_inner(&mut run, mode, goal).await;
+    run.site.close();
+    out
+}
+
+async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
+    let app = run.app;
+    state::set_phase(app, Some("Checking in"));
+    match ensure_login(app, &mut run.site).await {
+        Ok(true) => {}
+        Ok(false) => {
+            state::update(app, |d| d.status.logged_in = Some(false));
+            return Outcome::NeedsLogin;
+        }
+        Err(e) => return Outcome::Done(format!("Couldn't reach Wuxiaworld: {e}")),
+    }
+    // Visiting the site while signed in is what grants the daily check-in.
+    let mut r = match run.rewards().await {
+        Ok(r) => r,
+        Err(e) => return Outcome::Done(format!("Couldn't read daily rewards: {e}")),
+    };
+    if !r.has_rewards {
+        return Outcome::Done("Daily rewards page didn't load as expected".into());
+    }
+    let keys_start = r.keys;
+
+    let mut redeemed = 0;
+    if r.missions.iter().any(|m| m.can_redeem) {
+        state::set_phase(app, Some("Redeeming rewards"));
+        if let Ok((after, n)) = run.redeem_all().await {
+            redeemed += n;
+            r = after;
+        }
+    }
+
+    let stories: Vec<Story> = {
+        let s = state::snapshot(app);
+        serde_json::from_value::<Vec<Story>>(s["stories"].clone()).unwrap_or_default()
+    }
+    .into_iter()
+    .filter(|s| s.enabled)
+    .collect();
+
+    let mut total_read = 0;
+    if mode == Mode::Scan {
+        for (i, st) in stories.iter().enumerate() {
+            state::set_phase(app, Some(&format!("Checking stories {}/{}", i + 1, stories.len())));
+            if let Err(e) = run.read_story(st, 0, true, true).await {
+                run.warn(format!("{}: {e}", st.title_or_slug()));
+            }
+        }
+    } else {
+        let goal = r.missions.iter().map(|m| m.total).max().unwrap_or(goal).max(1);
+        for round in 0..3 {
+            let progress = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
+            if progress >= goal || stories.is_empty() {
+                break;
+            }
+            let mut need = goal - progress;
+            let mut read_round = 0;
+            let fresh: Vec<Story> = {
+                let s = state::snapshot(app);
+                serde_json::from_value::<Vec<Story>>(s["stories"].clone()).unwrap_or_default()
+            };
+            for st in stories.iter() {
+                if need == 0 {
+                    break;
+                }
+                let st = fresh.iter().find(|f| f.slug == st.slug).cloned().unwrap_or_else(|| st.clone());
+                if !st.enabled {
+                    continue;
+                }
+                state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
+                match run.read_story(&st, need, round > 0, false).await {
+                    Ok(n) => {
+                        need = need.saturating_sub(n);
+                        read_round += n;
+                    }
+                    Err(e) if e.contains("Key balance") || e.contains("halting") => return Outcome::Halted(e),
+                    Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
+                }
+            }
+            total_read += read_round;
+            state::set_phase(app, Some("Redeeming rewards"));
+            match run.redeem_all().await {
+                Ok((after, n)) => {
+                    redeemed += n;
+                    r = after;
+                }
+                Err(e) => run.warn(e),
+            }
+            if read_round == 0 {
+                break;
+            }
+        }
+    }
+
+    // Final tripwire over the whole run.
+    if let (Some(start), Some(end)) = (keys_start, r.keys) {
+        if end < start {
+            return Outcome::Halted(format!(
+                "Key balance went from {start} to {end} during this run. Automation is halted so you can check."
+            ));
+        }
+    }
+
+    let s = state::snapshot(app);
+    let progress = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
+    let total = r.missions.iter().map(|m| m.total).max().unwrap_or(goal);
+    let checked = s["status"]["checkinForReset"] == s["status"]["resetAtMs"] && !s["status"]["resetAtMs"].is_null();
+    let gained = match (keys_start, r.keys) {
+        (Some(a), Some(b)) if b > a => format!(" · +{} keys", b - a),
+        _ => String::new(),
+    };
+    let msg = if mode == Mode::Scan {
+        "Stories refreshed".to_string()
+    } else {
+        format!(
+            "{} · {progress}/{total} chapters{}{}{gained}",
+            if checked { "Checked in" } else { "Check-in not confirmed yet" },
+            if total_read > 0 { format!(" (read {total_read})") } else { String::new() },
+            if redeemed > 0 { format!(" · redeemed {redeemed}") } else { String::new() },
+        )
+    };
+    Outcome::Done(msg)
+}
+
+pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
+    let _guard = WORKER_LOCK.lock().await;
+    let win = build_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true)
+        .map_err(|e| e.to_string())?;
+    let mut site = Site::new(win);
+    site.wait_load(SECS(45)).await;
+    let res = site.call::<Bookmarks>("return await __ww.probeBookmarks()", SECS(40)).await;
+    site.close();
+    Ok(res?.items)
+}
