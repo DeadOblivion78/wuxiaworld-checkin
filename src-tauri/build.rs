@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "clear_credentials",
     "import_bookmarks",
     "hide_popup",
+    "overlay_action",
     "check_updates",
     "install_update",
     "quit",

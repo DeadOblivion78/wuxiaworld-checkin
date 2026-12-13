@@ -38,6 +38,145 @@ fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     show_popup_async(app, anchor);
 }
 
+// ---------------------------------------------------------------- overlay --
+// Right-click on the tray shows a compact list of the tracked stories. The
+// window is built ahead of time (when the pointer reaches the tray icon) and
+// only hidden between uses, so it appears instantly. After a few idle minutes
+// it's dropped again to keep the app light.
+
+const OVERLAY_W: f64 = 300.0;
+const OVERLAY_IDLE: Duration = Duration::from_secs(5 * 60);
+static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn overlay_height(app: &AppHandle) -> f64 {
+    let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
+    (110.0 + n * 54.0).clamp(190.0, 580.0)
+}
+
+/// Builds the hidden overlay window. Must not run inside an event handler
+/// on Windows (WebView2 deadlock), so callers spawn it.
+fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("overlay") {
+        return Some(w);
+    }
+    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .title("Wuxiaworld stories")
+        .inner_size(OVERLAY_W, overlay_height(app))
+        .resizable(false)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .build()
+        .ok()?;
+    let app2 = app.clone();
+    win.on_window_event(move |e| {
+        if let WindowEvent::Focused(false) = e {
+            let app3 = app2.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if let Some(w) = app3.get_webview_window("overlay") {
+                    if !w.is_focused().unwrap_or(false) {
+                        hide_overlay(&app3);
+                    }
+                }
+            });
+        }
+    });
+    schedule_overlay_drop(app);
+    Some(win)
+}
+
+/// Drop the hidden overlay after a few idle minutes.
+fn schedule_overlay_drop(app: &AppHandle) {
+    let gen = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OVERLAY_IDLE).await;
+        if OVERLAY_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if let Some(w) = app.get_webview_window("overlay") {
+            if !w.is_visible().unwrap_or(false) {
+                let _ = w.destroy();
+            }
+        }
+    });
+}
+
+fn hide_overlay(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.hide();
+        schedule_overlay_drop(app);
+    }
+}
+
+/// Place the overlay by the tray icon, kept on screen, and show it.
+fn reveal_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
+    let h = overlay_height(app);
+    let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, h));
+    let mon = anchor
+        .and_then(|r| {
+            let p: PhysicalPosition<f64> = r.position.to_physical(1.0);
+            win.monitor_from_point(p.x, p.y).ok().flatten()
+        })
+        .or_else(|| win.current_monitor().ok().flatten());
+    if let (Some(rect), Some(mon)) = (anchor, mon) {
+        let scale = mon.scale_factor();
+        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
+        let size: tauri::PhysicalSize<f64> = rect.size.to_physical(scale);
+        let (w, h) = (OVERLAY_W * scale, h * scale);
+        let (mx, my) = (mon.position().x as f64, mon.position().y as f64);
+        let (mw, mh) = (mon.size().width as f64, mon.size().height as f64);
+        let mut x = pos.x + size.width / 2.0 - w / 2.0;
+        let mut y = if pos.y < my + mh / 2.0 { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
+        x = x.clamp(mx + 8.0, mx + mw - w - 8.0);
+        y = y.clamp(my + 8.0, my + mh - h - 8.0);
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = win.center();
+    }
+    OVERLAY_GEN.fetch_add(1, Ordering::SeqCst); // cancel a pending drop
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+fn toggle_overlay(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    if let Some(w) = app.get_webview_window("overlay") {
+        if w.is_visible().unwrap_or(false) {
+            hide_overlay(app);
+        } else {
+            reveal_overlay(app, &w, anchor);
+        }
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(w) = build_overlay(&app) {
+            reveal_overlay(&app, &w, anchor);
+        }
+    });
+}
+
+fn prewarm_overlay(app: &AppHandle) {
+    if app.get_webview_window("overlay").is_some() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        build_overlay(&app);
+    });
+}
+
+#[tauri::command]
+fn overlay_action(app: AppHandle, action: String) {
+    hide_overlay(&app);
+    if action == "open" {
+        show_popup_async(&app, None);
+    }
+}
+
 /// macOS: a dock icon only in window mode; menu-bar only in tray mode.
 fn apply_activation_policy(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -648,10 +787,14 @@ fn main() {
             let tray = TrayIconBuilder::with_id("main")
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
 
+            // Right-click opens the stories overlay. Linux tray icons can't
+            // report clicks, so they keep a plain menu instead.
+            #[cfg(target_os = "linux")]
+            let tray = tray.menu(&menu).show_menu_on_left_click(false);
+            #[cfg(not(target_os = "linux"))]
+            let _ = &menu;
             tray
                 .tooltip("Wuxiaworld Check-In")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => show_popup_async(app, None),
                     "run" => run_now(app.clone()),
@@ -662,16 +805,17 @@ fn main() {
                     "quit" => app.exit(0),
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, e| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        rect,
-                        ..
-                    } = e
-                    {
+                .on_tray_icon_event(|tray, e| match e {
+                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                        hide_overlay(tray.app_handle());
                         toggle_popup(tray.app_handle(), Some(rect));
                     }
+                    TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, rect, .. } => {
+                        toggle_overlay(tray.app_handle(), Some(rect));
+                    }
+                    // Get the overlay ready while the pointer is on its way.
+                    TrayIconEvent::Enter { .. } => prewarm_overlay(tray.app_handle()),
+                    _ => {}
                 })
                 .build(app)?;
 
@@ -714,6 +858,7 @@ fn main() {
             clear_credentials,
             import_bookmarks,
             hide_popup,
+            overlay_action,
             check_updates,
             install_update,
             quit,

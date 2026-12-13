@@ -329,8 +329,16 @@ pub fn snapshot(app: &AppHandle) -> serde_json::Value {
 }
 
 pub fn emit(app: &AppHandle) {
-    if app.get_webview_window("popup").is_some() {
-        let _ = app.emit_to("popup", "state", snapshot(app));
+    let popup = app.get_webview_window("popup").is_some();
+    let overlay = app.get_webview_window("overlay").is_some();
+    if popup || overlay {
+        let snap = snapshot(app);
+        if popup {
+            let _ = app.emit_to("popup", "state", snap.clone());
+        }
+        if overlay {
+            let _ = app.emit_to("overlay", "state", snap);
+        }
     }
 }
 
