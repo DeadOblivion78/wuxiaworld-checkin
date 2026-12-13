@@ -4,6 +4,7 @@ mod automation;
 mod bridge;
 mod creds;
 mod state;
+mod updater;
 
 use automation::{Mode, Outcome};
 use state::{now_ms, AppState, Story};
@@ -577,6 +578,32 @@ async fn import_bookmarks(app: AppHandle) -> Result<u32, String> {
 }
 
 #[tauri::command]
+async fn check_updates(app: AppHandle) -> Result<String, String> {
+    match updater::check(&app).await? {
+        Some(v) => {
+            let manual = app.state::<AppState>().data.lock().unwrap().settings.manual_updates;
+            if !manual {
+                let app2 = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = updater::install(&app2).await {
+                        state::log(&app2, "warn", format!("Update didn't install: {e}"));
+                    }
+                });
+                Ok(format!("Installing v{v}; the app will restart in a moment"))
+            } else {
+                Ok(format!("Version {v} is available"))
+            }
+        }
+        None => Ok(format!("You're on the latest version (v{})", app.package_info().version)),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install(&app).await
+}
+
+#[tauri::command]
 fn hide_popup(app: AppHandle) {
     if let Some(w) = app.get_webview_window("popup") {
         let _ = w.destroy();
@@ -597,7 +624,9 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = app.path().app_data_dir()?.join("state.json");
-            app.manage(AppState::load(path));
+            let version = app.package_info().version.to_string();
+            app.manage(AppState::load(path, &version));
+            app.state::<AppState>().save();
             apply_activation_policy(app.handle());
 
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
@@ -659,6 +688,7 @@ fn main() {
             }
 
             tauri::async_runtime::spawn(scheduler(app.handle().clone()));
+            tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -679,6 +709,8 @@ fn main() {
             clear_credentials,
             import_bookmarks,
             hide_popup,
+            check_updates,
+            install_update,
             quit,
         ])
         .build(tauri::generate_context!())
@@ -714,5 +746,41 @@ mod tests {
         assert_eq!(parse_link("https://www.wuxiaworld.com/novel/bad slug"), None);
         assert_eq!(chapter_label("og-chapter-21"), "Chapter 21");
         assert_eq!(chapter_label("prologue"), "prologue");
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_data_across_versions() {
+        let dir = std::env::temp_dir().join(format!("ww-test-{}", state::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        // A file from an older version, plus a field from some future version.
+        std::fs::write(
+            &path,
+            r#"{"settings":{"intervalValue":3,"intervalUnit":"hours","futureSetting":true},
+               "stories":[{"slug":"overgeared","enabled":true,"futureField":"x"}],"futureTop":1}"#,
+        )
+        .unwrap();
+        let st = AppState::load(path.clone(), "9.9.9");
+        st.save();
+        let d = st.data.lock().unwrap().clone();
+        assert_eq!(d.settings.interval_value, 3);
+        assert_eq!(d.settings.app_mode, "tray"); // new field gets its default
+        assert_eq!(d.stories[0].slug, "overgeared");
+        assert!(dir.join("state.vold.json").exists()); // backup made
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("futureSetting") && saved.contains("futureField") && saved.contains("futureTop"));
+        assert!(saved.contains("\"appVersion\": \"9.9.9\""));
+
+        // A corrupt file is set aside and the backup is used.
+        std::fs::write(&path, "{ not json").unwrap();
+        let st = AppState::load(path.clone(), "9.9.9");
+        assert_eq!(st.data.lock().unwrap().stories.len(), 1);
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("state.unreadable-")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

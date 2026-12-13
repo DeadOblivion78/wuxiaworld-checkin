@@ -33,6 +33,12 @@ pub struct Settings {
     pub paused: bool,
     /// "tray" (popup by the tray icon) or "window" (regular app window).
     pub app_mode: String,
+    /// Off by default: updates install on their own. On: only notify.
+    pub manual_updates: bool,
+    /// Fields from other app versions, kept as-is so nothing is lost when
+    /// moving between versions (including back to an older one).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -48,6 +54,8 @@ impl Default for Settings {
             auto_relogin: false,
             paused: false,
             app_mode: "tray".into(),
+            manual_updates: false,
+            extra: Default::default(),
         }
     }
 }
@@ -90,6 +98,8 @@ pub struct Story {
     pub note: Option<String>,
     pub read_today: u32,
     pub checked_at_ms: Option<i64>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -128,6 +138,8 @@ pub struct Status {
     pub next_attempt_ms: Option<i64>,
     /// Set by the key-balance tripwire. Automation stays off until cleared.
     pub halted: Option<String>,
+    /// A newer version that's ready to install, if any.
+    pub update_available: Option<String>,
     /// Why signing in needs the user (e.g. an authenticator code).
     pub login_note: Option<String>,
     pub log: Vec<LogEntry>,
@@ -137,6 +149,8 @@ pub struct Status {
     pub phase: Option<String>,
     #[serde(skip_deserializing)]
     pub next_tick_ms: Option<i64>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Status {
@@ -151,9 +165,13 @@ impl Status {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Persisted {
+    /// App version that last saved this file.
+    pub app_version: String,
     pub settings: Settings,
     pub stories: Vec<Story>,
     pub status: Status,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 pub struct AppState {
@@ -164,12 +182,52 @@ pub struct AppState {
     pub force_scan: AtomicBool,
 }
 
+fn newest_backup(dir: &std::path::Path) -> Option<PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("state.v") && n.ends_with(".json")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    v.sort();
+    v.pop().map(|(_, p)| p)
+}
+
 impl AppState {
-    pub fn load(path: PathBuf) -> Self {
-        let data = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Persisted>(&s).ok())
-            .unwrap_or_default();
+    /// Load saved data, carrying it safely across app updates:
+    /// - a copy is kept as `state.v<old>.json` the first time a new version runs;
+    /// - a file that can't be read is set aside (never overwritten) and the
+    ///   newest backup is used instead;
+    /// - unknown fields are kept (see `extra`), missing ones get defaults.
+    pub fn load(path: PathBuf, version: &str) -> Self {
+        let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+        let read = |p: &PathBuf| -> Option<Persisted> {
+            std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Persisted>(&s).ok())
+        };
+        let mut data = match read(&path) {
+            Some(d) => d,
+            None => {
+                if path.exists() {
+                    let aside = dir.join(format!("state.unreadable-{}.json", now_ms()));
+                    let _ = std::fs::rename(&path, aside);
+                }
+                newest_backup(&dir).and_then(|b| read(&b)).unwrap_or_default()
+            }
+        };
+        // Runtime-only status fields are never loaded back.
+        for k in ["running", "phase", "nextTickMs"] {
+            data.status.extra.remove(k);
+        }
+        if data.app_version != version {
+            if path.exists() {
+                let old = if data.app_version.is_empty() { "old".to_string() } else { data.app_version.clone() };
+                let _ = std::fs::copy(&path, dir.join(format!("state.v{old}.json")));
+            }
+            data.app_version = version.to_string();
+        }
         Self {
             data: Mutex::new(data),
             path,

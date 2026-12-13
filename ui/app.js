@@ -66,6 +66,12 @@ function render() {
     const btn = Object.assign(document.createElement('button'), { className: 'primary', textContent: 'Sign in' });
     btn.onclick = () => call('sign_in');
     b.append(btn);
+  } else if (st.updateAvailable && se.manualUpdates) {
+    b.className = 'banner warn';
+    b.append(Object.assign(document.createElement('span'), { textContent: `Version ${st.updateAvailable} is ready.` }));
+    const btn = Object.assign(document.createElement('button'), { className: 'primary', textContent: 'Install' });
+    btn.onclick = () => { btn.disabled = true; btn.textContent = 'Installing…'; call('install_update'); };
+    b.append(btn);
   } else if (se.paused) {
     b.className = 'banner warn';
     b.textContent = 'Paused. Nothing runs until you resume.';
@@ -196,6 +202,8 @@ function renderSettings() {
   $('credsForm').classList.toggle('hidden', S.hasCredentials);
   $('credsSaved').classList.toggle('hidden', !S.hasCredentials);
   $('version').textContent = `v${S.version}`;
+  $('autoUpdates').checked = !se.manualUpdates;
+  $('updateText').textContent = S.status.updateAvailable ? `v${S.status.updateAvailable} available` : `You have v${S.version}`;
 }
 
 function renderLog(log) {
@@ -287,6 +295,11 @@ for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogi
 for (const b of document.querySelectorAll('#appMode button')) {
   b.onclick = () => saveSettings({ appMode: b.dataset.mode });
 }
+$('autoUpdates').onchange = () => saveSettings({ manualUpdates: !$('autoUpdates').checked });
+$('checkUpdatesBtn').onclick = async () => {
+  $('checkUpdatesBtn').disabled = true;
+  try { flash(await call('check_updates'), 'warn'); } finally { $('checkUpdatesBtn').disabled = false; }
+};
 $('signInBtn').onclick = () => call('sign_in');
 $('signOutBtn').onclick = () => call('sign_out');
 $('credSave').onclick = async () => {

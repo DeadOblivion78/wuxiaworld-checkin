@@ -10,8 +10,9 @@ a live countdown to its next free chapter.
 
 ## Install
 
-Download the latest build from the **Actions** tab (artifacts of the *Build*
-workflow) or from a release:
+Download the latest installer from
+[the downloads page](https://github.com/DeadOblivion78/wuxiaworld-checkin-releases/releases/latest)
+(or this repo's Releases):
 
 - **Windows:** run the `.exe` (or `.msi`) installer. Windows 10/11 already
   include the WebView2 runtime it uses.
@@ -90,6 +91,38 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 | Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 
 **Sign out** clears the app's browser storage and any saved login.
+
+## Updates
+
+From v0.1.3 on, the app updates itself. About a minute and a half after it starts,
+and then every 6 hours, it checks the public downloads repo
+([wuxiaworld-checkin-releases](https://github.com/DeadOblivion78/wuxiaworld-checkin-releases)).
+When there's a newer version it waits for any reading run to finish, downloads
+the installer, checks it against the SHA-256 in `latest.json`, installs it
+quietly and restarts. Turn off **Settings → Install updates automatically** to
+get an "Install" button instead, or use **Check now**.
+
+Your data carries over: stories, settings and history live in the app's data
+folder (`state.json`), which updates never touch, and the site session lives in
+the app's own browser storage. The first time a new version starts it keeps a
+copy as `state.v<old version>.json`; settings it doesn't know (from a newer or
+older version) are kept as they are; and if the file is ever unreadable it's
+set aside and the latest copy is used, never silently reset.
+
+## Releases (for whoever maintains this)
+
+Bump `version` in `src-tauri/tauri.conf.json` (and `Cargo.toml` /
+`package.json`) in a PR and merge it. The Build workflow then publishes
+`v<version>` with the installers here **and** in the public downloads repo,
+including the `latest.json` feed installed apps read. No tagging or publishing
+by hand.
+
+One-time setup:
+
+1. Make `DeadOblivion78/wuxiaworld-checkin-releases` public (it holds only
+   installers; this code repo stays private).
+2. Create a fine-grained GitHub token with **Contents: read and write** on that
+   repo only, and add it to this repo as the Actions secret `RELEASES_TOKEN`.
 
 ## Light by design
 

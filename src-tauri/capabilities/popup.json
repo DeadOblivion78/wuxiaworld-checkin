@@ -23,6 +23,8 @@
     "allow-import-bookmarks",
     "allow-hide-popup",
     "allow-quit",
-    "allow-set-story-start"
+    "allow-set-story-start",
+    "allow-check-updates",
+    "allow-install-update"
   ]
 }

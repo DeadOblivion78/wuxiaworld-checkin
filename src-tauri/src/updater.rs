@@ -1,0 +1,255 @@
+//! Self-update from the public download repo.
+//!
+//! The release workflow publishes `latest.json` next to the installers in
+//! DeadOblivion78/wuxiaworld-checkin-releases. The app reads it, downloads the
+//! installer for this OS over HTTPS, checks its SHA-256 against latest.json,
+//! then swaps itself and restarts. Your data lives in the app's data folder,
+//! which updates never touch (and state.rs keeps a backup per version).
+
+use crate::state::{self, AppState};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+
+pub const FEED: &str =
+    "https://github.com/DeadOblivion78/wuxiaworld-checkin-releases/releases/latest/download/latest.json";
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Feed {
+    pub version: String,
+    pub windows: Option<Asset>,
+    pub macos: Option<Asset>,
+}
+
+fn parse_ver(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .take(3)
+        .map(|p| p.parse().unwrap_or(0))
+        .collect()
+}
+
+pub fn newer(candidate: &str, current: &str) -> bool {
+    parse_ver(candidate) > parse_ver(current)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(300)))
+        .user_agent("wuxiaworld-checkin-updater")
+        // The OS's own TLS (SChannel / Security.framework): nothing extra bundled.
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
+fn fetch_feed() -> Result<Feed, String> {
+    let mut res = agent().get(FEED).call().map_err(|e| format!("update check failed: {e}"))?;
+    res.body_mut().read_json::<Feed>().map_err(|e| format!("bad update feed: {e}"))
+}
+
+fn asset_for_this_os(feed: &Feed) -> Option<Asset> {
+    if cfg!(target_os = "windows") {
+        feed.windows.clone()
+    } else if cfg!(target_os = "macos") {
+        feed.macos.clone()
+    } else {
+        None
+    }
+}
+
+fn download(asset: &Asset, version: &str) -> Result<PathBuf, String> {
+    let mut res = agent().get(&asset.url).call().map_err(|e| format!("download failed: {e}"))?;
+    let bytes = res
+        .body_mut()
+        .with_config()
+        .limit(300 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("download failed: {e}"))?;
+    let hash = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if !hash.eq_ignore_ascii_case(asset.sha256.trim()) {
+        return Err("downloaded update didn't match its checksum; skipped".into());
+    }
+    let name = asset.url.rsplit('/').next().unwrap_or("update.bin");
+    let dir = std::env::temp_dir().join(format!("wuxiaworld-checkin-update-{version}"));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Start the swap in a helper process that waits for this app to exit.
+fn launch_installer(file: &PathBuf) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Silent per-user install over the current one, then start the app again.
+        let script = format!(
+            "ping -n 3 127.0.0.1 >NUL & \"{}\" /S & start \"\" \"{}\"",
+            file.display(),
+            exe.display()
+        );
+        std::process::Command::new("cmd")
+            .args(["/C", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // exe = .../Wuxiaworld Check-In.app/Contents/MacOS/<bin>
+        let app = exe
+            .ancestors()
+            .nth(3)
+            .filter(|p| p.extension().is_some_and(|e| e == "app"))
+            .ok_or("can't find the app bundle to update")?
+            .to_path_buf();
+        let dir = file.parent().unwrap().join("unpacked");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let ok = std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(file)
+            .arg("-C")
+            .arg(&dir)
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        let new_app = std::fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "app"));
+        let Some(new_app) = new_app.filter(|_| ok) else {
+            return Err("update package was empty".into());
+        };
+        let script = r#"sleep 2; rm -rf "$1" && mv "$2" "$1" && xattr -dr com.apple.quarantine "$1" 2>/dev/null; open "$1""#;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .arg(&app)
+            .arg(&new_app)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (file, exe);
+        Err("self-update isn't supported on this OS".into())
+    }
+}
+
+fn current(app: &AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Check the feed. Records an available update in the status.
+pub async fn check(app: &AppHandle) -> Result<Option<String>, String> {
+    let feed = tauri::async_runtime::spawn_blocking(fetch_feed).await.map_err(|e| e.to_string())??;
+    let cur = current(app);
+    let avail = (newer(&feed.version, &cur) && asset_for_this_os(&feed).is_some()).then(|| feed.version.clone());
+    state::update(app, |d| d.status.update_available = avail.clone());
+    Ok(avail)
+}
+
+/// Download, verify and install the latest version, then restart.
+pub async fn install(app: &AppHandle) -> Result<(), String> {
+    let feed = tauri::async_runtime::spawn_blocking(fetch_feed).await.map_err(|e| e.to_string())??;
+    if !newer(&feed.version, &current(app)) {
+        state::update(app, |d| d.status.update_available = None);
+        return Ok(());
+    }
+    let asset = asset_for_this_os(&feed).ok_or("no update for this OS")?;
+    // Never in the middle of a reading run.
+    let _guard = crate::automation::WORKER_LOCK.lock().await;
+    state::log(app, "info", format!("Downloading update v{}", feed.version));
+    let v = feed.version.clone();
+    let file = tauri::async_runtime::spawn_blocking(move || download(&asset, &v))
+        .await
+        .map_err(|e| e.to_string())??;
+    app.state::<AppState>().save();
+    launch_installer(&file)?;
+    state::log(app, "info", format!("Installing v{} and restarting", feed.version));
+    app.state::<AppState>().save();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    app.exit(0);
+    Ok(())
+}
+
+/// Background loop: shortly after start, then every 6 hours.
+pub async fn run_loop(app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    loop {
+        match check(&app).await {
+            Ok(Some(v)) => {
+                let manual = app.state::<AppState>().data.lock().unwrap().settings.manual_updates;
+                if manual {
+                    state::log(&app, "info", format!("Update v{v} is available"));
+                } else if let Err(e) = install(&app).await {
+                    state::log(&app, "warn", format!("Update v{v} didn't install: {e}"));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                // Quiet: offline or feed not published yet.
+                let _ = e;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn serve(body: &'static [u8]) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().take(2) {
+                use std::io::{Read, Write};
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(body);
+            }
+        });
+        format!("http://127.0.0.1:{port}/Wuxiaworld-Check-In_9.9.9_x64-setup.exe")
+    }
+
+    #[test]
+    fn verifies_checksum() {
+        let body: &'static [u8] = b"installer bytes";
+        let good = Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let url = serve(body);
+        let p = download(&Asset { url: url.clone(), sha256: good }, "9.9.9-test").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), body);
+        let err = download(&Asset { url, sha256: "00".repeat(32) }, "9.9.9-test").unwrap_err();
+        assert!(err.contains("checksum"));
+    }
+
+    #[test]
+    fn compares_versions() {
+        assert!(super::newer("0.1.3", "0.1.2"));
+        assert!(super::newer("v1.0.0", "0.9.9"));
+        assert!(!super::newer("0.1.2", "0.1.2"));
+        assert!(!super::newer("0.1.1", "0.1.2"));
+    }
+}
