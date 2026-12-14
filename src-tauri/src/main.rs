@@ -472,8 +472,10 @@ async fn do_run_guarded(app: &AppHandle, mode: Mode) {
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn(async move { do_run(&app2, mode).await }).await;
     if res.is_err() {
-        if let Some(w) = app.get_webview_window("worker") {
-            let _ = w.destroy();
+        for label in ["worker", "worker2"] {
+            if let Some(w) = app.get_webview_window(label) {
+                let _ = w.destroy();
+            }
         }
         state::update(app, |d| {
             d.status.running = false;
@@ -1172,6 +1174,19 @@ mod tests {
     /// Every UI command must be registered for the ACL (build.rs) and allowed
     /// for the popup/overlay (capabilities/popup.json), or clicking it fails
     /// with "not allowed by ACL" (v0.1.12's open_story).
+    /// Every reader window must be allowed to report probe results, in the
+    /// app and in the e2e config, or its probes time out.
+    #[test]
+    fn reader_windows_can_report() {
+        let caps = include_str!("../capabilities/wuxiaworld.json");
+        let e2e = include_str!("../../e2e/tauri.e2e.json");
+        let bridge = include_str!("bridge.rs");
+        for label in ["worker", "worker2"] {
+            let q = format!("\"{label}\"");
+            assert!(caps.contains(&q) && e2e.contains(&q) && bridge.contains(&q), "{label} can't report back");
+        }
+    }
+
     #[test]
     fn ui_commands_are_allowed() {
         let main = include_str!("main.rs");

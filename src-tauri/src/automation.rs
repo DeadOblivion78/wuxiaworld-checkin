@@ -1102,8 +1102,56 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     Outcome::Done(msg)
 }
 
-/// The Refresh button: each enabled story's novel page, read and left.
+/// Novels waiting to be refreshed, shared by the two reader windows.
+struct Shared {
+    queue: std::sync::Mutex<std::collections::VecDeque<Story>>,
+    /// Novels that failed while two windows were running; read again at the
+    /// end with one window.
+    retry: std::sync::Mutex<Vec<Story>>,
+    /// Set when the site slows down or errors: the second window stops.
+    solo: std::sync::atomic::AtomicBool,
+    started: std::sync::atomic::AtomicUsize,
+    signed_in: std::sync::atomic::AtomicBool,
+    total: usize,
+}
+
+/// One reader window working through the shared list of novels.
+async fn refresh_worker(run: &mut Run<'_>, mut first: Option<Story>, sh: &Shared, second: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    loop {
+        if second && sh.solo.load(SeqCst) {
+            break;
+        }
+        let Some(st) = first.take().or_else(|| sh.queue.lock().unwrap().pop_front()) else { break };
+        let n = sh.started.fetch_add(1, SeqCst) + 1;
+        state::set_phase(run.app, Some(&format!("Refreshing {n}/{}", sh.total)));
+        let res = run.refresh_story(&st).await;
+        if run.site.slow_loads > 0 && !sh.solo.swap(true, SeqCst) {
+            run.log("The site is slow right now; refreshing one novel at a time");
+        }
+        match res {
+            Ok(li) => {
+                if li {
+                    sh.signed_in.store(true, SeqCst);
+                }
+            }
+            Err(e) if !sh.solo.load(SeqCst) => {
+                if !sh.solo.swap(true, SeqCst) {
+                    run.log(format!("{}: {e}; refreshing one novel at a time and trying it again", st.title_or_slug()));
+                }
+                sh.retry.lock().unwrap().push(st);
+            }
+            Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
+        }
+    }
+}
+
+/// The Refresh button: each enabled story's novel page, read and left. Two
+/// reader windows share the list, so two novels are read at a time. If the
+/// site slows down or a novel fails, the second window stops and anything
+/// that failed is read again with one window.
 async fn refresh(run: &mut Run<'_>) -> Outcome {
+    use std::sync::atomic::Ordering::SeqCst;
     let app = run.app;
     let stories: Vec<Story> = {
         let s = state::snapshot(app);
@@ -1112,15 +1160,65 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     .into_iter()
     .filter(|s| s.enabled)
     .collect();
-    let mut signed_in = false;
-    for (i, st) in stories.iter().enumerate() {
-        state::set_phase(app, Some(&format!("Refreshing {}/{}", i + 1, stories.len())));
-        match run.refresh_story(st).await {
-            Ok(li) => signed_in |= li,
+    let total = stories.len();
+    let mut queue: std::collections::VecDeque<Story> = stories.into();
+    // The first window already has the first novel open. The second one
+    // opens straight onto the second novel.
+    let first = queue.pop_front();
+    let mut second = None;
+    if !queue.is_empty() {
+        let st = queue.pop_front().unwrap();
+        let url = format!("{}/novel/{}", *SITE, st.slug);
+        let show = state::snapshot(app)["settings"]["showReader"] == true;
+        match build_site_window(app, "worker2", &url, "Wuxiaworld reader 2", show, !show, true) {
+            Ok(w) => {
+                let mut site = Site::new(w);
+                site.wait_load(SECS(45)).await;
+                second = Some((Run { app, site, keys: None, freed: 0, dwell: run.dwell }, st));
+            }
+            Err(e) => {
+                run.log(format!("Couldn't open a second reader window ({e}); using one"));
+                queue.push_front(st);
+            }
+        }
+    }
+    let sh = Shared {
+        queue: std::sync::Mutex::new(queue),
+        retry: Default::default(),
+        solo: Default::default(),
+        started: Default::default(),
+        signed_in: Default::default(),
+        total,
+    };
+    match second {
+        Some((mut run2, st2)) => {
+            // A slow first load of the second window counts as the site being slow.
+            if run2.site.slow_loads > 0 {
+                sh.solo.store(true, SeqCst);
+                sh.queue.lock().unwrap().push_front(st2);
+                run2.site.close();
+                refresh_worker(run, first, &sh, false).await;
+            } else {
+                tokio::join!(refresh_worker(run, first, &sh, false), refresh_worker(&mut run2, Some(st2), &sh, true));
+                run2.site.close();
+            }
+        }
+        None => refresh_worker(run, first, &sh, false).await,
+    }
+    // Anything that failed with two windows, once more with one.
+    let retry = std::mem::take(&mut *sh.retry.lock().unwrap());
+    for st in retry {
+        state::set_phase(app, Some(&format!("Retrying {}", st.title_or_slug())));
+        match run.refresh_story(&st).await {
+            Ok(li) => {
+                if li {
+                    sh.signed_in.store(true, SeqCst);
+                }
+            }
             Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
         }
     }
-    if !stories.is_empty() && !signed_in {
+    if total > 0 && !sh.signed_in.load(SeqCst) {
         state::update(app, |d| d.status.logged_in = Some(false));
         return Outcome::NeedsLogin;
     }

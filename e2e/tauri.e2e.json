@@ -6,7 +6,7 @@
         "wuxiaworld-pages",
         {
           "identifier": "e2e-mock-site",
-          "windows": ["worker", "login"],
+          "windows": ["worker", "worker2", "login"],
           "remote": { "urls": ["http://127.0.0.1:4599/*"] },
           "permissions": ["allow-automation-report"]
         }

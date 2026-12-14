@@ -35,7 +35,7 @@ static LOADS: LazyLock<Mutex<HashMap<String, watch::Sender<(u64, String)>>>> =
 /// this app started.
 #[tauri::command]
 pub fn automation_report(webview: tauri::Webview, id: u64, ok: bool, data: Option<Value>, error: Option<String>) {
-    if !matches!(webview.label(), "worker" | "login") {
+    if !matches!(webview.label(), "worker" | "worker2" | "login") {
         return;
     }
     if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
@@ -104,17 +104,24 @@ pub fn build_site_window(
 pub struct Site {
     pub win: WebviewWindow,
     loads: watch::Receiver<(u64, String)>,
+    /// Page loads that took 15 s or more, or never finished. A sign the site
+    /// is struggling; Refresh then goes back to one window.
+    pub slow_loads: u32,
 }
 
 impl Site {
     pub fn new(win: WebviewWindow) -> Self {
         let loads = loads(win.label());
-        Self { win, loads }
+        Self { win, loads, slow_loads: 0 }
     }
 
     /// Wait for the next finished page load (or time out quietly).
     pub async fn wait_load(&mut self, timeout: Duration) -> String {
+        let t0 = std::time::Instant::now();
         let _ = tokio::time::timeout(timeout, self.loads.changed()).await;
+        if t0.elapsed() >= Duration::from_secs(15) {
+            self.slow_loads += 1;
+        }
         self.loads.borrow_and_update().1.clone()
     }
 
