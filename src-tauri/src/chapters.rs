@@ -305,10 +305,7 @@ pub fn cache_cover(app: &AppHandle, story: &Story, url: &str) {
     let (app, slug, url) = (app.clone(), story.slug.clone(), url.to_string());
     std::thread::spawn(move || {
         let got = (|| -> Result<(Vec<u8>, &'static str), String> {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(30)))
-                .build()
-                .into();
+            let agent = crate::updater::http_agent(std::time::Duration::from_secs(30), "wuxiaworld-checkin");
             let mut res = agent.get(&url).call().map_err(|e| e.to_string())?;
             let ct = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
             let ext = if ct.contains("png") {
@@ -397,6 +394,22 @@ mod tests {
 
     fn e(n: &str, s: &str) -> Entry {
         Entry { n: n.into(), t: String::new(), sp: None, s: s.into(), p: format!("/novel/x/chapter-{n}") }
+    }
+
+    /// An https request must fail cleanly (here: nothing listening), never
+    /// panic for want of a TLS provider.
+    #[test]
+    fn cover_agent_does_https_without_panicking() {
+        // A server that accepts and hangs up, so the TLS handshake starts.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming().take(1) {
+                drop(c);
+            }
+        });
+        let agent = crate::updater::http_agent(std::time::Duration::from_secs(5), "test");
+        assert!(agent.get(&format!("https://127.0.0.1:{port}/cover.png")).call().is_err());
     }
 
     #[test]

@@ -375,6 +375,24 @@ fn next_attempt(d: &state::Persisted, now: i64) -> Option<i64> {
     })
 }
 
+/// A run in its own task: if anything in it fails badly, the run ends with
+/// a note in Activity and the app carries on.
+async fn do_run_guarded(app: &AppHandle, mode: Mode) {
+    let app2 = app.clone();
+    let res = tauri::async_runtime::spawn(async move { do_run(&app2, mode).await }).await;
+    if res.is_err() {
+        if let Some(w) = app.get_webview_window("worker") {
+            let _ = w.destroy();
+        }
+        state::update(app, |d| {
+            d.status.running = false;
+            d.status.phase = None;
+            d.status.next_attempt_ms = Some(now_ms() + 30 * 60_000);
+        });
+        state::log(app, "error", "A run stopped because of an internal error. It will try again later.");
+    }
+}
+
 async fn do_run(app: &AppHandle, mode: Mode) {
     state::update(app, |d| {
         d.status.running = true;
@@ -411,7 +429,8 @@ async fn do_run(app: &AppHandle, mode: Mode) {
 }
 
 async fn scheduler(app: AppHandle) {
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    // The update check goes first (updater::run_loop, at 8 s).
+    tokio::time::sleep(Duration::from_secs(20)).await;
     let mut first = true;
     loop {
         let st = app.state::<AppState>();
@@ -442,15 +461,15 @@ async fn scheduler(app: AppHandle) {
         // A Refresh someone asked for goes first and only reads novel pages;
         // a full run that's due follows right after.
         if scan {
-            do_run(&app, Mode::Scan).await;
+            do_run_guarded(&app, Mode::Scan).await;
         }
         if go {
-            do_run(&app, Mode::Full).await;
+            do_run_guarded(&app, Mode::Full).await;
         }
         let daily = !scan && chapters_due(&st.data.lock().unwrap(), now_ms());
         if daily {
             state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
-            do_run(&app, Mode::Scan).await;
+            do_run_guarded(&app, Mode::Scan).await;
         }
     }
 }
