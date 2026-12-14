@@ -523,26 +523,49 @@
     const want = new Set(opts.groups || []);
     const skip = new Set(opts.skip || []);
     const sortText = [...document.querySelectorAll('button, [role="button"], [role="combobox"], select')].map(text).find((t) => /^(Newest|Oldest)$/i.test(t)) || '';
-    const groups = [];
-    for (const h of heads) {
-      const name = groupName(h);
-      const take = !skip.has(name) && (opts.all || want.has(name));
-      let chapters = null;
-      if (take) {
-        if (h.getAttribute('aria-expanded') !== 'true') h.click();
-        const box = groupBox(h);
-        // Wait for the list to appear and stop growing.
-        let last = -1, since = Date.now();
-        await waitFor(() => {
-          const n = chapterLinks(box, slug).length;
-          if (n !== last) { last = n; since = Date.now(); return false; }
-          return n > 0 && Date.now() - since >= 500;
-        }, 12000, 120);
-        chapters = chapterLinks(box, slug).map((a) => readChapter(a, box));
-        if (/newest/i.test(sortText)) chapters.reverse();
-      }
-      groups.push({ name, index: groupIndex(h), chapters });
+    const names = heads.map(groupName);
+    const takes = heads.map((h, i) => !skip.has(names[i]) && (opts.all || want.has(names[i])));
+    // Wait until a group's list has appeared and stopped growing for 0.5 s.
+    async function settle(hs) {
+      const last = new Map(), since = new Map();
+      return waitFor(() => {
+        let done = true;
+        for (const h of hs) {
+          const n = chapterLinks(groupBox(h), slug).length;
+          if (n !== last.get(h)) { last.set(h, n); since.set(h, Date.now()); done = false; }
+          else if (!(n > 0 && Date.now() - since.get(h) >= 500)) done = false;
+        }
+        return done;
+      }, 12000, 120);
     }
+    const read = (h) => {
+      const box = groupBox(h);
+      const list = chapterLinks(box, slug).map((a) => readChapter(a, box));
+      if (/newest/i.test(sortText)) list.reverse();
+      return list;
+    };
+    const results = new Map();
+    // Open a few groups at once and read them together, instead of one by
+    // one. Small batches keep the site from getting a burst of requests.
+    const wanted = heads.filter((h, i) => takes[i]);
+    const BATCH = 4;
+    for (let i = 0; i < wanted.length; i += BATCH) {
+      const batch = wanted.slice(i, i + BATCH);
+      for (const h of batch) if (h.getAttribute('aria-expanded') !== 'true') h.click();
+      await settle(batch);
+      // If the site closed a group when another opened, or a group came up
+      // empty, that group is read again on its own, the old way.
+      for (const h of batch) {
+        if (h.getAttribute('aria-expanded') === 'true' && chapterLinks(groupBox(h), slug).length) results.set(h, read(h));
+      }
+    }
+    for (const h of wanted) {
+      if (results.has(h)) continue;
+      if (h.getAttribute('aria-expanded') !== 'true') h.click();
+      await settle([h]);
+      results.set(h, read(h));
+    }
+    const groups = heads.map((h, i) => ({ name: names[i], index: groupIndex(h), chapters: takes[i] ? results.get(h) : null }));
     return { groups, newest: /newest/i.test(sortText), totalChapters: totalChapters(), ...loginState() };
   }
 

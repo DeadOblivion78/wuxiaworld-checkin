@@ -309,13 +309,13 @@ impl Run<'_> {
         let target = format!("{}/novel/{slug}", *SITE);
         let probe = format!("return await __ww.probeNovel({}, {{ quick: {quick} }})", js_str(slug));
         if !already_here {
-            self.site.goto(&target).await?;
+            self.site.goto_quick(&target).await?;
         }
         let first: Novel = self.site.call(&probe, SECS(45)).await?;
         if !first.free.ready {
             return Ok(first);
         }
-        self.site.goto(&target).await?;
+        self.site.goto_quick(&target).await?;
         let second: Novel = self.site.call(&probe, SECS(45)).await?;
         if !second.free.ready {
             self.log(format!(
