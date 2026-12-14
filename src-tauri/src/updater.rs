@@ -42,9 +42,16 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 fn agent() -> ureq::Agent {
+    http_agent(Duration::from_secs(300), "wuxiaworld-checkin-updater")
+}
+
+/// Every HTTP client in the app must come from here: ureq is built without
+/// rustls, and an agent that doesn't name the OS's TLS panics on its first
+/// https request (v0.2.0's cover download crashed the app that way).
+pub fn http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(300)))
-        .user_agent("wuxiaworld-checkin-updater")
+        .timeout_global(Some(timeout))
+        .user_agent(user_agent)
         // The OS's own TLS (SChannel / Security.framework): nothing extra bundled.
         .tls_config(
             ureq::tls::TlsConfig::builder()
@@ -204,7 +211,9 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
 
 /// Background loop: shortly after start, then every 6 hours.
 pub async fn run_loop(app: AppHandle) {
-    tokio::time::sleep(Duration::from_secs(90)).await;
+    // Check first, before any run starts: a fixed version can replace one
+    // that has trouble during its runs.
+    tokio::time::sleep(Duration::from_secs(8)).await;
     loop {
         match check(&app).await {
             Ok(Some(v)) => {

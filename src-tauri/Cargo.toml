@@ -1,6 +1,6 @@
 [package]
 name = "wuxiaworld-checkin"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false
@@ -30,5 +30,7 @@ keyring = { version = "3" }
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Unwind, not abort: a bug in background work (a cover download, the chapter
+# scan) ends that task only, never the whole app.
+panic = "unwind"
 strip = true
