@@ -16,12 +16,18 @@
           <div class="sub" id="who">Not signed in</div>
         </div>
       </div>
-      <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
+      <div class="top-end">
+        <span class="wide-only top-phase" id="topPhase"></span>
+        <button class="ghost wide-only" id="pauseBtn2">Pause</button>
+        <button class="primary wide-only" id="runBtn2">Run now</button>
+        <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
+      </div>
     </header>
 
     <div id="banner" class="banner hidden"></div>
 
-    <section class="today glass-card">
+    <!-- Narrow (tray popup / small window): one card. -->
+    <section class="today glass-card narrow-only">
       <div class="hero">
         <div class="count">
           <div class="big"><span id="progNum">0</span><span class="of">/<span id="progTotal">10</span></span></div>
@@ -35,6 +41,11 @@
         <span id="streak"></span>
         <span id="reset"></span>
       </div>
+      <div class="mini3">
+        <div><b class="gold" id="mKeys">–</b>keys today</div>
+        <div><b id="mFree">0</b>free ready</div>
+        <div><b id="mNext">–</b>next unlock</div>
+      </div>
       <div class="free-total hidden" id="freeTotal"></div>
       <div class="status-row">
         <span id="phase">Idle</span>
@@ -45,6 +56,36 @@
       </div>
     </section>
 
+    <!-- Wide (big window): a row of tiles. -->
+    <section class="tiles wide-only">
+      <div class="tile glass-card">
+        <div class="row between"><span class="lbl">Today's missions</span><span class="small" id="wProgText"></span></div>
+        <div class="row between end"><div class="big"><span id="wProg">0</span><span class="of">/<span id="wTotal">10</span></span></div><div class="chips" id="wMarks"></div></div>
+        <div class="track"><div class="fill" id="wFill"></div></div>
+      </div>
+      <div class="tile glass-card">
+        <div class="row between"><span class="lbl">Check-in streak</span><span class="pill" id="wCheckin"><span class="dot"></span><span id="wCheckinText"></span></span></div>
+        <div class="v" id="wStreak">–</div>
+        <div class="dots" id="wDots"></div>
+      </div>
+      <div class="tile glass-card">
+        <span class="lbl">Keys earned today</span>
+        <div class="row between end"><div><div class="v gold" id="wKeysToday">–</div><div class="small muted" id="wKeysSub"></div></div><div class="spark" id="wSpark" title="Keys per day, last 7 days"></div></div>
+      </div>
+      <div class="tile glass-card">
+        <span class="lbl">Free chapters</span>
+        <div class="v"><span id="wFree">0</span> <span class="small muted" id="wFreeSub">ready</span></div>
+        <div class="stack" id="wStack"></div>
+        <span class="small muted" id="wFreeNext"></span>
+      </div>
+      <div class="tile glass-card">
+        <span class="lbl">Daily reset</span>
+        <div class="v" id="wReset">–</div>
+        <div class="track"><div class="fill" id="wResetFill"></div></div>
+        <span class="small muted" id="wResetSub"></span>
+      </div>
+    </section>
+
     <nav class="tabs">
       <button class="tab active" data-tab="stories">Stories</button>
       <button class="tab" data-tab="settings">Settings</button>
@@ -52,14 +93,18 @@
     </nav>
 
     <section class="panel" id="tab-stories">
-      <form class="add" id="addForm">
-        <input id="addInput" placeholder="Paste a novel or chapter link" autocomplete="off" spellcheck="false" />
-        <button class="primary" type="submit">Add</button>
-      </form>
-      <div class="row between small">
+      <div class="stories-head">
+        <span class="wide-only head-title">Stories <span class="muted" id="storyCount"></span></span>
+        <form class="add" id="addForm">
+          <input id="addInput" placeholder="Paste a novel or chapter link" autocomplete="off" spellcheck="false" />
+          <button class="primary" type="submit">Add</button>
+        </form>
+      </div>
+      <div class="row between small links">
         <button class="link" id="importBtn">Import from bookmarks</button>
         <button class="link" id="scanBtn">Refresh</button>
       </div>
+      <div class="cols wide-only"><span>Novel</span><span>Current chapter</span><span>Status</span><span>Free</span><span>Next free</span><span>Today</span><span></span></div>
       <ul class="stories" id="stories"></ul>
       <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order, from where you left off.</p>
     </section>
@@ -141,16 +186,18 @@
   </main>
   <template id="storyTpl">
     <li class="story">
-      <div class="s-main">
+      <button class="s-cover" title="Show all chapters"></button>
+      <div class="s-novel">
         <div class="s-line">
           <button class="s-title" title="Open in your browser"></button>
-          <span class="badge"></span>
-        </div>
-        <div class="s-line sub">
-          <button class="s-chapter" title="Change where this story starts"></button>
           <span class="s-per"></span>
-          <span class="s-free"></span>
         </div>
+        <div class="s-counts"></div>
+        <div class="s-pos"><i class="bf"></i><i class="bo"></i><u></u></div>
+      </div>
+      <div class="s-main">
+        <div class="s-line"><span class="ic s-cur-ic"></span><button class="s-chapter" title="Change where this story starts"></button></div>
+        <div class="s-line s-next"></div>
         <form class="s-edit hidden">
           <input class="s-edit-input" placeholder="Paste a chapter link to start from" autocomplete="off" spellcheck="false" />
           <div class="row between">
@@ -163,7 +210,12 @@
         </form>
         <div class="s-note"></div>
       </div>
+      <span class="badge s-badge"></span>
+      <span class="s-per s-per2"></span>
+      <div class="s-freecell"><span class="s-cd"><i></i></span><span class="s-free"></span></div>
+      <span class="s-today"></span>
       <div class="s-actions">
+        <span class="s-pct"><span class="sb"><i class="bf"></i><i class="bo"></i></span><b></b></span>
         <label class="toggle mini" title="Read this story"><input type="checkbox" class="s-enabled" /><i></i></label>
         <div class="s-more">
           <button class="icon s-pencil" title="Change start chapter">✎</button>
@@ -173,6 +225,29 @@
       </div>
     </li>
   </template>
+
+  <!-- Chapter grid for one novel. -->
+  <div class="scrim hidden" id="grid">
+    <div class="modal">
+      <div class="mh">
+        <div class="g-cover" id="gCover"></div>
+        <div class="mh-main">
+          <h2 id="gTitle"></h2>
+          <div class="g-stats" id="gStats"></div>
+          <div class="g-tot"><div class="sb"><i class="bf" id="gBf"></i><i class="bo" id="gBo"></i></div><div class="g-lb"><span id="gYours"></span><span id="gLocked"></span></div></div>
+        </div>
+        <div class="mh-end">
+          <div class="row gap">
+            <div class="seg" id="gSort"><button data-sort="newest" class="on">Newest</button><button data-sort="oldest">Oldest</button></div>
+            <button class="ghost" id="gOpen">Open on site</button>
+            <button class="icon g-close" id="gClose" title="Close">✕</button>
+          </div>
+          <div class="legend"><span><i class="c o"></i>Owned</span><span><i class="c f"></i>Free</span><span><i class="c l"></i>Locked</span><span><i class="c o cur"></i>Current</span></div>
+        </div>
+      </div>
+      <div class="mb" id="gBody"></div>
+    </div>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

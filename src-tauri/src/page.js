@@ -340,8 +340,120 @@
       continueUrl: url || null,
       continueLabel: c ? c.label : null,
       free: freeInfo(),
+      coverUrl: coverUrl(),
+      totalChapters: totalChapters(),
       ...loginState(),
     };
+  }
+
+  // The novel's cover: the page's share image, else the picture beside the title.
+  function coverUrl() {
+    const abs = (u) => { try { return new URL(u, location.href).href; } catch (_) { return null; } };
+    const og = document.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"]');
+    if (og && og.content) return abs(og.content);
+    const h1 = document.querySelector('h1');
+    const top = h1 ? h1.getBoundingClientRect().top + window.scrollY : 0;
+    const imgs = [...document.querySelectorAll('img')].filter((i) => {
+      const r = i.getBoundingClientRect();
+      return i.src && !i.closest('header') && r.width >= 60 && r.height >= 80 && r.height > r.width && Math.abs(r.top + window.scrollY - top) < 500;
+    });
+    return imgs.length ? abs(imgs[0].currentSrc || imgs[0].src) : null;
+  }
+
+  // "Chapters: 850 Chapters" in the novel's details, else "Latest Chapter / Chapter 800".
+  function totalChapters() {
+    const body = bodyText();
+    const m = /Chapters?\s*:?\s*([\d,]+)\s+Chapters\b/i.exec(body);
+    if (m) return +m[1].replace(/,/g, '');
+    const l = /Latest Chapter\s*\n?\s*Chapter\s+([\d,]+)/i.exec(body);
+    return l ? +l[1].replace(/,/g, '') : null;
+  }
+
+  // ------------------------------------------------------- chapter list --
+  // The novel page's Chapters tab: collapsible groups (named volumes, or
+  // "Chapters 800-899"), each listing its chapters. An owned chapter says
+  // "· Owned" after its date; a locked one shows its karma price and a timer
+  // icon; a free one shows only the date. Read only: the app clicks the tab
+  // and group headers, never a chapter or anything that spends.
+  function chapterTab() {
+    return [...document.querySelectorAll('[role="tab"], button, a')].find((el) => /^chapters$/i.test(text(el)) && visible(el)) || null;
+  }
+  function groupHeaders() {
+    const heads = [...document.querySelectorAll('[aria-expanded]')].filter((el) => /^\d+\s+\S/.test(text(el)) && !el.closest('header, nav'));
+    // The innermost element with aria-expanded per header.
+    return heads.filter((el) => !heads.some((o) => o !== el && el.contains(o)));
+  }
+  const groupName = (h) => text(h).replace(/^\d+\s+/, '').trim();
+  const groupIndex = (h) => +(/^(\d+)/.exec(text(h)) || [0, 0])[1];
+  // The box holding one group: the largest ancestor with only this header in it.
+  function groupBox(h) {
+    let box = h;
+    while (box.parentElement && box.parentElement !== document.body) {
+      const p = box.parentElement;
+      if (groupHeaders().filter((o) => p.contains(o)).length > 1) break;
+      box = p;
+    }
+    return box;
+  }
+  function chapterLinks(scope, slug) {
+    return [...scope.querySelectorAll('a[href]')].filter((a) => {
+      try {
+        const p = new URL(a.href).pathname.split('/').filter(Boolean);
+        return p.length === 3 && p[0] === 'novel' && p[1] === slug;
+      } catch (_) { return false; }
+    });
+  }
+  const blurred = (el) => [el, ...el.querySelectorAll('*')].some((e) => /blur/.test(getComputedStyle(e).filter || ''));
+  function readChapter(a, box) {
+    // The item: the largest ancestor (inside the group) with only this link.
+    let item = a;
+    while (item.parentElement && item.parentElement !== box && item.parentElement.querySelectorAll('a[href*="/novel/"]').length === 1) item = item.parentElement;
+    const all = text(item);
+    const firstLine = clean((item.innerText || '').split('\n')[0]) || text(a);
+    const spoiler = /\(Spoiler Title\)/i.test(all) || blurred(item.querySelector('h1,h2,h3,h4,h5,h6,p,span,div') || a);
+    const num = /Chapter\s+(\d+(?:\s*\([^)]{1,8}\))?)/i.exec(firstLine) || /chapter-(\d+)/i.exec(a.getAttribute('href') || '');
+    const owned = /·\s*Owned\b|\bOwned\s*$/i.test(all);
+    const priced = !!item.querySelector('[data-testid="karma-icon"], [data-testid="voucher-amount"]') || /\d{4}[.\-/]\d{2}[.\-/]\d{2}\s*·\s*\d+/.test(all);
+    const title = spoiler ? '' : clean(firstLine.replace(/^Chapter\s+\d+(?:\s*\([^)]{1,8}\))?\s*[-–—:]?\s*/i, ''));
+    return {
+      n: num ? clean(num[1]) : '',
+      t: title,
+      sp: spoiler || undefined,
+      s: owned ? 'o' : priced ? 'l' : 'f',
+      p: new URL(a.href).pathname,
+    };
+  }
+  async function probeChapterList(slug, opts = {}) {
+    // Open the Chapters tab if its groups aren't on the page yet.
+    if (!groupHeaders().length) {
+      const tab = await waitFor(chapterTab, 8000, 150);
+      if (tab) tab.click();
+      await waitFor(() => groupHeaders().length, 12000, 150);
+    }
+    const heads = groupHeaders();
+    const want = new Set(opts.groups || []);
+    const sortText = [...document.querySelectorAll('button, [role="button"], [role="combobox"], select')].map(text).find((t) => /^(Newest|Oldest)$/i.test(t)) || '';
+    const groups = [];
+    for (const h of heads) {
+      const name = groupName(h);
+      const take = opts.all || want.has(name);
+      let chapters = null;
+      if (take) {
+        if (h.getAttribute('aria-expanded') !== 'true') h.click();
+        const box = groupBox(h);
+        // Wait for the list to appear and stop growing.
+        let last = -1, since = Date.now();
+        await waitFor(() => {
+          const n = chapterLinks(box, slug).length;
+          if (n !== last) { last = n; since = Date.now(); return false; }
+          return n > 0 && Date.now() - since >= 500;
+        }, 12000, 120);
+        chapters = chapterLinks(box, slug).map((a) => readChapter(a, box));
+        if (/newest/i.test(sortText)) chapters.reverse();
+      }
+      groups.push({ name, index: groupIndex(h), chapters });
+    }
+    return { groups, newest: /newest/i.test(sortText), totalChapters: totalChapters(), ...loginState() };
   }
 
   function chapterLocked() {
@@ -536,7 +648,7 @@
     writable: false,
     value: Object.freeze({
       probeRewards, redeemOne, probeNovel, probeChapter, goNext, goPrev, probeBookmarks,
-      startLogin, fillLogin, waitLogin, loginState,
+      startLogin, fillLogin, waitLogin, loginState, probeChapterList,
       armed: isArmed, blocked: () => blocked.slice(),
     }),
   });

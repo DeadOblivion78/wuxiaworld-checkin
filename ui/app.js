@@ -43,6 +43,43 @@ function flash(msg, kind) {
   flash.t = setTimeout(() => render(), 4000);
 }
 
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const OK = '<svg viewBox="0 0 12 12"><path d="M2.5 6.3l2.3 2.2 4.7-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const LOCK = '<svg viewBox="0 0 12 12"><rect x="2.5" y="5.5" width="7" height="5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const WIDE = window.matchMedia('(min-width: 1000px)');
+let covers = {}; // slug -> data URL
+let coverKey = '';
+
+// A placeholder cover until the real one is saved: the novel's initials.
+function hue(slug) { let h = 0; for (const c of slug) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function paintCover(el, s) {
+  const src = covers[s.slug];
+  el.style.background = src ? '#111' : `linear-gradient(160deg, hsl(${hue(s.slug)} 55% 50%), hsl(${(hue(s.slug) + 30) % 360} 55% 22%))`;
+  el.innerHTML = src ? `<img alt="" src="${src}">` : esc((s.title || s.slug).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase());
+}
+async function loadCovers(stories) {
+  const key = stories.map((s) => `${s.slug}:${s.coverFile || ''}`).join('|');
+  if (key === coverKey) return;
+  coverKey = key;
+  try { covers = await invoke('story_covers'); } catch (_) { covers = {}; }
+  for (const el of document.querySelectorAll('[data-cover]')) {
+    const s = S.stories.find((x) => x.slug === el.dataset.cover);
+    if (s) paintCover(el, s);
+  }
+}
+// "Chapter 168 – Heaven and…" → ["168", "Heaven and…"]
+function splitLabel(label) {
+  const m = /^\s*Chapter\s+(\d+(?:\s*\([^)]{1,8}\))?)\s*[-–—:]?\s*(.*)$/i.exec(label || '');
+  return m ? [m[1], m[2]] : ['', label || ''];
+}
+// Free + owned share of the novel, and the counts line.
+function shares(s) {
+  const f = s.chaptersFree, o = s.chaptersOwned, l = s.chaptersLocked;
+  if (f == null || o == null || l == null) return null;
+  const n = f + o + l || 1;
+  return { f, o, l, n, pct: Math.round(((f + o) / n) * 100) };
+}
+
 // ------------------------------------------------------------------ render --
 function render() {
   if (!S) return;
@@ -126,11 +163,18 @@ function render() {
   else if (st.lastRunMs) phase = `${st.lastResult || 'Last run'} · ${ago(st.lastRunMs)}`;
   $('phase').textContent = phase;
   $('phase').title = phase;
+  $('topPhase').textContent = phase;
+  $('topPhase').title = phase;
+  $('runBtn2').disabled = !!st.running;
+  $('runBtn2').textContent = st.running ? 'Running…' : 'Run now';
+  $('pauseBtn2').textContent = se.paused ? 'Resume' : 'Pause';
+  renderTiles(st, se, missions, prog, total, allRedeemed, done);
   $('runBtn').disabled = !!st.running;
   $('runBtn').textContent = st.running ? 'Running…' : 'Run now';
   $('pauseBtn').textContent = se.paused ? 'Resume' : 'Pause';
 
   renderStories(stories);
+  loadCovers(stories);
   if (!editingSettings) renderSettings();
   renderLog(st.log || []);
   tick();
@@ -141,27 +185,131 @@ function perText(s) {
   return s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '';
 }
 
+function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
+  $('wProg').textContent = prog;
+  $('wTotal').textContent = total;
+  $('wProgText').textContent = allRedeemed ? 'all redeemed' : '';
+  $('wProgText').className = `small ${allRedeemed ? 'good' : 'muted'}`;
+  $('wFill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
+  $('wFill').classList.toggle('done', allRedeemed);
+  $('wMarks').innerHTML = $('marks').innerHTML;
+  $('wCheckin').className = `pill small ${st.running ? 'run' : done ? 'ok' : ''}`;
+  $('wCheckinText').textContent = done ? (st.checkinAtMs ? fmtTime(st.checkinAtMs) : 'done') : 'pending';
+  const sm = /(\d+)\s*\/\s*(\d+)/.exec(st.streak || '');
+  $('wStreak').innerHTML = sm ? `${sm[1]}<span class="of muted" style="font-size:14px">/${sm[2]}</span>` : '–';
+  $('wDots').innerHTML = sm ? Array.from({ length: +sm[2] }, (_, i) => `<i class="${i < +sm[1] ? 'on' : ''}"></i>`).join('') : '';
+  $('mKeys').textContent = st.keysToday != null ? `+${st.keysToday}` : '–';
+  $('wKeysToday').textContent = st.keysToday != null ? `+${st.keysToday}` : '–';
+  const week = st.keysWeek || [];
+  const max = Math.max(1, ...week);
+  $('wSpark').innerHTML = week.map((k) => `<i style="height:${Math.max(4, (k / max) * 100)}%" title="${k} keys"></i>`).join('');
+  $('wKeysSub').textContent = week.length ? `${week.reduce((a, b) => a + b, 0)} in 7 days` : '';
+  // Free chapters: ready now, and what's on the way across enabled stories.
+  const on = S.stories.filter((s) => s.enabled && !s.autoUnlockOn);
+  const coming = on.filter((s) => !s.freeReady && s.freeAtMs).reduce((n, s) => n + (s.freePerPeriod || 1), 0);
+  const ft = S.freeTotal || 0;
+  $('wFree').textContent = ft;
+  $('mFree').textContent = ft;
+  $('wFreeSub').textContent = coming ? `ready · ${coming} coming` : 'ready';
+  $('wStack').innerHTML = Array.from({ length: Math.min(30, ft + coming) }, (_, i) => `<i class="${i < ft ? 'on' : ''}"></i>`).join('');
+  renderTicks();
+}
+
+// Times that change every second: reset, next free unlock.
+function renderTicks() {
+  if (!S) return;
+  const st = S.status;
+  const left = st.resetAtMs ? st.resetAtMs - now() : null;
+  $('wReset').textContent = left != null ? fmtDur(left) : '–';
+  $('wResetFill').style.width = left != null ? `${Math.max(0, Math.min(100, 100 - (left / 864e5) * 100))}%` : '0%';
+  $('wResetSub').textContent = st.resetAtMs ? `Next check-in after ${fmtTime(st.resetAtMs)}` : '';
+  const next = S.stories.filter((s) => s.enabled && !s.autoUnlockOn && s.freeAtMs && s.freeAtMs > now()).map((s) => s.freeAtMs).sort((a, b) => a - b);
+  $('mNext').textContent = next.length ? fmtTime(next[0]) : '–';
+  $('wFreeNext').textContent = next.length ? `next ${fmtTime(next[0])} · in ${fmtDur(next[0] - now())}` : '';
+}
+
+// "2 free / 23h": how many chapters each countdown gives for this novel.
+function perText(s) {
+  return s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '';
+}
+
+// The current chapter's status: the app's own check first, then the chapter list.
+function curStatus(s) {
+  if (s.chapterStatus === 'owned') return 'o';
+  if (s.chapterStatus === 'locked') return s.freeReady && !s.autoUnlockOn ? 'f' : 'l';
+  return s.mapStatus || '';
+}
+const icon = (k) => (k === 'o' ? `<span class="ic own">${OK}</span>` : k === 'f' ? `<span class="ic free">${OK}</span>` : k === 'l' ? `<span class="ic lock">${LOCK}</span>` : '');
+
+// The line under the current chapter: the next one, owned or locked.
+function nextLine(s) {
+  const [n] = splitLabel(s.chapterLabel);
+  const nextNum = /^\d+$/.test(n) ? `Ch. ${+n + 1}` : 'Next chapter';
+  const locked = s.nextLocked || s.nextStatus === 'l';
+  if (locked) {
+    const t = s.freeAtMs && s.freeAtMs > now() ? ` · <span data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</span>` : s.freeReady ? ' · free ready' : ' · locked';
+    return `${icon('l')}<span class="tt">${nextNum}${t}</span>`;
+  }
+  if (s.nextStatus === 'o' || s.nextStatus === 'f') {
+    const a = s.ownedAhead || 0;
+    return `${icon(s.nextStatus)}<span class="tt">${nextNum} · ${s.nextStatus === 'f' ? 'free' : 'owned'}${a > 1 ? ` · <span class="ahead">${a} ahead</span>` : ''}</span>`;
+  }
+  return '';
+}
+
 function renderStories(stories) {
   // Don't redraw under the user's typing.
   if (editing && document.activeElement && document.activeElement.classList.contains('s-edit-input')) return;
   const ul = $('stories');
   ul.innerHTML = '';
   $('emptyStories').classList.toggle('hidden', stories.length > 0);
+  $('storyCount').textContent = stories.length || '';
   stories.forEach((s, i) => {
     const li = $('storyTpl').content.firstElementChild.cloneNode(true);
     li.classList.toggle('off', !s.enabled);
+    const cov = li.querySelector('.s-cover');
+    cov.dataset.cover = s.slug;
+    paintCover(cov, s);
+    cov.onclick = () => openGrid(s.slug);
     const tt = li.querySelector('.s-title');
     tt.textContent = s.title || s.slug;
     tt.title = `Open ${s.chapterLabel || s.title || s.slug} in your browser`;
     tt.onclick = () => call('open_story', { slug: s.slug });
-    const badge = li.querySelector('.badge');
-    const status = s.chapterStatus === 'owned' ? 'owned' : s.chapterStatus === 'locked' ? (s.freeReady && !s.autoUnlockOn ? 'free' : 'locked') : '';
-    badge.className = `badge ${status}`;
-    badge.textContent = status === 'owned' ? 'Owned' : status === 'locked' ? 'Locked' : status === 'free' ? 'Free' : 'Not checked';
+    // Chapter counts and where you are in the novel.
+    const sh = shares(s);
+    const total = s.totalChapters;
+    li.querySelector('.s-counts').innerHTML = [
+      total ? `<span class="tc">${total.toLocaleString()} chapters</span>` : '',
+      sh ? `<span class="f">${sh.f.toLocaleString()} free</span> · <span class="o">${sh.o.toLocaleString()} owned</span> · ${sh.l.toLocaleString()} locked` : '',
+    ].filter(Boolean).join(' · ');
+    const pos = li.querySelector('.s-pos');
+    pos.classList.toggle('none', !sh);
+    if (sh) {
+      pos.querySelector('.bf').style.width = `${(sh.f / sh.n) * 100}%`;
+      pos.querySelector('.bo').style.width = `${(sh.o / sh.n) * 100}%`;
+      const [n] = splitLabel(s.chapterLabel);
+      pos.querySelector('u').style.left = /^\d+/.test(n) ? `${Math.min(100, (parseInt(n, 10) / sh.n) * 100)}%` : '-10px';
+    }
+    const pct = li.querySelector('.s-pct');
+    pct.classList.toggle('none', !sh);
+    if (sh) {
+      pct.querySelector('.bf').style.width = `${(sh.f / sh.n) * 100}%`;
+      pct.querySelector('.bo').style.width = `${(sh.o / sh.n) * 100}%`;
+      pct.querySelector('b').textContent = `${sh.pct}%`;
+      pct.title = `${sh.pct}% of the novel is yours (${sh.f} free + ${sh.o} owned), ${sh.l} locked`;
+    }
+    // Current chapter, with owned / locked icon.
+    const cs = curStatus(s);
+    li.querySelector('.s-cur-ic').outerHTML = icon(cs) || '<span class="ic"></span>';
+    const badge = li.querySelector('.s-badge');
+    badge.className = `badge s-badge ${cs === 'o' ? 'owned' : cs === 'l' ? 'locked' : cs === 'f' ? 'free' : ''}`;
+    badge.textContent = cs === 'o' ? 'Owned' : cs === 'l' ? 'Locked' : cs === 'f' ? 'Free' : 'Not checked';
     const ch = li.querySelector('.s-chapter');
-    ch.textContent = s.chapterLabel || 'Continue Reading';
+    const [num, rest] = splitLabel(s.chapterLabel);
+    ch.innerHTML = s.chapterLabel ? `${num ? `<b>Ch. ${esc(num)}</b>` : ''}${esc(rest)}` : 'Continue Reading';
     if (s.pinnedStart) ch.append(Object.assign(document.createElement('span'), { className: 'pin', textContent: ' •', title: 'Start chapter you picked' }));
     ch.title = `${s.chapterLabel || 'Continue Reading'}${s.pinnedStart ? ' (your pick)' : ''}. Click to change where this story starts`;
+    li.querySelector('.s-next').innerHTML = nextLine(s);
     const form = li.querySelector('.s-edit');
     const input = li.querySelector('.s-edit-input');
     const openEdit = () => {
@@ -186,15 +334,19 @@ function renderStories(stories) {
       closeEdit();
       flash(msg, 'warn');
     };
-    const per = li.querySelector('.s-per');
-    per.textContent = perText(s);
-    per.title = s.freePerPeriod ? `${s.freePerPeriod} free chapter${s.freePerPeriod > 1 ? 's' : ''} every ${s.freePeriodHours || 23} hours` : '';
+    for (const per of li.querySelectorAll('.s-per')) {
+      per.textContent = per.classList.contains('s-per2') ? (s.freePerPeriod ? `${s.freePerPeriod} / ${s.freePeriodHours || 23}h` : '') : perText(s);
+      per.title = s.freePerPeriod ? `${s.freePerPeriod} free chapter${s.freePerPeriod > 1 ? 's' : ''} every ${s.freePeriodHours || 23} hours` : '';
+    }
     const free = li.querySelector('.s-free');
     free.dataset.at = s.freeAtMs || '';
+    free.dataset.period = (s.freePeriodHours || 23) * 3600000;
     free.dataset.info = [s.freeInfo, s.freeStatus && `Novel page shows: ${s.freeStatus}`].filter(Boolean).join(' · ');
     free.dataset.ready = s.freeReady ? '1' : '';
     free.dataset.waiting = s.nextLocked ? '1' : '';
     free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
+    li.querySelector('.s-today').textContent = s.readToday ? `${s.readToday} read` : s.lastReadMs ? fmtTime(s.lastReadMs) : '';
+    li.querySelector('.s-today').title = s.lastReadMs ? `Last read ${new Date(s.lastReadMs).toLocaleString()}` : '';
     li.querySelector('.s-note').textContent = s.note || '';
     const en = li.querySelector('.s-enabled');
     en.checked = !!s.enabled;
@@ -206,6 +358,86 @@ function renderStories(stories) {
     ul.append(li);
   });
 }
+
+// ------------------------------------------------------------ chapter grid --
+let grid = null; // { slug, map, sort, open: Set of group names }
+async function openGrid(slug) {
+  const s = S.stories.find((x) => x.slug === slug);
+  if (!s) return;
+  let map = null;
+  try { map = await invoke('chapter_map', { slug }); } catch (_) {}
+  grid = { slug, map, sort: 'newest', open: new Set() };
+  // Start with the group holding the current chapter open.
+  const cur = currentPath(s);
+  for (const g of (map && map.groups) || []) if (g.chapters.some((c) => samePath(c.p, cur) || (!cur && c.n && splitLabel(s.chapterLabel)[0] === c.n))) grid.open.add(g.name);
+  $('grid').classList.remove('hidden');
+  renderGrid();
+  const el = document.querySelector('#gBody .vol.open');
+  if (el) el.scrollIntoView({ block: 'start' });
+}
+const currentPath = (s) => { try { return s.chapterUrl ? new URL(s.chapterUrl).pathname.replace(/\/$/, '') : ''; } catch (_) { return ''; } };
+const samePath = (a, b) => !!a && !!b && a.replace(/\/$/, '') === b;
+function renderGrid() {
+  if (!grid) return;
+  const s = S.stories.find((x) => x.slug === grid.slug);
+  if (!s) return closeGrid();
+  const gc = $('gCover');
+  gc.dataset.cover = s.slug;
+  paintCover(gc, s);
+  $('gTitle').textContent = s.title || s.slug;
+  const map = grid.map;
+  const groups = (map && map.groups) || [];
+  const all = groups.flatMap((g) => g.chapters);
+  const cnt = (k) => all.filter((c) => c.s === k).length;
+  const f = cnt('f'), o = cnt('o'), l = cnt('l'), n = all.length || 1;
+  const [num] = splitLabel(s.chapterLabel);
+  $('gStats').innerHTML = all.length
+    ? `<span><b>${all.length.toLocaleString()}</b> chapters · ${groups.length} groups</span><span class="f"><b class="f">${f}</b> free</span><span class="o"><b class="o">${o}</b> owned</span><span class="l"><b class="l">${l}</b> locked</span>` +
+      `<span>Reading <b>${num ? `Ch. ${esc(num)}` : esc(s.chapterLabel || '–')}</b>${s.freeAtMs && s.freeAtMs > now() ? ` · next free in <b data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</b>` : ''}</span>`
+    : '';
+  $('gBf').style.width = `${(f / n) * 100}%`;
+  $('gBo').style.width = `${(o / n) * 100}%`;
+  $('gYours').innerHTML = all.length ? `<b class="good">${Math.round(((f + o) / n) * 100)}%</b> yours · ${Math.round((f / n) * 100)}% free + ${Math.round((o / n) * 100)}% owned` : '';
+  $('gLocked').innerHTML = all.length ? `<b style="color:#ff9a6b">${Math.round((l / n) * 100)}%</b> locked` : '';
+  document.querySelector('.g-tot').classList.toggle('hidden', !all.length);
+  for (const b of document.querySelectorAll('#gSort button')) b.classList.toggle('on', b.dataset.sort === grid.sort);
+  const body = $('gBody');
+  if (!groups.length) {
+    body.innerHTML = `<p class="g-empty muted small">The chapter list hasn't been read yet. It's read with the next Refresh, and once a day after that.</p>`;
+    return;
+  }
+  const cur = currentPath(s);
+  const isCur = (c) => (cur ? samePath(c.p, cur) : !!num && c.n === num);
+  const order = grid.sort === 'newest' ? [...groups].reverse() : groups;
+  body.innerHTML = order.map((g) => {
+    const ch = grid.sort === 'newest' ? [...g.chapters].reverse() : g.chapters;
+    const gf = g.chapters.filter((c) => c.s === 'f').length, go = g.chapters.filter((c) => c.s === 'o').length;
+    const gl = g.chapters.length - gf - go, gn = g.chapters.length || 1;
+    const pct = Math.round(((gf + go) / gn) * 100);
+    const first = g.chapters[0], last = g.chapters[g.chapters.length - 1];
+    const range = first && first.n && last.n ? `Ch. ${esc(first.n)}–${esc(last.n)} · ` : '';
+    const open = grid.open.has(g.name);
+    const head = `<div class="vh" data-g="${esc(g.name)}"><span class="chev">${open ? '▾' : '▸'}</span><span class="n">${g.index}</span><span class="nm">${esc(g.name)}</span>
+      <span class="r"><span class="rt">${g.unread ? 'not read yet' : `${range}${gf ? `${gf} free · ` : ''}${go ? `${go} owned · ` : ''}${gl} locked`}</span>
+      <span class="sb"><i class="bf" style="width:${(gf / gn) * 100}%"></i><i class="bo" style="width:${(go / gn) * 100}%"></i></span><b class="${pct ? '' : 'z'}">${pct}% owned</b></span></div>`;
+    const items = open
+      ? `<div class="tiles2">${ch.map((c) => `<div class="t ${c.s}${isCur(c) ? ' cur' : ''}" title="${esc(c.n ? `Chapter ${c.n}` : '')}${c.t ? ` – ${esc(c.t)}` : ''} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}">${icon(c.s)}<div class="tx"><b>${c.n ? `Ch. ${esc(c.n)}` : '–'}</b>${c.sp ? '<span class="sp">(Spoiler Title)</span>' : `<span>${esc(c.t)}</span>`}</div></div>`).join('')}</div>`
+      : `<div class="sq">${ch.map((c) => `<i class="c ${c.s}${isCur(c) ? ' cur' : ''}" title="${esc(c.n ? `Ch. ${c.n}` : '')} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}"></i>`).join('')}</div>`;
+    return `<div class="vol${open ? ' open' : ''}">${head}${items}</div>`;
+  }).join('');
+}
+function closeGrid() { grid = null; $('grid').classList.add('hidden'); }
+$('gBody').onclick = (e) => {
+  const h = e.target.closest && e.target.closest('.vh');
+  if (!h || !grid) return;
+  const g = h.dataset.g;
+  if (grid.open.has(g)) grid.open.delete(g); else grid.open.add(g);
+  renderGrid();
+};
+for (const b of document.querySelectorAll('#gSort button')) b.onclick = () => { if (grid) { grid.sort = b.dataset.sort; renderGrid(); } };
+$('gClose').onclick = closeGrid;
+$('gOpen').onclick = () => grid && call('open_story', { slug: grid.slug });
+$('grid').onclick = (e) => { if (e.target === $('grid')) closeGrid(); };
 
 function renderSettings() {
   const se = S.settings;
@@ -261,20 +493,30 @@ function tick() {
     else if (at && at > now()) el.textContent = `${el.dataset.waiting ? 'Next free in' : 'Free in'} ${fmtDur(at - now())}`;
     else if (at) el.textContent = 'Free ready';
     else el.textContent = '';
+    const bar = el.parentElement && el.parentElement.querySelector('.s-cd i');
+    if (bar) bar.style.width = at && at > now() ? `${Math.max(2, 100 - ((at - now()) / +el.dataset.period) * 100)}%` : el.dataset.ready ? '100%' : '0%';
   }
+  for (const el of document.querySelectorAll('[data-cd]')) el.textContent = fmtDur(+el.dataset.cd - now());
+  renderTicks();
 }
 setInterval(tick, 1000);
 
 // ----------------------------------------------------------------- actions --
-document.querySelectorAll('.tab').forEach((t) => {
-  t.onclick = () => {
-    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
-    for (const name of ['stories', 'settings', 'activity']) $(`tab-${name}`).classList.toggle('hidden', name !== t.dataset.tab);
-  };
-});
+let tab = 'stories';
+function showTab(name) {
+  tab = name;
+  // Wide window: the stories table is always shown; the rail shows Activity
+  // or Settings.
+  const shown = WIDE.matches && name === 'stories' ? 'activity' : name;
+  document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === shown));
+  for (const n of ['stories', 'settings', 'activity']) $(`tab-${n}`).classList.toggle('hidden', n !== shown && !(WIDE.matches && n === 'stories'));
+}
+document.querySelectorAll('.tab').forEach((t) => { t.onclick = () => showTab(t.dataset.tab); });
+WIDE.addEventListener('change', () => showTab(tab));
+showTab('stories');
 
-$('runBtn').onclick = () => call('run_now');
-$('pauseBtn').onclick = () => saveSettings({ paused: !S.settings.paused });
+$('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
+$('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S.settings.paused });
 $('scanBtn').onclick = () => call('refresh_stories').then(() => flash('Refreshing stories in the background…', 'warn'));
 $('importBtn').onclick = async () => {
   $('importBtn').disabled = true;
@@ -336,6 +578,7 @@ $('credSave').onclick = async () => {
 $('credClear').onclick = () => call('clear_credentials');
 $('quitBtn').onclick = () => call('quit');
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && grid) return closeGrid();
   if (e.key === 'Escape' && S && S.settings.appMode !== 'window') invoke('hide_popup');
 });
 
@@ -344,6 +587,7 @@ function apply(snap) {
   S = snap;
   skew = snap.now - Date.now();
   render();
+  if (grid) renderGrid();
 }
 listen('state', (e) => apply(e.payload));
 invoke('get_state').then(apply);

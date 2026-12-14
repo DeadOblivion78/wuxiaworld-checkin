@@ -10,6 +10,7 @@
 //!      ever drops, automation halts until the user looks at it.
 
 use crate::bridge::{build_site_window, js_str, Site, SITE};
+use crate::chapters;
 use crate::state::{self, now_ms, Mission, Story};
 use serde::Deserialize;
 use std::time::Duration;
@@ -72,6 +73,8 @@ struct Novel {
     continue_label: Option<String>,
     free: Free,
     logged_in: bool,
+    cover_url: Option<String>,
+    total_chapters: Option<u32>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -186,6 +189,20 @@ impl Run<'_> {
                     Some((now / day + 1) * day)
                 });
             s.reset_at_ms = reset_at;
+            // Keys awarded per day for the last 7 days (oldest first), from
+            // the page's award log. The last entry is today.
+            if let (Some(reset), false) = (reset_at, r.awards.is_empty()) {
+                let day = 86_400_000;
+                let week: Vec<u64> = (0..7)
+                    .rev()
+                    .map(|k| {
+                        let (from, to) = (reset - (k + 1) * day - 120_000, reset - k * day - 120_000);
+                        r.awards.iter().filter(|a| a.at.is_some_and(|t| t >= from && t < to)).map(|a| a.keys).sum()
+                    })
+                    .collect();
+                s.keys_today = week.last().copied();
+                s.keys_week = week;
+            }
             if let Some(reset) = reset_at {
                 let period_start = reset - 86_400_000 - 120_000;
                 if let Some(a) = r
@@ -293,7 +310,46 @@ impl Run<'_> {
                 }
             });
         }
+        if let Some(url) = n.cover_url.as_deref() {
+            chapters::cache_cover(self.app, story, url);
+        }
+        if let Some(t) = n.total_chapters {
+            self.set_story(&slug, |s| s.total_chapters = Some(t));
+        }
+        // The Chapters tab on the same page: once a day every group, otherwise
+        // only the group with the current chapter and the next one.
+        if n.logged_in {
+            if let Err(e) = self.chapter_list(&slug).await {
+                self.log(format!("{}: couldn't read the chapter list ({e})", story.title_or_slug()));
+            }
+        }
         Ok(n.logged_in)
+    }
+
+    /// Read the novel page's Chapters tab (already open) into the chapter map.
+    async fn chapter_list(&mut self, slug: &str) -> Result<(), String> {
+        let story = {
+            let st = self.app.state::<state::AppState>();
+            let d = st.data.lock().unwrap();
+            d.stories.iter().find(|s| s.slug == slug).cloned()
+        };
+        let Some(story) = story else { return Ok(()) };
+        let full = chapters::full_due(self.app, &story);
+        let groups = if full {
+            Vec::new()
+        } else {
+            chapters::load(self.app, slug).map(|m| chapters::quick_groups(&m, &story)).unwrap_or_default()
+        };
+        let opts = serde_json::json!({ "all": full, "groups": groups });
+        let probe: chapters::ListProbe = self
+            .site
+            .call(&format!("return await __ww.probeChapterList({}, {opts})", js_str(slug)), SECS(if full { 240 } else { 60 }))
+            .await?;
+        if probe.groups.is_empty() {
+            return Err("no chapter groups on the page".into());
+        }
+        chapters::apply(self.app, slug, probe, full);
+        Ok(())
     }
 
     async fn chapter(&mut self, slug: &str, url: &str) -> Result<Chapter, String> {
@@ -451,6 +507,7 @@ impl Run<'_> {
                 self.set_story(&slug, |s| {
                     if counted {
                         s.read_today += 1;
+                        s.last_read_ms = Some(now_ms());
                     }
                     s.chapter_label = Some(title.clone());
                     s.chapter_url = Some(u.clone());
@@ -535,6 +592,7 @@ impl Run<'_> {
         if let Ok(n) = self.novel(&slug).await {
             self.apply_free(&slug, &n);
         }
+        chapters::resummarize(self.app, &slug);
         Ok(read)
     }
 

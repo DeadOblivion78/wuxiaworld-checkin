@@ -21,6 +21,8 @@ const COMMANDS: &[&str] = &[
     "import_bookmarks",
     "hide_popup",
     "overlay_action",
+    "story_covers",
+    "chapter_map",
     "check_updates",
     "install_update",
     "quit",
