@@ -123,12 +123,18 @@ impl Site {
     }
 
     pub async fn goto(&mut self, url: &str) -> Result<String, String> {
+        let at = self.goto_quick(url).await?;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        Ok(at)
+    }
+
+    /// Like `goto`, without the fixed pause after the load. For probes that
+    /// wait for their own content (the novel page).
+    pub async fn goto_quick(&mut self, url: &str) -> Result<String, String> {
         self.mark_seen();
         let parsed: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
         self.win.navigate(parsed).map_err(|e| e.to_string())?;
-        let at = self.wait_load(Duration::from_secs(45)).await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        Ok(at)
+        Ok(self.wait_load(Duration::from_secs(45)).await)
     }
 
     /// Run `body` (an async function body using `window.__ww`) in the page.
