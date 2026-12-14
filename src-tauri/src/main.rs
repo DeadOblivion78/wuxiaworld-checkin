@@ -721,6 +721,49 @@ fn set_story_enabled(app: AppHandle, slug: String, enabled: bool) {
     });
 }
 
+/// Fill the gaps for one novel: on, or off. Turning it on also clears a stop
+/// from an unlock that couldn't be confirmed, so the next run tries again.
+#[tauri::command]
+fn set_story_fill_gaps(app: AppHandle, slug: String, on: bool) {
+    state::update(&app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            s.fill_gaps = Some(on);
+            if on {
+                s.gap_paused = None;
+            }
+        }
+    });
+}
+
+/// Swap a finished novel for another one, in the same place in the list.
+/// The old novel's chapter map and cover are removed.
+#[tauri::command]
+fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, String> {
+    let (new_slug, chapter) =
+        parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared")?;
+    if new_slug == slug {
+        return Err("That's the same novel".into());
+    }
+    let msg = state::update(&app, |d| {
+        if d.stories.iter().any(|s| s.slug == new_slug) {
+            return Err("That story is already in the list".to_string());
+        }
+        let Some(i) = d.stories.iter().position(|s| s.slug == slug) else {
+            return Err("Story not found".to_string());
+        };
+        let old = d.stories[i].title_or(&slug);
+        let mut st = Story { slug: new_slug.clone(), enabled: true, chapter_status: "unknown".into(), ..Default::default() };
+        if let Some(c) = &chapter {
+            pin_start(&mut st, &new_slug, c);
+        }
+        d.stories[i] = st;
+        Ok(format!("Replaced {old} with {new_slug}"))
+    })?;
+    chapters::remove(&app, &slug);
+    app.state::<AppState>().request_run(true);
+    Ok(msg)
+}
+
 #[tauri::command]
 fn move_story(app: AppHandle, slug: String, up: bool) {
     state::update(&app, |d| {
@@ -990,6 +1033,8 @@ fn main() {
             set_story_start,
             remove_story,
             set_story_enabled,
+            set_story_fill_gaps,
+            replace_story,
             move_story,
             run_now,
             refresh_stories,
@@ -1147,6 +1192,8 @@ mod data_tests {
         let d = st.data.lock().unwrap().clone();
         assert_eq!(d.settings.interval_value, 3);
         assert_eq!(d.settings.app_mode, "tray"); // new field gets its default
+        assert!(d.settings.fill_gaps, "fill the gaps is on by default for existing users");
+        assert_eq!(d.stories[0].fill_gaps, None);
         assert_eq!(d.stories[0].slug, "overgeared");
         assert!(dir.join("state.vold.json").exists()); // backup made
         let saved = std::fs::read_to_string(&path).unwrap();

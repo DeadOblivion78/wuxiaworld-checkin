@@ -2,8 +2,10 @@
 # End-to-end test on Linux against the mock site (needs xvfb + webkit2gtk).
 # Builds a debug binary that may talk to http://127.0.0.1:4599, seeds three
 # stories, lets the app run, then checks that it checked in, read 10 chapters,
-# redeemed all three missions, forwarded waiting free chapters, and never spent
-# a key or karma.
+# redeemed all three missions, forwarded waiting free chapters, filled gaps
+# from the chapter grid, and never spent a key or karma.
+# Runs 1 and 3 test the forward reader (Next arrow, waiting behind a lock), so
+# they switch Fill gaps off: the mock's Overgeared has gaps (2-19 locked).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP_ID=com.deadoblivion78.wuxiaworld-checkin
@@ -14,7 +16,7 @@ node e2e/parse-items.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
-{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":4},
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":4,"fillGaps":false},
  "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},
   {"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3","freeReady":true,"freeAvailable":2},
   {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
@@ -94,7 +96,7 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
-{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":1},
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":1,"fillGaps":false},
  "stories":[{"slug":"overgeared","enabled":true,"freeReady":true,"freeAvailable":1,"parked":true,"nextLocked":true,
   "chapterStatus":"owned","chapterLabel":"Chapter 23","chapterUrl":"http://127.0.0.1:4599/novel/overgeared/ch-23"}]}
 JSON
@@ -186,5 +188,69 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("app (refresh):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (refresh reads novel pages only)");
+}); });
+' "$DATA/state.json"
+
+# Fifth run: fill the gaps. Chapter maps are already saved. Gap Novel owns
+# 2,3,5,6,8 of 10 (1 free): the gaps are 4 and 7, and 2 free chapters are
+# ready, so it must unlock 4 then 7 (oldest first) with the "Use Free Chapter"
+# button, past decoy buttons and a decoy request that would spend a key, read
+# only those two (not the owned 5, 6 between them), and leave 9 alone. Stale List Novel unlocks 3 but its list
+# never shows it owned: it must stop there after one unlock, not loop.
+# Finished Novel owns everything: flagged complete, nothing read.
+kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA/chapters"
+NOW=$(date +%s000)
+node -e '
+const [dir, now] = [process.argv[1], +process.argv[2]];
+const fs = require("fs");
+const mk = (slug, last, owned) => ({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: `Chapters 1-${last}`, index: 1,
+  chapters: Array.from({ length: last }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : owned.includes(i + 1) ? "o" : "l", p: `/novel/${slug}/ch-${i + 1}` })) }] });
+fs.writeFileSync(`${dir}/chapters/gappy.json`, JSON.stringify(mk("gappy", 10, [2, 3, 5, 6, 8])));
+fs.writeFileSync(`${dir}/chapters/done-novel.json`, JSON.stringify(mk("done-novel", 10, [2, 3, 4, 5, 6, 7, 8, 9, 10])));
+fs.writeFileSync(`${dir}/chapters/stale.json`, JSON.stringify(mk("stale", 6, [2, 4])));
+const st = (slug) => ({ slug, enabled: true, chapterMapAtMs: now });
+fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
+  settings: { intervalValue: 20, intervalUnit: "seconds", dwellSeconds: 1, notifications: false },
+  stories: [st("done-novel"), st("gappy"), st("stale")] }));
+' "$DATA" "$NOW"
+node e2e/mock-site.mjs > /tmp/ww-mock5.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app5.log 2>&1 & APP=$!
+for _ in $(seq 600); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+cat /tmp/ww-mock5.log
+node -e '
+const d = require(process.argv[1]);
+const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (s.keys < 9414) fail.push("key balance dropped");
+  const free = s.events.filter((e) => e.startsWith("FREE unlock"));
+  if (free.filter((e) => e.includes("gappy")).join() !== "FREE unlock gappy 4,FREE unlock gappy 7") fail.push(`gappy unlocks: ${free.join(" | ")}`);
+  // Gap filling opens only the gaps: never the owned chapters between them.
+  // (Once no gaps are left the novel goes back to the normal reader, which
+  // may read on from Continue Reading.)
+  const gr = s.events.filter((e) => e.startsWith("read gappy")).map((e) => +e.split(" ")[2]);
+  if (gr[0] !== 4 || gr[1] !== 7 || gr.some((n) => n === 5 || n === 6)) fail.push(`gappy chapters read: ${gr.join()}`);
+  if (free.filter((e) => e.includes("stale")).join() !== "FREE unlock stale 3") fail.push(`stale unlocks: ${free.filter((e) => e.includes("stale")).join(" | ")}`);
+  if (s.readSet.some((x) => x.startsWith("done-novel/"))) fail.push("read a complete novel");
+  const map = JSON.parse(fs.readFileSync(path.join(dir, "chapters", "gappy.json"), "utf8"));
+  const stOf = (n) => map.groups[0].chapters.find((c) => c.n === String(n)).s;
+  if (stOf(4) !== "o" || stOf(7) !== "o" || stOf(9) !== "l") fail.push(`gappy map: 4=${stOf(4)} 7=${stOf(7)} 9=${stOf(9)}`);
+  const by = (slug) => d.stories.find((x) => x.slug === slug);
+  if (!by("done-novel").complete) fail.push("finished novel not flagged complete");
+  if (!by("stale").gapPaused) fail.push("stale novel not stopped");
+  if (by("gappy").gapPaused) fail.push(`gappy stopped: ${by("gappy").gapPaused}`);
+  if (by("gappy").gaps !== 0) fail.push(`gappy gaps left: ${by("gappy").gaps}`);
+  const msgs = d.status.log.map((l) => l.msg);
+  if (msgs.filter((m) => /Filled a gap in Gap Novel/.test(m)).length !== 2) fail.push("gap fills not logged");
+  if (!/^Checked in .*3 free unlocked/.test(d.status.lastResult || "")) fail.push(`app result: ${d.status.lastResult}`);
+  console.log("app (fill gaps):", d.status.lastResult);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (fill the gaps)");
 }); });
 ' "$DATA/state.json"

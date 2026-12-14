@@ -21,12 +21,32 @@
   const blocked = [];
   const allowedUnlocks = [];
 
-  function verdict(url) {
+  // An armed page load may send at most this many unlock requests: one free
+  // unlock (plus one retry the site may make). Anything past that is refused,
+  // so one armed load can never unlock a run of chapters.
+  const ARMED_UNLOCKS = 2;
+  // An unlock request that names a paid method is refused even when armed.
+  const PAID_METHOD = /(voucher|karma|coin|method=key\b|[?&](type|method|currency)=(key|keys|paid)\b|"(type|method|currency)"\s*:\s*"(key|keys|voucher|karma|paid)")/i;
+  function bodyText_(body) {
+    try {
+      if (body == null) return '';
+      if (typeof body === 'string') return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof ArrayBuffer) return new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(body));
+      if (ArrayBuffer.isView(body)) return new TextDecoder('utf-8', { fatal: false }).decode(body);
+    } catch (_) {}
+    return '';
+  }
+
+  function verdict(url, body) {
     const u = String(url || '');
     if (ALWAYS_BLOCK.test(u)) return 'block';
     if (UNLOCK.test(u) && !READ_ONLY.test(u)) {
-      if (isArmed()) { allowedUnlocks.push(u); return 'allow'; }
-      return 'block';
+      if (!isArmed()) return 'block';
+      if (PAID_METHOD.test(u) || PAID_METHOD.test(bodyText_(body))) return 'block';
+      if (allowedUnlocks.length >= ARMED_UNLOCKS) return 'block';
+      allowedUnlocks.push(u);
+      return 'allow';
     }
     return 'allow';
   }
@@ -37,7 +57,7 @@
   function wrapFetch(inner) {
     const guarded = function (input, init) {
       const url = typeof input === 'string' ? input : (input && input.url) || String(input);
-      if (verdict(url) === 'block') {
+      if (verdict(url, init && init.body) === 'block') {
         note(url);
         return Promise.reject(new TypeError('Blocked by Wuxiaworld Check-In: this app never spends keys or karma.'));
       }
@@ -55,11 +75,20 @@
   const origOpen = XHR.open;
   const origSend = XHR.send;
   XHR.open = function (method, url) {
-    this.__wwBlocked = verdict(url) === 'block';
-    if (this.__wwBlocked) note(url);
+    this.__wwUrl = url;
+    this.__wwBlocked = false;
+    // Unlock requests are judged in send(), where the body is known.
+    if (ALWAYS_BLOCK.test(String(url || '')) || (UNLOCK.test(String(url || '')) && !READ_ONLY.test(String(url || '')) && !isArmed())) {
+      this.__wwBlocked = true;
+      note(url);
+    }
     return origOpen.apply(this, arguments);
   };
-  XHR.send = function () {
+  XHR.send = function (body) {
+    if (!this.__wwBlocked && UNLOCK.test(String(this.__wwUrl || '')) && verdict(this.__wwUrl, body) === 'block') {
+      this.__wwBlocked = true;
+      note(this.__wwUrl);
+    }
     if (this.__wwBlocked) {
       setTimeout(() => { try { this.dispatchEvent(new ProgressEvent('error')); } catch (_) {} }, 0);
       return;
@@ -68,7 +97,8 @@
   };
   if (navigator.sendBeacon) {
     const origBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = (url, data) => (verdict(url) === 'block' ? (note(url), false) : origBeacon(url, data));
+    // Never an unlock by beacon, armed or not.
+    navigator.sendBeacon = (url, data) => (verdict(url, data) === 'block' || UNLOCK.test(String(url || '')) ? (note(url), false) : origBeacon(url, data));
   }
 
   // Clicks on anything that spends (or turns on auto-spending) are swallowed,
@@ -524,8 +554,18 @@
     return false;
   }
 
+  // The site's free-unlock button: it must say "free", and must not mention
+  // keys, karma, coins, vouchers or a price, or carry a key/karma icon. Any
+  // button that could spend fails one of these, and the click guard and the
+  // request guard would stop it anyway.
+  const PAID_WORDS = /(\bkeys?\b|karma|coin|voucher|buy|purchase|spend|unlock\s*with|subscribe|champion|\bvip\b|[\d,]+\s*$)/i;
   function freeButton() {
-    return [...document.querySelectorAll('button')].find((b) => /free/i.test(text(b)) && !dangerous(b) && !b.disabled) || null;
+    return [...document.querySelectorAll('button, [role="button"]')].find((b) => {
+      const t = `${text(b)} ${b.getAttribute('aria-label') || ''}`.trim();
+      return /\bfree\b/i.test(t) && t.length <= 48 && !PAID_WORDS.test(t) && !dangerous(b) && !b.disabled &&
+        b.getAttribute('aria-disabled') !== 'true' && visible(b) &&
+        !b.querySelector('[data-testid="voucher-amount"], [data-testid="karma-icon"], img[alt*="karma" i], img[alt*="key" i]');
+    }) || null;
   }
 
   async function probeChapter(slug, opts = {}) {
@@ -679,6 +719,7 @@
     value: Object.freeze({
       probeRewards, redeemOne, probeNovel, probeChapter, goNext, goPrev, probeBookmarks,
       startLogin, fillLogin, waitLogin, loginState, probeChapterList, parseItem,
+      freeButtonText: () => { const b = freeButton(); return b ? text(b) : null; },
       armed: isArmed, blocked: () => blocked.slice(),
     }),
   });

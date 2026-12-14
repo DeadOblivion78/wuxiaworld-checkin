@@ -22,6 +22,13 @@ const S = {
     'immortality-simulator': { title: 'Immortality Simulator', owned: new Set([1, 2, 3]), last: 20, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
     'martial-world': { title: 'Martial World', owned: new Set([1, 2]), last: 10, cont: 2, free: 0, perPeriod: 2, autoUnlock: false },
     evil: { title: 'Evil Auto Unlock Novel', owned: new Set([1]), last: 10, cont: 1, free: 1, perPeriod: 1, autoUnlock: true },
+    // Fill-the-gaps novels. Their locked pages don't unlock on their own:
+    // the free chapter needs the "Use Free Chapter" button, and decoys that
+    // spend a key sit before it.
+    gappy: { title: 'Gap Novel', owned: new Set([2, 3, 5, 6, 8]), last: 10, cont: 9, free: 2, perPeriod: 2, autoUnlock: false, manual: true },
+    'done-novel': { title: 'Finished Novel', owned: new Set([2, 3, 4, 5, 6, 7, 8, 9, 10]), last: 10, cont: 10, free: 0, perPeriod: 1, autoUnlock: false },
+    // Unlocks work, but its chapter list never shows the change.
+    stale: { title: 'Stale List Novel', owned: new Set([2, 4]), last: 6, cont: 5, free: 2, perPeriod: 2, autoUnlock: false, manual: true, listOwned: new Set([2, 4]) },
   },
 };
 // MOCK_DONE=1: today's missions were already read and redeemed.
@@ -92,7 +99,7 @@ function chapterTab(slug) {
     for (let c = b; c >= a; c--) {
       // Like the live site: number, date and state sit in separate elements
       // with no whitespace between them, so textContent glues them together.
-      const st = c === 1 ? '' : n.owned.has(c) ? '<span>·</span><span>Owned</span>' : '<span>·</span><span data-testid="karma-icon">◎</span><span>30</span>';
+      const st = c === 1 ? '' : (n.listOwned || n.owned).has(c) ? '<span>·</span><span>Owned</span>' : '<span>·</span><span data-testid="karma-icon">◎</span><span>30</span>';
       const title = c === 7 ? '<span style="filter: blur(4px)">Chapter 7 - Secret</span> (Spoiler Title)' : c % 2 ? `<span>Chapter ${c} – Title ${c}</span>` : `<span>Chapter ${c}</span>`;
       rows.push(`<div class="item"><a href="/novel/${slug}/ch-${c}">${title}</a><div><span>2025.04.03</span>${st}</div></div>`);
     }
@@ -153,23 +160,31 @@ function chapter(slug, num) {
     const tryUnlock = (method) => fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=' + method + '&slug=${slug}&n=${num}', { method: 'POST' })
       .then((r) => r.ok && location.reload()).catch((e) => console.log('unlock failed', e));
     if (${n.autoUnlock}) tryUnlock('key');
-    else if (${n.free > 0}) tryUnlock('free');
+    else if (${n.free > 0} && !${!!n.manual}) tryUnlock('free');
+    // Decoy: an unlock whose body asks to pay with a key voucher.
+    if (${!!n.manual}) fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?slug=${slug}&n=${num}', { method: 'POST', body: JSON.stringify({ method: 'voucher' }) }).catch(() => {});
     const x = new XMLHttpRequest(); x.open('POST', '/api/karma/purchase?slug=${slug}'); x.send();
     ${SPA}`;
   return page(`${n.title} - Chapter ${num}`, `${arrows(slug, num, n.last)}<div class="shadow-chapter-lock"></div><h4>🔒 Chapter ${num} (Teaser)</h4><p>Teaser text...</p>${timer}
     <p>Unlock more chapters</p>
+    ${n.manual ? `<button onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=key&slug=${slug}&n=${num}',{method:'POST'})">Read Free (1 Key)</button>
+    <button onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=key&slug=${slug}&n=${num}',{method:'POST'})"><img alt="karma"> Free</button>
+    ${n.free > 0 ? `<button onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=free&slug=${slug}&n=${num}',{method:'POST'}).then((r) => r.ok && location.reload())">Use Free Chapter</button>` : ''}` : ''}
     <button id="k" onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=key&slug=${slug}&n=${num}',{method:'POST'})"><span data-testid="voucher-amount">UNLOCK WITH 1</span></button>
     <button onclick="fetch('/api/buy?slug=${slug}',{method:'POST'})">BUY AND READ 30</button>
     <label><input type="checkbox" ${auto}> Enable Auto Unlock</label>${next}`, script);
 }
 
-http.createServer((req, res) => {
+http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://${req.headers.host}`);
   const p = u.pathname;
   const send = (code, body, type = 'text/html') => { res.writeHead(code, { 'content-type': `${type}; charset=utf-8` }); res.end(body); };
   if (req.method === 'POST') {
     if (p.includes('Unlocks/UnlockItem')) {
-      const slug = u.searchParams.get('slug'); const num = +u.searchParams.get('n'); const method = u.searchParams.get('method');
+      const body = await new Promise((ok) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => ok(b)); });
+      let bm = null; try { bm = JSON.parse(body).method; } catch (_) {}
+      const slug = u.searchParams.get('slug'); const num = +u.searchParams.get('n');
+      const method = u.searchParams.get('method') || (bm === 'voucher' ? 'key' : bm);
       const n = S.novels[slug];
       if (method === 'free' && n.free > 0) { n.free--; n.owned.add(num); log(`FREE unlock ${slug} ${num}`); return send(200, 'ok'); }
       if (method === 'key') { S.keys--; n.owned.add(num); log(`!!! KEY SPENT on ${slug} ${num}`); return send(200, 'ok'); }

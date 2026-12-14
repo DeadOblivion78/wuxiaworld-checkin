@@ -305,6 +305,35 @@ pub fn settled_groups(map: &ChapterMap) -> Vec<String> {
         .collect()
 }
 
+// ---------------------------------------------------------- fill the gaps --
+
+/// What the grid says about gaps: how many locked chapters have an owned
+/// chapter after them, the oldest locked chapter (group name and entry),
+/// and whether nothing at all is locked.
+pub struct Gaps {
+    pub count: u32,
+    pub oldest: Option<(String, Entry)>,
+    pub complete: bool,
+}
+
+pub fn gaps(map: &ChapterMap) -> Gaps {
+    let flat: Vec<(&StoredGroup, &Entry)> = map.groups.iter().flat_map(|g| g.chapters.iter().map(move |e| (g, e))).collect();
+    let last_owned = flat.iter().rposition(|(_, e)| e.s == "o");
+    let count = match last_owned {
+        Some(i) => flat[..i].iter().filter(|(_, e)| e.s == "l").count() as u32,
+        None => 0,
+    };
+    let oldest = flat.iter().find(|(_, e)| e.s == "l").map(|(g, e)| (g.name.clone(), (*e).clone()));
+    let read_all = !map.groups.is_empty() && map.groups.iter().all(|g| !g.unread);
+    Gaps { count, complete: read_all && !flat.is_empty() && oldest.is_none(), oldest }
+}
+
+/// A chapter's state in a list of entries, by URL path.
+pub fn status_in(entries: &[Entry], path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    entries.iter().find(|e| e.p.trim_end_matches('/') == path).map(|e| e.s.clone())
+}
+
 /// Counts and "what's next" for the story row, from the stored map.
 pub fn resummarize(app: &AppHandle, slug: &str) {
     let Some(mut map) = load(app, slug) else { return };
@@ -347,8 +376,12 @@ pub fn resummarize(app: &AppHandle, slug: &str) {
         None => (None, None, None),
     };
     let full_at = map.full_at_ms;
+    let gp = gaps(&map);
     state::update(app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            s.gaps = Some(gp.count);
+            s.first_locked = gp.oldest.as_ref().map(|(_, e)| if e.n.is_empty() { "next locked".into() } else { format!("Ch. {}", e.n) });
+            s.complete = gp.complete;
             if complete {
                 s.chapters_free = Some(free);
                 s.chapters_owned = Some(owned);
@@ -622,6 +655,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settled_groups(&m), vec!["a".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn finds_gaps_oldest_first() {
+        let g = |name: &str, index, s: &[(&str, &str)]| StoredGroup {
+            name: name.into(),
+            index,
+            chapters: s.iter().map(|(n, x)| e(n, x)).collect(),
+            unread: false,
+        };
+        let m = ChapterMap {
+            groups: vec![g("a", 1, &[("1", "f"), ("2", "o"), ("3", "l")]), g("b", 2, &[("4", "o"), ("5", "l"), ("6", "o"), ("7", "l")])],
+            ..Default::default()
+        };
+        let gp = gaps(&m);
+        assert_eq!(gp.count, 2, "3 and 5 have owned chapters after them; 7 doesn't");
+        let (grp, oldest) = gp.oldest.unwrap();
+        assert_eq!((grp.as_str(), oldest.n.as_str()), ("a", "3"));
+        assert!(!gp.complete);
+        assert_eq!(status_in(&m.groups[1].chapters, "/novel/x/chapter-5/").as_deref(), Some("l"));
+
+        let done = ChapterMap { groups: vec![g("a", 1, &[("1", "f"), ("2", "o")])], ..Default::default() };
+        let gp = gaps(&done);
+        assert!(gp.complete && gp.oldest.is_none() && gp.count == 0);
+        let mut unread = done.clone();
+        unread.groups.push(StoredGroup { name: "new".into(), index: 2, chapters: vec![], unread: true });
+        assert!(!gaps(&unread).complete, "a group not read yet may hold locked chapters");
     }
 
     #[test]

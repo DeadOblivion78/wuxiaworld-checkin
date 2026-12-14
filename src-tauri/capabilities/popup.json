@@ -16,6 +16,8 @@
     "allow-add-story",
     "allow-remove-story",
     "allow-set-story-enabled",
+    "allow-set-story-fill-gaps",
+    "allow-replace-story",
     "allow-move-story",
     "allow-run-now",
     "allow-refresh-stories",
