@@ -571,6 +571,8 @@ fn pin_start(story: &mut Story, slug: &str, chapter: &str) {
     story.chapter_label = Some(chapter_label(chapter));
     story.chapter_status = "unknown".into();
     story.pinned_start = true;
+    story.parked = false;
+    story.next_locked = false;
     story.note = None;
 }
 
@@ -636,6 +638,8 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
                 st.chapter_url = None;
                 st.chapter_label = None;
                 st.chapter_status = "unknown".into();
+                st.parked = false;
+                st.next_locked = false;
                 "Follows Continue Reading again".into()
             }
         })

@@ -101,6 +101,14 @@ pub struct Story {
     pub free_per_period: Option<u32>,
     /// Free chapters waiting right now, as the site last showed.
     pub free_available: Option<u32>,
+    /// Length of the free-chapter period in hours (e.g. 23).
+    pub free_period_hours: Option<u32>,
+    /// `chapter_url` is a chapter the app already read; the next step is the
+    /// chapter page's Next arrow, without counting this one again.
+    pub parked: bool,
+    /// The chapter after `chapter_url` is locked: the app is waiting there
+    /// for the novel's free-chapter countdown.
+    pub next_locked: bool,
     pub auto_unlock_on: bool,
     /// The user chose the start chapter: follow the app's own position
     /// instead of the site's Continue Reading.

@@ -366,6 +366,12 @@
   }
 
   async function probeChapter(slug, opts = {}) {
+    // After an arrow click on a site that changes chapters without a full
+    // page load: wait for the address and the heading to move on.
+    if (opts.from) {
+      await waitFor(() => location.pathname !== opts.from, opts.moveMs || 15000);
+      if (opts.fromTitle) await waitFor(() => chapterTitle() && chapterTitle() !== opts.fromTitle, 8000);
+    }
     await waitFor(() => chapterTitle() && (chapterLocked() || bodyText().length > 1500), 25000);
     // Give the page a moment: the site may try an unlock right after loading.
     await sleep(opts.settleMs || 2500);
@@ -379,6 +385,7 @@
     const cd = /Time Until Free Chapter[\s\S]{0,60}?(\d+)\s*h\s*:\s*(\d+)\s*m\s*:\s*(\d+)/i.exec(body);
     return {
       url: location.href,
+      path: location.pathname,
       title: chapterTitle(),
       locked: chapterLocked(),
       next: nextLink(slug),
@@ -392,15 +399,68 @@
     };
   }
 
-  async function readChapter(dwellMs) {
-    const steps = 12;
-    for (let i = 1; i <= steps; i++) {
-      const h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-      window.scrollTo({ top: (h * i) / steps, behavior: 'auto' });
-      await sleep(Math.max(150, dwellMs / steps));
+  // The chapter page's own arrows (top right, next to the novel's name), or
+  // its "Next"/"Prev" links. Never anything that spends: dangerous() rules
+  // those out, and the click guard above swallows them anyway.
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const chapterPath = (el, slug) => {
+    const a = el.tagName === 'A' ? el : el.closest('a');
+    if (!a || !a.href) return null;
+    try {
+      const p = new URL(a.href).pathname;
+      return p.startsWith(`/novel/${slug}/`) && p !== location.pathname ? p : null;
+    } catch (_) { return null; }
+  };
+  const iconOnly = (el) => !text(el) && !!el.querySelector('svg, img, i, span');
+  function arrowControl(slug, dir) {
+    const word = dir === 'next' ? /\bnext\b/i : /\b(prev|previous)\b/i;
+    const all = [...document.querySelectorAll('a[href], button, [role="button"]')]
+      .filter((el) => visible(el) && !el.closest('header'));
+    const usable = (el) => !dangerous(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+    const ctrls = all.filter(usable);
+    const label = (el) => `${text(el)} ${el.getAttribute('aria-label') || ''} ${el.title || ''}`;
+    const top = (el) => el.getBoundingClientRect().top + window.scrollY;
+    // 1. The top arrow pair: two icon-only controls side by side above the
+    //    chapter text. Left is previous, right is next.
+    // Disabled arrows count for finding the pair (so a greyed-out Next at
+    // the last chapter isn't mistaken for another pair), never for clicking.
+    const icons = all.filter(iconOnly);
+    for (const el of icons.sort((x, y) => top(x) - top(y))) {
+      if (top(el) > 600) break;
+      let pair = null;
+      for (let box = el.parentElement, i = 0; box && i < 3; box = box.parentElement, i++) {
+        const inBox = icons.filter((o) => box.contains(o));
+        if (inBox.length === 2) { pair = inBox; break; }
+        if (inBox.length > 2) break;
+      }
+      if (!pair) continue;
+      const [l, r] = pair.sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+      const pick = dir === 'next' ? r : l;
+      const lbl = label(pick);
+      if (lbl.trim() && !word.test(lbl)) continue;
+      if (!usable(pick)) return null;
+      if (pick.tagName === 'A' && !chapterPath(pick, slug)) continue;
+      return pick;
     }
-    return { locked: chapterLocked() };
+    // 2. Anything labelled Next / Prev that leads to this novel, or a button.
+    const named = ctrls.filter((el) => word.test(label(el)) && !/free|unlock/i.test(label(el)));
+    return named.find((el) => chapterPath(el, slug)) || named.find((el) => el.tagName !== 'A') || null;
   }
+
+  // Clicks the arrow a moment after answering, so the answer gets out even if
+  // the click loads a whole new page.
+  function go(slug, dir) {
+    const el = arrowControl(slug, dir);
+    const href = dir === 'next' ? nextLink(slug) : null;
+    if (!el) return { clicked: false, from: location.pathname, href };
+    setTimeout(() => { try { el.click(); } catch (_) {} }, 80);
+    return { clicked: true, from: location.pathname, href: chapterPath(el, slug) ? el.closest('a').href : href };
+  }
+  const goNext = (slug) => go(slug, 'next');
+  const goPrev = (slug) => go(slug, 'prev');
 
   async function probeBookmarks() {
     await waitFor(() => document.querySelectorAll('a[href*="/novel/"]').length > 0, 20000);
@@ -454,7 +514,7 @@
     configurable: false,
     writable: false,
     value: Object.freeze({
-      probeRewards, redeemOne, probeNovel, probeChapter, readChapter, probeBookmarks,
+      probeRewards, redeemOne, probeNovel, probeChapter, goNext, goPrev, probeBookmarks,
       startLogin, fillLogin, waitLogin, loginState,
       armed: isArmed, blocked: () => blocked.slice(),
     }),

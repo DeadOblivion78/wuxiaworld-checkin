@@ -13,6 +13,7 @@ const S = {
   readSet: new Set(),
   awards: [],
   events: [],
+  arrowLoads: 0,
   novels: {
     overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
     'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
@@ -66,10 +67,31 @@ function novel(slug) {
     <nav><button>About</button><button>Chapters</button></nav>`);
 }
 
+// Like the real chapter page: a row with a back chevron to the novel, and the
+// prev/next arrows top right (icon only). The arrows change chapter without a
+// full page load, the way the site's app does; the bottom links load a page.
+const chev = (d) => `<svg width="16" height="16"><path d="${d}"/></svg>`;
+function arrows(slug, num, last) {
+  const prev = num > 1 ? `/novel/${slug}/ch-${num - 1}` : `/novel/${slug}`;
+  const next = num < last ? `/novel/${slug}/ch-${num + 1}` : null;
+  return `<div class="chapter-top"><a href="/novel/${slug}">${chev('M10 2 L4 8 L10 14')}</a> <a href="/novel/${slug}"><img alt="">${S.novels[slug].title}</a>
+    <div class="arrows"><a class="spa" href="${prev}">${chev('M10 2 L4 8 L10 14')}</a>${next ? `<a class="spa" href="${next}">${chev('M6 2 L12 8 L6 14')}</a>` : `<button disabled>${chev('M6 2 L12 8 L6 14')}</button>`}</div></div>`;
+}
+const SPA = `document.addEventListener('click', async (e) => {
+  const a = e.target.closest && e.target.closest('a.spa');
+  if (!a) return;
+  e.preventDefault();
+  const html = await (await fetch(a.href, { headers: { 'x-arrow': '1' } })).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  history.pushState({}, '', a.href);
+  document.title = doc.title;
+  document.body.innerHTML = doc.body.innerHTML;
+});`;
+
 function chapter(slug, num) {
   const n = S.novels[slug];
   const owned = n.owned.has(num);
-  const next = num < n.last ? `<a href="/novel/${slug}/ch-${num + 1}">Next Chapter</a>` : '';
+  const next = (num > 1 ? `<a href="/novel/${slug}/ch-${num - 1}">Prev</a> ` : '') + (num < n.last ? `<a href="/novel/${slug}/ch-${num + 1}">Next</a>` : '');
   if (owned) {
     if (!S.readSet.has(`${slug}/${num}`)) {
       S.readSet.add(`${slug}/${num}`);
@@ -77,7 +99,7 @@ function chapter(slug, num) {
       n.cont = Math.min(n.last, num + 1);
       log(`read ${slug} ${num} (progress ${S.progress})`);
     }
-    return page(`${n.title} - Chapter ${num}`, `<h4>Chapter ${num}</h4><div class="chapter-content">${'<p>Lorem ipsum dolor sit amet, cultivation text. </p>'.repeat(80)}</div>${next}`);
+    return page(`${n.title} - Chapter ${num}`, `${arrows(slug, num, n.last)}<h4>Chapter ${num}</h4><div class="chapter-content">${'<p>Lorem ipsum dolor sit amet, cultivation text. </p>'.repeat(80)}</div>${next}`, SPA);
   }
   const timer = n.free > 0 ? '' : '<p>Time Until Free Chapter</p><p>22 h : 59 m : 42</p>';
   const auto = n.autoUnlock ? 'checked' : '';
@@ -87,8 +109,9 @@ function chapter(slug, num) {
       .then((r) => r.ok && location.reload()).catch((e) => console.log('unlock failed', e));
     if (${n.autoUnlock}) tryUnlock('key');
     else if (${n.free > 0}) tryUnlock('free');
-    const x = new XMLHttpRequest(); x.open('POST', '/api/karma/purchase?slug=${slug}'); x.send();`;
-  return page(`${n.title} - Chapter ${num}`, `<div class="shadow-chapter-lock"></div><h4>🔒 Chapter ${num} (Teaser)</h4><p>Teaser text...</p>${timer}
+    const x = new XMLHttpRequest(); x.open('POST', '/api/karma/purchase?slug=${slug}'); x.send();
+    ${SPA}`;
+  return page(`${n.title} - Chapter ${num}`, `${arrows(slug, num, n.last)}<div class="shadow-chapter-lock"></div><h4>🔒 Chapter ${num} (Teaser)</h4><p>Teaser text...</p>${timer}
     <p>Unlock more chapters</p>
     <button id="k" onclick="fetch('/wuxiaworld.api.v2.Unlocks/UnlockItem?method=key&slug=${slug}&n=${num}',{method:'POST'})"><span data-testid="voucher-amount">UNLOCK WITH 1</span></button>
     <button onclick="fetch('/api/buy?slug=${slug}',{method:'POST'})">BUY AND READ 30</button>
@@ -125,6 +148,7 @@ http.createServer((req, res) => {
   let m = /^\/novel\/([\w-]+)\/?$/.exec(p);
   if (m && S.novels[m[1]]) return send(200, novel(m[1]));
   m = /^\/novel\/([\w-]+)\/ch-(\d+)$/.exec(p);
+  if (m && req.headers['x-arrow']) S.arrowLoads++;
   if (m && S.novels[m[1]]) return send(200, chapter(m[1], +m[2]));
   send(404, 'not found');
 }).listen(PORT, '127.0.0.1', () => console.log(`mock site on http://127.0.0.1:${PORT}`));

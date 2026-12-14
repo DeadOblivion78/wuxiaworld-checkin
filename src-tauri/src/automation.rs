@@ -76,6 +76,8 @@ struct Novel {
 #[derive(Deserialize, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Chapter {
+    url: String,
+    path: String,
     title: String,
     locked: bool,
     next: Option<String>,
@@ -84,6 +86,14 @@ struct Chapter {
     free_button: bool,
     blocked_unlock_attempts: u32,
     blocked: Vec<String>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+struct Nav {
+    clicked: bool,
+    from: String,
+    href: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -259,10 +269,13 @@ impl Run<'_> {
         };
         let at = free.countdown_ms.map(|ms| now_ms() + ms);
         let ready = free.ready;
-        let (per, avail) = (free.per_period, free.available);
+        let (per, avail, hours) = (free.per_period, free.available, free.period_hours);
         self.set_story(slug, |s| {
             if per.is_some() {
                 s.free_per_period = per;
+            }
+            if hours.is_some() {
+                s.free_period_hours = hours;
             }
             s.free_available = if ready { avail.or(per) } else { Some(0) };
             if !title.is_empty() {
@@ -274,31 +287,80 @@ impl Run<'_> {
         });
     }
 
-    /// Read up to `need` chapters of one story, in order. Returns chapters read.
+    /// Move one chapter with the chapter page's arrow (`next` or prev) and
+    /// look at where it landed. None when there's nowhere to go.
+    async fn step(&mut self, slug: &str, from: &Chapter, next: bool) -> Result<Option<Chapter>, String> {
+        self.site.mark_seen();
+        let f = if next { "goNext" } else { "goPrev" };
+        let nav: Nav = self.site.call(&format!("return __ww.{f}({})", js_str(slug)), SECS(15)).await?;
+        if nav.clicked {
+            // A full page load answers here; a client-side route doesn't, and
+            // the probe below waits for the address to change instead.
+            self.site.wait_load(SECS(6)).await;
+            let probe = format!(
+                "return await __ww.probeChapter({}, {{ from: {}, fromTitle: {} }})",
+                js_str(slug),
+                js_str(&nav.from),
+                js_str(&from.title)
+            );
+            let mut got = self.site.call::<Chapter>(&probe, SECS(50)).await;
+            if got.is_err() {
+                // The page was still loading when asked; ask the new one.
+                self.site.wait_load(SECS(10)).await;
+                got = self.site.call::<Chapter>(&probe, SECS(50)).await;
+            }
+            if let Ok(c) = got {
+                if c.path != nav.from && !c.path.is_empty() {
+                    return Ok(Some(c));
+                }
+            }
+        }
+        // No arrow found, or the click went nowhere: follow the link instead.
+        match nav.href.or_else(|| if next { from.next.clone() } else { None }) {
+            Some(h) => Ok(Some(self.chapter(slug, &h).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Read up to `need` chapters of one story, in order, moving with the
+    /// chapter page's Next arrow. When it reaches a locked chapter and no free
+    /// chapter is ready, it steps back to the owned chapter just before it and
+    /// waits there; the next run opens that chapter and clicks Next again once
+    /// the novel's countdown is done. Returns chapters read.
     async fn read_story(&mut self, story: &Story, need: u32, resume: bool, scan_only: bool) -> Result<u32, String> {
         let slug = story.slug.clone();
         let novel = self.novel(&slug).await?;
         self.apply_free(&slug, &novel);
 
-        // A start chapter the user picked wins over the site's Continue Reading.
-        let start = if resume || story.pinned_start { story.chapter_url.clone() } else { None };
-        let resume = resume || (story.pinned_start && start.is_some());
-        let Some(mut url) = start.or(novel.continue_url.clone()) else {
+        // Where to start: the chapter the app is waiting on (already read), a
+        // start chapter the user picked, or the site's Continue Reading.
+        let waiting = story.parked && story.next_locked && story.chapter_url.is_some();
+        let own = resume || story.pinned_start || waiting;
+        let start = if own { story.chapter_url.clone() } else { None };
+        let Some(url) = start.or(novel.continue_url.clone()) else {
             self.set_story(&slug, |s| s.note = Some("Couldn't find a Continue Reading chapter".into()));
             self.warn(format!("{}: no Continue Reading link found", story.title_or_slug()));
             return Ok(0);
         };
-        if let Some(label) = novel.continue_label.as_ref().filter(|_| !resume) {
+        // The app's own last-read chapter isn't counted again.
+        let parked_url = story.chapter_url.clone().filter(|_| story.parked);
+        let same = |a: &str, b: &str| a.split('#').next() == b.split('#').next();
+        let mut skip_first = parked_url.as_deref().is_some_and(|p| same(p, &url));
+        if let Some(label) = novel.continue_label.as_ref().filter(|_| !own) {
             let label = label.clone();
             self.set_story(&slug, |s| s.chapter_label = Some(label));
         }
 
         let mut read = 0u32;
         let mut free_attempted = false;
+        let mut last_owned: Option<(String, String)> = None;
+        let mut ch = self.chapter(&slug, &url).await?;
         let mut steps = 0;
-        while (read < need || scan_only) && steps < need + 6 {
+        loop {
             steps += 1;
-            let ch = self.chapter(&slug, &url).await?;
+            if steps > need + 8 {
+                break;
+            }
             if ch.blocked_unlock_attempts > 0 {
                 self.log(format!(
                     "{}: guard refused {} unlock request(s) on {}",
@@ -307,100 +369,111 @@ impl Run<'_> {
                     ch.title
                 ));
             }
-            let (title, u) = (ch.title.clone(), url.clone());
+            let (title, u) = (ch.title.clone(), ch.url.clone());
             if !ch.locked {
                 if scan_only {
-                    self.set_story(&slug, |s| {
-                        s.chapter_label = Some(title);
-                        s.chapter_url = Some(u);
-                        s.chapter_status = "owned".into();
-                        s.note = None;
-                    });
+                    // Keep "waiting for the next free chapter" as it was.
+                    if !skip_first {
+                        self.set_story(&slug, |s| {
+                            s.chapter_label = Some(title);
+                            s.chapter_url = Some(u);
+                            s.chapter_status = "owned".into();
+                            s.parked = false;
+                            s.next_locked = false;
+                            s.note = None;
+                        });
+                    }
                     return Ok(0);
                 }
-                let _: serde_json::Value = self
-                    .site
-                    .call(&format!("return await __ww.readChapter({})", self.dwell.as_millis()), self.dwell + SECS(30))
-                    .await?;
-                read += 1;
-                self.log(format!("Read {} · {}", story.title_or_slug(), ch.title));
-                let next = ch.next.clone();
+                let counted = !skip_first;
+                skip_first = false;
+                if counted {
+                    // Give the site a moment on the chapter, then move on.
+                    tokio::time::sleep(self.dwell).await;
+                    read += 1;
+                    self.log(format!("Read {} · {}", story.title_or_slug(), ch.title));
+                }
                 self.set_story(&slug, |s| {
-                    s.read_today += 1;
-                    s.note = None;
-                    match &next {
-                        Some(n) => {
-                            s.chapter_url = Some(n.clone());
-                            s.chapter_label = Some(format!("After {title}"));
-                            s.chapter_status = "unknown".into();
-                        }
-                        None => {
-                            s.chapter_url = Some(u.clone());
-                            s.chapter_label = Some(title.clone());
-                            s.chapter_status = "owned".into();
-                            s.note = Some("Caught up: no next chapter yet".into());
-                        }
+                    if counted {
+                        s.read_today += 1;
                     }
+                    s.chapter_label = Some(title.clone());
+                    s.chapter_url = Some(u.clone());
+                    s.chapter_status = "owned".into();
+                    s.parked = true;
+                    s.next_locked = false;
+                    s.note = None;
                 });
-                match next {
-                    Some(n) => {
-                        url = n;
+                last_owned = Some((u, title));
+                if read >= need {
+                    break;
+                }
+                match self.step(&slug, &ch, true).await? {
+                    Some(c) => {
+                        ch = c;
                         free_attempted = false;
                         continue;
                     }
-                    None => break,
+                    None => {
+                        self.set_story(&slug, |s| s.note = Some("Caught up: no next chapter yet".into()));
+                        break;
+                    }
                 }
             }
 
             // ---- locked chapter ----
+            skip_first = false;
             let auto = ch.auto_unlock;
-            self.set_story(&slug, |s| {
-                s.chapter_label = Some(title.clone());
-                s.chapter_url = Some(u.clone());
-                s.chapter_status = "locked".into();
-                s.auto_unlock_on = auto;
-                s.note = if auto {
-                    Some("Auto Unlock is on for this novel, so free chapters are skipped to protect your keys".into())
-                } else {
-                    None
-                };
-            });
-            if scan_only || auto || free_attempted {
-                break;
+            if auto {
+                self.set_story(&slug, |s| {
+                    s.auto_unlock_on = true;
+                    s.note = Some(
+                        "Auto Unlock is on for this novel, so free chapters are skipped to protect your keys".into(),
+                    );
+                });
+            } else {
+                self.set_story(&slug, |s| s.auto_unlock_on = false);
             }
-            let Some(keys_before) = self.keys else {
-                self.warn("Key balance unknown, so free unlocks are skipped this run");
-                break;
-            };
-            // Fresh look at the free timer right before deciding.
-            let novel = self.novel(&slug).await?;
-            self.apply_free(&slug, &novel);
-            let countdown_running = ch.countdown_ms.is_some_and(|ms| {
-                let period = novel.free.period_hours.unwrap_or(23) as i64 * 3_600_000;
-                ms > 0 && ms < period - 60_000
-            });
-            if !novel.free.ready || countdown_running {
-                break;
+            if !(scan_only || auto || free_attempted) {
+                if let Some(after) = self.try_free(story, &ch).await? {
+                    ch = after;
+                    continue; // now owned: read it and click Next
+                }
             }
-            free_attempted = true;
-            self.log(format!("{}: using the free chapter timer on {}", story.title_or_slug(), ch.title));
-            let armed = format!("{}#ww-free-unlock", url.split('#').next().unwrap_or(&url));
-            self.site.goto(&armed).await?;
-            let after: Chapter = self
-                .site
-                .call(
-                    &format!("return await __ww.probeChapter({}, {{ waitUnlocked: 15000 }})", js_str(&slug)),
-                    SECS(60),
-                )
-                .await?;
-            self.verify_keys(keys_before, &format!("opening a free chapter of {}", story.title_or_slug()))
-                .await?;
-            if after.locked {
-                self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
-                break;
+            // Wait on the owned chapter just behind the locked one.
+            if last_owned.is_none() {
+                if let Ok(Some(p)) = self.step(&slug, &ch, false).await {
+                    if !p.locked {
+                        last_owned = Some((p.url.clone(), p.title.clone()));
+                    }
+                }
             }
-            self.freed += 1;
-            // Loop again: the chapter is now owned and gets read normally.
+            let locked_title = title.clone();
+            match last_owned.clone() {
+                Some((pu, pt)) => {
+                    self.log(format!(
+                        "{}: {} is locked; waiting on {} for the free chapter countdown",
+                        story.title_or_slug(),
+                        locked_title,
+                        pt
+                    ));
+                    self.set_story(&slug, |s| {
+                        s.chapter_label = Some(pt);
+                        s.chapter_url = Some(pu);
+                        s.chapter_status = "owned".into();
+                        s.parked = true;
+                        s.next_locked = true;
+                    });
+                }
+                None => self.set_story(&slug, |s| {
+                    s.chapter_label = Some(locked_title);
+                    s.chapter_url = Some(u);
+                    s.chapter_status = "locked".into();
+                    s.parked = false;
+                    s.next_locked = false;
+                }),
+            }
+            break;
         }
 
         // Refresh the timer shown in the popup.
@@ -408,6 +481,47 @@ impl Run<'_> {
             self.apply_free(&slug, &n);
         }
         Ok(read)
+    }
+
+    /// Open a locked chapter with the novel's free timer, only if that is
+    /// certainly free. Returns the now-owned chapter, or None to wait.
+    async fn try_free(&mut self, story: &Story, ch: &Chapter) -> Result<Option<Chapter>, String> {
+        let slug = story.slug.clone();
+        let Some(keys_before) = self.keys else {
+            self.warn("Key balance unknown, so free unlocks are skipped this run");
+            return Ok(None);
+        };
+        // Fresh look at the free timer right before deciding. This leaves the
+        // chapter, so the armed load below brings it back.
+        let novel = self.novel(&slug).await?;
+        self.apply_free(&slug, &novel);
+        let countdown_running = ch.countdown_ms.is_some_and(|ms| {
+            let period = novel.free.period_hours.unwrap_or(23) as i64 * 3_600_000;
+            ms > 0 && ms < period - 60_000
+        });
+        if !novel.free.ready || countdown_running {
+            return Ok(None);
+        }
+        self.log(format!("{}: using the free chapter timer on {}", story.title_or_slug(), ch.title));
+        let armed = format!("{}#ww-free-unlock", ch.url.split('#').next().unwrap_or(&ch.url));
+        self.site.goto(&armed).await?;
+        let after: Chapter = self
+            .site
+            .call(
+                &format!("return await __ww.probeChapter({}, {{ waitUnlocked: 15000 }})", js_str(&slug)),
+                SECS(60),
+            )
+            .await?;
+        self.verify_keys(keys_before, &format!("opening a free chapter of {}", story.title_or_slug()))
+            .await?;
+        if after.locked {
+            self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+            return Ok(None);
+        }
+        self.freed += 1;
+        // verify_keys left the chapter for the rewards page: come back to it.
+        let back = self.chapter(&slug, ch.url.split('#').next().unwrap_or(&ch.url)).await?;
+        Ok(Some(back))
     }
 }
 
