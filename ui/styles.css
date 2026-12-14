@@ -134,7 +134,9 @@ input:focus, select:focus { border-color: var(--accent); }
 .story.off { opacity: .5; }
 .s-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .s-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.s-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-title { flex: 1; min-width: 0; font: inherit; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0; color: inherit; cursor: pointer; }
+.s-title:hover { color: var(--accent-2); text-decoration: underline; text-underline-offset: 2px; }
+.ov .s-title { flex: 0 1 auto; }
 .s-chapter { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; margin-left: -4px; border-radius: 5px; text-align: left; }
 .s-chapter:hover { background: var(--glass-hi); color: var(--text); }
 .s-chapter .pin { color: var(--accent-2); }

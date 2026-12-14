@@ -688,6 +688,49 @@ fn refresh_stories(app: AppHandle) {
     app.state::<AppState>().request_run(true);
 }
 
+/// Open a story's listed chapter (or its novel page) in the default browser.
+#[tauri::command]
+fn open_story(app: AppHandle, slug: String) -> Result<(), String> {
+    let url = {
+        let st = app.state::<AppState>();
+        let d = st.data.lock().unwrap();
+        let s = d.stories.iter().find(|s| s.slug == slug).ok_or("Story not found")?;
+        let novel = format!("{}/novel/{}", *bridge::SITE, s.slug);
+        s.chapter_url.clone().filter(|u| u.starts_with(&format!("{novel}/"))).unwrap_or(novel)
+    };
+    let url = url.split('#').next().unwrap_or(&url).to_string();
+    // Only plain site links, so nothing odd ever reaches the shell.
+    if !url.starts_with(&format!("{}/novel/", *bridge::SITE))
+        || !url.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/?=&%".contains(c))
+    {
+        return Err("That link doesn't look right".into());
+    }
+    open_in_browser(&url).map_err(|e| format!("Couldn't open your browser: {e}"))
+}
+
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    let mut cmd;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Hands the link to the default browser, like clicking it; no cmd
+        // quoting involved. CREATE_NO_WINDOW keeps a console from flashing.
+        cmd = std::process::Command::new("rundll32.exe");
+        cmd.arg("url.dll,FileProtocolHandler").arg(url).creation_flags(0x0800_0000);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        cmd = std::process::Command::new("open");
+        cmd.arg(url);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url);
+    }
+    cmd.spawn().map(|_| ())
+}
+
 #[tauri::command]
 fn clear_halt(app: AppHandle) {
     state::update(&app, |d| d.status.halted = None);
@@ -886,6 +929,7 @@ fn main() {
             move_story,
             run_now,
             refresh_stories,
+            open_story,
             clear_halt,
             sign_in,
             sign_out,

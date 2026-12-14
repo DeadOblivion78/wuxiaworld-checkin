@@ -19,6 +19,7 @@ const S = {
     overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
     'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
     'immortality-simulator': { title: 'Immortality Simulator', owned: new Set([1, 2, 3]), last: 20, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
+    'martial-world': { title: 'Martial World', owned: new Set([1, 2]), last: 10, cont: 2, free: 0, perPeriod: 2, autoUnlock: false },
     evil: { title: 'Evil Auto Unlock Novel', owned: new Set([1]), last: 10, cont: 1, free: 1, perPeriod: 1, autoUnlock: true },
   },
 };
@@ -60,12 +61,19 @@ function rewards() {
 
 function novel(slug) {
   const n = S.novels[slug];
-  const status = n.free > 0 ? `<span data-testid="status-text">${n.free} Free Chapter${n.free > 1 ? 's' : ''}</span>` : `<span data-testid="status-text">22:33:18</span>`;
+  // Like the real page: the widget first shows the default "free" state, and
+  // your own timer replaces it a moment later.
+  const def = `${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''}`;
+  const real = n.free > 0 ? `${n.free} Free Chapter${n.free > 1 ? 's' : ''}` : '22:33:18';
+  const hydrate = `setTimeout(() => {
+    document.querySelector('[data-testid="status-text"]').textContent = ${JSON.stringify(real)};
+    document.querySelector('[data-testid="wait-progress"]').style.width = '${n.free > 0 ? 0 : 40}%';
+  }, 900);`;
   return page(n.title, `<h1>${n.title}</h1>
-    <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> ${status}
-    <div data-testid="wait-progress" style="width: ${n.free > 0 ? 0 : 40}%"></div></div>
+    <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> <span data-testid="status-text">${def}</span>
+    <div data-testid="wait-progress" style="width: 0%"></div></div>
     <a href="/novel/${slug}/ch-${n.cont}">CONTINUE READING <small>Chapter ${n.cont}</small></a>
-    <nav><button>About</button><button>Chapters</button></nav>`);
+    <nav><button>About</button><button>Chapters</button></nav>`, hydrate);
 }
 
 // Like the real chapter page: a row with a back chevron to the novel, and the

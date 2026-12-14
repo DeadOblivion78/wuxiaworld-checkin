@@ -150,8 +150,10 @@ function renderStories(stories) {
   stories.forEach((s, i) => {
     const li = $('storyTpl').content.firstElementChild.cloneNode(true);
     li.classList.toggle('off', !s.enabled);
-    li.querySelector('.s-title').textContent = s.title || s.slug;
-    li.querySelector('.s-title').title = s.title || s.slug;
+    const tt = li.querySelector('.s-title');
+    tt.textContent = s.title || s.slug;
+    tt.title = `Open ${s.chapterLabel || s.title || s.slug} in your browser`;
+    tt.onclick = () => call('open_story', { slug: s.slug });
     const badge = li.querySelector('.badge');
     const status = s.chapterStatus === 'owned' ? 'owned' : s.chapterStatus === 'locked' ? (s.freeReady && !s.autoUnlockOn ? 'free' : 'locked') : '';
     badge.className = `badge ${status}`;
@@ -189,7 +191,7 @@ function renderStories(stories) {
     per.title = s.freePerPeriod ? `${s.freePerPeriod} free chapter${s.freePerPeriod > 1 ? 's' : ''} every ${s.freePeriodHours || 23} hours` : '';
     const free = li.querySelector('.s-free');
     free.dataset.at = s.freeAtMs || '';
-    free.dataset.info = s.freeInfo || '';
+    free.dataset.info = [s.freeInfo, s.freeStatus && `Novel page shows: ${s.freeStatus}`].filter(Boolean).join(' · ');
     free.dataset.ready = s.freeReady ? '1' : '';
     free.dataset.waiting = s.nextLocked ? '1' : '';
     free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
