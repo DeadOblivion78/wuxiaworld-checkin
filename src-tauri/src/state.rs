@@ -221,6 +221,13 @@ pub struct Status {
     pub last_sweep_ms: Option<i64>,
     /// Last time the daily chapter-list read started (unix ms).
     pub last_chapter_scan_ms: Option<i64>,
+    /// The daily reset that passed and the user hasn't looked at yet: the
+    /// tray icon shows a red dot until the app is opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_badge: Option<i64>,
+    /// The last reset the user has seen (opened the app after it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_seen: Option<i64>,
     /// Keys awarded today, and per day for the last 7 days (oldest first).
     pub keys_today: Option<u64>,
     pub keys_week: Vec<u64>,

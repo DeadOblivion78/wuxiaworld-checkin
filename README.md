@@ -81,6 +81,10 @@ gaps left it goes back to reading on from where you are.
   never picks a new novel on its own.
 - Same safety rules as below: the free timer only, never keys or karma.
 
+When the daily reset passes, the tray icon gets a **red dot** so the new day
+is easy to spot. It clears as soon as you open the app (the popup, the window
+or the right-click list).
+
 If a run can't finish (not enough free chapters yet), it waits until the next
 story timer is due, then tries again. A new day starts at the site's reset
 (the "Resets in" timer, 00:00 UTC).
