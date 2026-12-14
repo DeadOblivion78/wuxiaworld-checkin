@@ -123,3 +123,41 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("PASS (waiting story resumes with Next)");
 }); });
 ' "$DATA/state.json"
+
+# Fourth run: Refresh only. It may open novel pages and nothing else: no
+# chapter pages, no rewards page. Paused, so no full run follows.
+kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"paused":true},
+ "stories":[{"slug":"overgeared","enabled":true},
+  {"slug":"immortality-simulator","enabled":true,"parked":true,"nextLocked":true,"chapterStatus":"owned",
+   "chapterLabel":"Chapter 3","chapterUrl":"http://127.0.0.1:4599/novel/immortality-simulator/ch-3"}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock4.log 2>&1 & MOCK=$!
+T0=$(date +%s)
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app4.log 2>&1 & APP=$!
+for _ in $(seq 90); do
+  sleep 1
+  grep -q '"lastResult": "Stories refreshed' "$DATA/state.json" 2>/dev/null && break
+done
+echo "refresh took about $(( $(date +%s) - T0 ))s including app start"
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (d.status.lastResult !== "Stories refreshed") fail.push(`app result: ${d.status.lastResult}`);
+  if (s.chapterHits) fail.push(`opened ${s.chapterHits} chapter page(s)`);
+  if (s.checkins.length) fail.push("visited more than novel pages");
+  const og = d.stories.find((x) => x.slug === "overgeared");
+  if (og.freePerPeriod !== 1 || og.freePeriodHours !== 23 || !og.freeReady) fail.push(`overgeared free info: ${og.freePerPeriod}/${og.freePeriodHours} ready=${og.freeReady}`);
+  if (!/ch-20$/.test(og.chapterUrl || "") || !/Chapter 20/.test(og.chapterLabel || "")) fail.push(`overgeared continue: ${og.chapterUrl} ${og.chapterLabel}`);
+  const im = d.stories.find((x) => x.slug === "immortality-simulator");
+  if (!(im.nextLocked && /ch-3$/.test(im.chapterUrl || ""))) fail.push(`waiting story moved: ${im.chapterUrl}`);
+  if (im.freePerPeriod !== 2) fail.push("immortality free count missing");
+  console.log("app (refresh):", d.status.lastResult);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (refresh reads novel pages only)");
+}); });
+' "$DATA/state.json"

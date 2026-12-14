@@ -14,6 +14,7 @@ const S = {
   awards: [],
   events: [],
   arrowLoads: 0,
+  chapterHits: 0,
   novels: {
     overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
     'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
@@ -149,6 +150,7 @@ http.createServer((req, res) => {
   if (m && S.novels[m[1]]) return send(200, novel(m[1]));
   m = /^\/novel\/([\w-]+)\/ch-(\d+)$/.exec(p);
   if (m && req.headers['x-arrow']) S.arrowLoads++;
+  if (m) S.chapterHits++;
   if (m && S.novels[m[1]]) return send(200, chapter(m[1], +m[2]));
   send(404, 'not found');
 }).listen(PORT, '127.0.0.1', () => console.log(`mock site on http://127.0.0.1:${PORT}`));

@@ -243,6 +243,41 @@ impl Run<'_> {
             .await
     }
 
+    /// Refresh one story from its novel page alone: free chapters per
+    /// countdown, the countdown, and the Continue Reading chapter. No chapter
+    /// pages are opened.
+    async fn refresh_story(&mut self, story: &Story) -> Result<bool, String> {
+        let slug = story.slug.clone();
+        let target = format!("{}/novel/{slug}", *SITE);
+        let here = self.site.win.url().map(|u| u.to_string()).unwrap_or_default();
+        if here.trim_end_matches('/') != target {
+            self.site.goto(&target).await?;
+        }
+        let n: Novel = self
+            .site
+            .call(&format!("return await __ww.probeNovel({}, {{ quick: true }})", js_str(&slug)), SECS(25))
+            .await?;
+        self.apply_free(&slug, &n);
+        // The app's own place (a chapter it waits on, or a start chapter the
+        // user picked) stays; otherwise follow the site's Continue Reading.
+        let own = story.pinned_start || (story.parked && story.next_locked);
+        if !own {
+            let (url, label) = (n.continue_url.clone(), n.continue_label.clone().filter(|l| !l.is_empty()));
+            self.set_story(&slug, |s| {
+                if url.is_some() && url != s.chapter_url {
+                    s.chapter_url = url;
+                    s.chapter_status = "unknown".into();
+                    s.parked = false;
+                    s.next_locked = false;
+                }
+                if label.is_some() {
+                    s.chapter_label = label;
+                }
+            });
+        }
+        Ok(n.logged_in)
+    }
+
     async fn chapter(&mut self, slug: &str, url: &str) -> Result<Chapter, String> {
         self.site.goto(url).await?;
         self.site
@@ -594,7 +629,19 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
             s["settings"]["chapterGoal"].as_u64().unwrap_or(10) as u32,
         )
     };
-    let win = match build_site_window(app, "worker", &format!("{}/", *SITE), "Wuxiaworld reader", show, !show, true) {
+    // A refresh opens straight onto the first novel page.
+    let first = if mode == Mode::Scan {
+        let s = state::snapshot(app);
+        serde_json::from_value::<Vec<Story>>(s["stories"].clone())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.enabled)
+            .map(|s| format!("{}/novel/{}", *SITE, s.slug))
+    } else {
+        None
+    };
+    let start = first.unwrap_or_else(|| format!("{}/", *SITE));
+    let win = match build_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true) {
         Ok(w) => w,
         Err(e) => return Outcome::Done(format!("Couldn't open the reader: {e}")),
     };
@@ -608,6 +655,9 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
 
 async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     let app = run.app;
+    if mode == Mode::Scan {
+        return refresh(run).await;
+    }
     state::set_phase(app, Some("Checking in"));
     match ensure_login(app, &mut run.site).await {
         Ok(true) => {}
@@ -664,13 +714,6 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     let mut total_read = 0;
     if mode == Mode::Full && all_redeemed {
         // Nothing to do until the reset.
-    } else if mode == Mode::Scan {
-        for (i, st) in stories.iter().enumerate() {
-            state::set_phase(app, Some(&format!("Checking stories {}/{}", i + 1, stories.len())));
-            if let Err(e) = run.read_story(st, 0, true, true).await {
-                run.warn(format!("{}: {e}", st.title_or_slug()));
-            }
-        }
     } else {
         let goal = r.missions.iter().map(|m| m.total).max().unwrap_or(goal).max(1);
         for round in 0..3 {
@@ -746,6 +789,31 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
         )
     };
     Outcome::Done(msg)
+}
+
+/// The Refresh button: each enabled story's novel page, read and left.
+async fn refresh(run: &mut Run<'_>) -> Outcome {
+    let app = run.app;
+    let stories: Vec<Story> = {
+        let s = state::snapshot(app);
+        serde_json::from_value::<Vec<Story>>(s["stories"].clone()).unwrap_or_default()
+    }
+    .into_iter()
+    .filter(|s| s.enabled)
+    .collect();
+    let mut signed_in = false;
+    for (i, st) in stories.iter().enumerate() {
+        state::set_phase(app, Some(&format!("Refreshing {}/{}", i + 1, stories.len())));
+        match run.refresh_story(st).await {
+            Ok(li) => signed_in |= li,
+            Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
+        }
+    }
+    if !stories.is_empty() && !signed_in {
+        state::update(app, |d| d.status.logged_in = Some(false));
+        return Outcome::NeedsLogin;
+    }
+    Outcome::Done("Stories refreshed".into())
 }
 
 pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
