@@ -1228,12 +1228,12 @@ mod data_tests {
         // What v0.1.7 saved for the user: every card read as 2/2.
         let mut ms: Vec<state::Mission> = [2, 5, 10]
             .iter()
-            .map(|&t| state::Mission { target: t, progress: 2, total: 2, redeemed: true, can_redeem: false })
+            .map(|&t| state::Mission { target: t, progress: 2, total: 2, redeemed: true, can_redeem: false, reward: 0 })
             .collect();
         ms.iter_mut().for_each(|m| m.normalize());
         let got: Vec<(u32, u32)> = ms.iter().map(|m| (m.progress, m.total)).collect();
         assert_eq!(got, vec![(2, 2), (5, 5), (10, 10)]);
-        let mut m = state::Mission { target: 10, progress: 4, total: 10, redeemed: false, can_redeem: false };
+        let mut m = state::Mission { target: 10, progress: 4, total: 10, redeemed: false, can_redeem: false, reward: 0 };
         m.normalize();
         assert_eq!((m.progress, m.total), (4, 10));
     }
@@ -1267,7 +1267,7 @@ mod data_tests {
         assert_eq!(d.free_total(now), 10);
         assert!(d.sweep_due(now));
         // Missions already redeemed today: keep the free chapters.
-        d.status.missions = vec![state::Mission { target: 10, progress: 10, total: 10, redeemed: true, can_redeem: false }];
+        d.status.missions = vec![state::Mission { target: 10, progress: 10, total: 10, redeemed: true, can_redeem: false, reward: 0 }];
         assert!(!d.sweep_due(now));
         d.status.missions.clear();
         d.settings.free_sweep = false;

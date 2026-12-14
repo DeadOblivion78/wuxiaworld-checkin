@@ -190,6 +190,13 @@ pub struct Mission {
     pub total: u32,
     pub redeemed: bool,
     pub can_redeem: bool,
+    /// Keys the mission pays, as the rewards page shows it (0 = unknown).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub reward: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Mission {
@@ -251,6 +258,11 @@ pub struct Status {
     /// The streak's tier on the rewards page, e.g. "Immersed Reader".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub streak_tier: Option<String>,
+    /// The rank's badge picture on the site, and its saved copy (covers/).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streak_badge_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streak_badge_file: Option<String>,
     /// The next streak rewards, as the rewards page lists them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub streak_rewards: Vec<StreakReward>,
