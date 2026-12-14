@@ -93,7 +93,10 @@ jobs:
   release:
     name: Publish release v${{ needs.version.outputs.version }}
     needs: [version, build, e2e-linux]
-    if: needs.version.outputs.release == 'true'
+    # Runs even when the macOS build fails or GitHub has no Mac machine free:
+    # the Windows installer is required (the feed step fails without it),
+    # macOS is published when it built and otherwise catches up next release.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.e2e-linux.result == 'success' && needs.version.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -122,15 +125,16 @@ jobs:
           const fs = require('fs'), crypto = require('crypto');
           const v = process.env.VERSION, repo = process.env.DOWNLOADS_REPO;
           const files = fs.readdirSync('dist');
-          const asset = (re) => {
+          const asset = (re, optional) => {
             const f = files.find((x) => re.test(x));
+            if (!f && optional) { console.log(`::warning::No ${re} this time; that platform keeps its current version until the next release.`); return undefined; }
             if (!f) throw new Error(`missing ${re}`);
             return {
               url: `https://github.com/${repo}/releases/download/v${v}/${f}`,
               sha256: crypto.createHash('sha256').update(fs.readFileSync(`dist/${f}`)).digest('hex'),
             };
           };
-          const feed = { version: v, pub_date: new Date().toISOString(), windows: asset(/-setup\.exe$/), macos: asset(/\.app\.tar\.gz$/) };
+          const feed = { version: v, pub_date: new Date().toISOString(), windows: asset(/-setup\.exe$/), macos: asset(/\.app\.tar\.gz$/, true) };
           fs.writeFileSync('dist/latest.json', JSON.stringify(feed, null, 2));
           console.log(feed);
           JS
