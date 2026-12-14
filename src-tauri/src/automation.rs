@@ -41,6 +41,8 @@ struct Rewards {
     has_rewards: bool,
     keys: Option<u64>,
     streak: Option<String>,
+    streak_tier: Option<String>,
+    streak_rewards: Vec<state::StreakReward>,
     reset_in_ms: Option<i64>,
     missions: Vec<Mission>,
     awards: Vec<Award>,
@@ -191,6 +193,12 @@ impl Run<'_> {
             }
             if r.streak.is_some() {
                 s.streak = r.streak.clone();
+            }
+            if r.streak_tier.is_some() {
+                s.streak_tier = r.streak_tier.clone();
+            }
+            if !r.streak_rewards.is_empty() {
+                s.streak_rewards = r.streak_rewards.clone();
             }
             if !r.missions.is_empty() {
                 s.missions = r.missions.clone();
