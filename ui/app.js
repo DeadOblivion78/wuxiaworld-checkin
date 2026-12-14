@@ -541,6 +541,9 @@ function renderSettings() {
   $('intervalUnit').value = se.intervalUnit;
   $('dwellSeconds').value = se.dwellSeconds;
   $('launchAtLogin').checked = se.launchAtLogin;
+  $('startMinimized').checked = !!se.startMinimized;
+  $('startMinimizedRow').classList.toggle('hidden', se.appMode !== 'window');
+  $('refreshOnStart').checked = se.refreshOnStart !== false;
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
   $('freeSweep').checked = se.freeSweep !== false;
@@ -646,13 +649,15 @@ function readSettingsForm() {
     intervalUnit: $('intervalUnit').value,
     dwellSeconds: Math.min(120, Math.max(1, parseInt($('dwellSeconds').value, 10) || 6)),
     launchAtLogin: $('launchAtLogin').checked,
+    startMinimized: $('startMinimized').checked,
+    refreshOnStart: $('refreshOnStart').checked,
     notifications: $('notifications').checked,
     showReader: $('showReader').checked,
     freeSweep: $('freeSweep').checked,
     fillGaps: $('fillGaps').checked,
   };
 }
-for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
+for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'startMinimized', 'refreshOnStart', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
   const el = $(id);
   el.addEventListener('focus', () => (editingSettings = true));
   el.addEventListener('blur', () => (editingSettings = false));
