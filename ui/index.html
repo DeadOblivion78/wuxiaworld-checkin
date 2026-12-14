@@ -136,6 +136,7 @@
       <label class="toggle"><span>Notifications</span><input type="checkbox" id="notifications" /><i></i></label>
       <label class="toggle"><span>Show the reader window while it runs</span><input type="checkbox" id="showReader" /><i></i></label>
       <label class="toggle"><span id="freeSweepLabel">Use free chapters once 10 are ready</span><input type="checkbox" id="freeSweep" /><i></i></label>
+      <label class="toggle" title="Uses each novel's free chapters on its oldest locked chapter (from the chapter grid) instead of the next one after where you are. Each novel can be switched off on its own."><span>Fill gaps first (oldest locked chapter)</span><input type="checkbox" id="fillGaps" /><i></i></label>
 
       <div class="group">
         <div class="group-title">Account</div>
@@ -208,6 +209,22 @@
             </div>
           </div>
         </form>
+        <div class="s-gaps hidden">
+          <span class="g-txt"></span>
+          <label class="toggle mini g-tg" title="Fill the gaps in this novel: use free chapters on the oldest locked chapter first"><input type="checkbox" class="s-fill" /><i></i></label>
+        </div>
+        <div class="s-done hidden">
+          <span class="ic own"></span><span class="d-txt">Complete: every chapter is owned</span>
+          <button type="button" class="link s-replace">Replace</button>
+          <button type="button" class="link danger s-drop">Remove</button>
+        </div>
+        <form class="s-rep hidden">
+          <input class="s-rep-input" placeholder="Paste the novel that takes its place" autocomplete="off" spellcheck="false" />
+          <div class="row gap end">
+            <button type="button" class="ghost s-rep-cancel">Cancel</button>
+            <button type="submit" class="primary">Replace</button>
+          </div>
+        </form>
         <div class="s-note"></div>
       </div>
       <span class="badge s-badge"></span>
@@ -239,10 +256,11 @@
         <div class="mh-end">
           <div class="row gap">
             <div class="seg" id="gSort"><button data-sort="newest" class="on">Newest</button><button data-sort="oldest">Oldest</button></div>
+            <label class="toggle mini g-fill" id="gFillBox" title="Fill the gaps in this novel: oldest locked chapter first"><span class="small">Fill gaps</span><input type="checkbox" id="gFill" /><i></i></label>
             <button class="ghost" id="gOpen">Open on site</button>
             <button class="icon g-close" id="gClose" title="Close">✕</button>
           </div>
-          <div class="legend"><span><i class="c o"></i>Owned</span><span><i class="c f"></i>Free</span><span><i class="c l"></i>Locked</span><span><i class="c o cur"></i>Current</span></div>
+          <div class="legend"><span><i class="c o"></i>Owned</span><span><i class="c f"></i>Free</span><span><i class="c l"></i>Locked</span><span><i class="c o cur"></i>Current</span><span><i class="c l gap"></i>Next gap</span></div>
         </div>
       </div>
       <div class="mb" id="gBody"></div>

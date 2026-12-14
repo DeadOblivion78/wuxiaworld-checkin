@@ -120,6 +120,29 @@ pub enum Mode {
     Scan,
 }
 
+/// What a free unlock attempt came to.
+enum Freed {
+    /// Now owned; the chapter page as it reads after the unlock.
+    Unlocked(Chapter),
+    /// No free chapter is ready (or the page shows a running countdown).
+    NotReady,
+    /// It was tried and the chapter is still locked.
+    Failed,
+}
+
+/// Whether a story fills its gaps this run: the global switch is on, the
+/// user hasn't switched it off for this novel, it isn't stopped on an
+/// unconfirmed unlock, and the grid shows a gap (a locked chapter with an
+/// owned one after it). A novel the user switched on explicitly fills from
+/// its oldest locked chapter even without a gap behind it.
+pub fn gap_mode(global: bool, story: &Story, map: Option<&chapters::ChapterMap>) -> bool {
+    if !global || story.fill_gaps == Some(false) || story.gap_paused.is_some() {
+        return false;
+    }
+    let Some(g) = map.map(chapters::gaps) else { return false };
+    g.count > 0 || (story.fill_gaps == Some(true) && g.oldest.is_some())
+}
+
 pub enum Outcome {
     Done(String),
     NeedsLogin,
@@ -548,9 +571,15 @@ impl Run<'_> {
                 self.set_story(&slug, |s| s.auto_unlock_on = false);
             }
             if !(scan_only || auto || free_attempted) {
-                if let Some(after) = self.try_free(story, &ch).await? {
-                    ch = after;
-                    continue; // now owned: read it and click Next
+                match self.try_free(story, &ch).await? {
+                    Freed::Unlocked(after) => {
+                        ch = after;
+                        continue; // now owned: read it and click Next
+                    }
+                    Freed::Failed => {
+                        self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+                    }
+                    Freed::NotReady => {}
                 }
             }
             // Wait on the owned chapter just behind the locked one.
@@ -598,13 +627,16 @@ impl Run<'_> {
     }
 
     /// Open a locked chapter with the novel's free timer, only if that is
-    /// certainly free. Returns the now-owned chapter, or None to wait.
-    async fn try_free(&mut self, story: &Story, ch: &Chapter) -> Result<Option<Chapter>, String> {
+    /// certainly free.
+    async fn try_free(&mut self, story: &Story, ch: &Chapter) -> Result<Freed, String> {
         let slug = story.slug.clone();
         let Some(keys_before) = self.keys else {
             self.warn("Key balance unknown, so free unlocks are skipped this run");
-            return Ok(None);
+            return Ok(Freed::NotReady);
         };
+        if ch.auto_unlock {
+            return Ok(Freed::NotReady);
+        }
         // Fresh look at the free timer right before deciding. This leaves the
         // chapter, so the armed load below brings it back.
         let novel = self.novel(&slug).await?;
@@ -614,28 +646,185 @@ impl Run<'_> {
             ms > 0 && ms < period - 60_000
         });
         if !novel.free.ready || countdown_running {
-            return Ok(None);
+            return Ok(Freed::NotReady);
         }
         self.log(format!("{}: using the free chapter timer on {}", story.title_or_slug(), ch.title));
         let armed = format!("{}#ww-free-unlock", ch.url.split('#').next().unwrap_or(&ch.url));
         self.site.goto(&armed).await?;
-        let after: Chapter = self
+        let after: Chapter = match self
             .site
             .call(
                 &format!("return await __ww.probeChapter({}, {{ waitUnlocked: 15000 }})", js_str(&slug)),
                 SECS(60),
             )
-            .await?;
+            .await
+        {
+            Ok(c) => c,
+            // The unlock reloaded the page before the answer got out: ask
+            // the reloaded page (it presses nothing).
+            Err(_) => {
+                self.site.wait_load(SECS(10)).await;
+                self.site.call(&format!("return await __ww.probeChapter({})", js_str(&slug)), SECS(40)).await?
+            }
+        };
         self.verify_keys(keys_before, &format!("opening a free chapter of {}", story.title_or_slug()))
             .await?;
         if after.locked {
-            self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
-            return Ok(None);
+            return Ok(Freed::Failed);
         }
         self.freed += 1;
         // verify_keys left the chapter for the rewards page: come back to it.
         let back = self.chapter(&slug, ch.url.split('#').next().unwrap_or(&ch.url)).await?;
-        Ok(Some(back))
+        if back.locked {
+            return Ok(Freed::Failed);
+        }
+        Ok(Freed::Unlocked(back))
+    }
+
+    /// Re-read one group of the novel's Chapters tab (and nothing else) into
+    /// the chapter map. Returns that group's chapters exactly as the page
+    /// shows them now (not merged with what the app assumed).
+    async fn reread_group(&mut self, slug: &str, group: &str) -> Result<Vec<chapters::Entry>, String> {
+        self.site.goto(&format!("{}/novel/{slug}", *SITE)).await?;
+        let opts = serde_json::json!({ "all": false, "groups": [group], "skip": [] });
+        let probe: chapters::ListProbe = self
+            .site
+            .call(&format!("return await __ww.probeChapterList({}, {opts})", js_str(slug)), SECS(60))
+            .await?;
+        let Some(seen) = probe.groups.iter().find(|g| g.name == group).and_then(|g| g.chapters.clone()) else {
+            return Err(format!("couldn't open the \"{group}\" group of the chapter list"));
+        };
+        chapters::apply(self.app, slug, probe, false);
+        Ok(seen)
+    }
+
+    /// Fill the gaps: open the novel's oldest locked chapter straight from
+    /// the chapter grid, use a free unlock on it, read it, and confirm it now
+    /// shows Owned by re-reading only its group. Then the next oldest, for as
+    /// long as free chapters are ready and the missions still need chapters.
+    /// Only chapters unlocked here are counted. If an unlock can't be
+    /// confirmed, gap filling stops on this novel until the user turns it
+    /// back on. Never spends keys or karma: try_free has the same checks as
+    /// the forward reader (free timer, no countdown on the page, auto-unlock
+    /// off, key balance before and after).
+    async fn fill_gaps(&mut self, story: &Story, need: u32) -> Result<u32, String> {
+        let slug = story.slug.clone();
+        let name = story.title_or_slug();
+        let mut done = 0u32;
+        // A running countdown is trusted as read: nothing to open until it ends.
+        if !story.free_ready && story.free_at_ms.is_some_and(|t| t > now_ms() + 60_000) {
+            if let Some(first) = story.first_locked.as_ref() {
+                let first = first.clone();
+                self.set_story(&slug, |s| s.note = Some(format!("Next gap: {first}, waiting for the free chapter countdown")));
+            }
+            return Ok(0);
+        }
+        // A free unlock can only be used once per countdown, so a handful of
+        // tries covers every case without any chance of a loop.
+        for _ in 0..(need.min(4) + 2) {
+            if done >= need {
+                break;
+            }
+            let Some(map) = chapters::load(self.app, &slug) else { break };
+            let Some((group, target)) = chapters::gaps(&map).oldest else { break };
+            let label = if target.n.is_empty() { "the oldest locked chapter".to_string() } else { format!("Chapter {}", target.n) };
+            if done > 0 {
+                // After an unlock the novel page is open (the group re-read):
+                // only go on if its timer still has a free chapter.
+                let n = self.novel_checked(&slug, true, true).await?;
+                self.apply_free(&slug, &n);
+                if !n.free.ready {
+                    self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
+                    break;
+                }
+            }
+            let url = format!("{}{}", *SITE, target.p);
+            let ch = self.chapter(&slug, &url).await?;
+            if ch.blocked_unlock_attempts > 0 {
+                self.log(format!("{name}: guard refused {} unlock request(s) on {label}", ch.blocked_unlock_attempts));
+            }
+            self.set_story(&slug, |s| s.auto_unlock_on = ch.auto_unlock);
+            if ch.auto_unlock {
+                self.set_story(&slug, |s| {
+                    s.note = Some("Auto Unlock is on for this novel, so free chapters are skipped to protect your keys".into())
+                });
+                break;
+            }
+            if !ch.locked {
+                // The grid was behind: it's owned already. Not counted; the
+                // group is re-read so the grid catches up.
+                self.log(format!("{name}: {label} is already owned; updating the grid"));
+                let fresh = self.reread_group(&slug, &group).await?;
+                if chapters::status_in(&fresh, &target.p).as_deref() == Some("l") {
+                    self.pause_gaps(&slug, &name, &format!("{label} opens as owned but the chapter list still shows it locked"));
+                    break;
+                }
+                continue;
+            }
+            match self.try_free(story, &ch).await? {
+                Freed::NotReady => {
+                    self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
+                    break;
+                }
+                Freed::Failed => {
+                    self.pause_gaps(&slug, &name, &format!("the free unlock on {label} didn't go through"));
+                    break;
+                }
+                Freed::Unlocked(c) => {
+                    tokio::time::sleep(self.dwell).await;
+                    done += 1;
+                    self.log(format!("Filled a gap in {name}: unlocked and read {}", if c.title.is_empty() { &label } else { &c.title }));
+                    // The story's own place (current chapter) stays where it
+                    // is; the site's Continue Reading may move, which is fine.
+                    self.set_story(&slug, |s| {
+                        s.read_today += 1;
+                        s.last_read_ms = Some(now_ms());
+                        s.note = None;
+                    });
+                    // Confirm in the grid: only this chapter's group.
+                    let fresh = match self.reread_group(&slug, &group).await {
+                        Ok(m) => m,
+                        Err(e) => {
+                            self.pause_gaps(&slug, &name, &format!("couldn't re-read the chapter list after unlocking {label} ({e})"));
+                            break;
+                        }
+                    };
+                    let now = chapters::status_in(&fresh, &target.p);
+                    if now.as_deref() != Some("o") {
+                        self.pause_gaps(
+                            &slug,
+                            &name,
+                            &format!("{label} was unlocked but the chapter list shows it as {}", now.as_deref().map(state_word).unwrap_or("missing")),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+        chapters::resummarize(self.app, &slug);
+        if let Ok(n) = self.novel_checked(&slug, true, false).await {
+            self.apply_free(&slug, &n);
+        }
+        Ok(done)
+    }
+
+    fn pause_gaps(&self, slug: &str, name: &str, why: &str) {
+        self.warn(format!("{name}: gap filling stopped because {why}. Turn Fill gaps back on for this novel to try again."));
+        let why = why.to_string();
+        // The row shows the reason on its gap line.
+        self.set_story(slug, |s| {
+            s.gap_paused = Some(why.clone());
+            s.note = None;
+        });
+    }
+}
+
+fn state_word(s: &str) -> &'static str {
+    match s {
+        "o" => "owned",
+        "f" => "free",
+        "l" => "locked",
+        _ => "unknown",
     }
 }
 
@@ -772,6 +961,7 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     .into_iter()
     .filter(|s| s.enabled)
     .collect();
+    let fill_gaps = state::snapshot(app)["settings"]["fillGaps"] != false;
 
     // Missions already redeemed for this reset period: reading more (and
     // using free chapters) earns nothing, so leave everything for tomorrow.
@@ -814,8 +1004,30 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
                 if !st.enabled {
                     continue;
                 }
-                state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
-                match run.read_story(&st, need, round > 0, false).await {
+                let map = chapters::load(app, &st.slug);
+                // Every chapter owned: this novel is done. The row offers
+                // Replace / Remove; nothing is read here.
+                if map.as_ref().is_some_and(|m| chapters::gaps(m).complete) {
+                    if !st.complete {
+                        run.log(format!("{} is complete: every chapter is owned. Replace or remove it in the list.", st.title_or_slug()));
+                        run.set_story(&st.slug, |s| s.complete = true);
+                    }
+                    continue;
+                }
+                // Stopped on an unlock that couldn't be confirmed: left alone
+                // until the user switches gap filling back on.
+                if fill_gaps && st.gap_paused.is_some() && st.fill_gaps != Some(false) {
+                    continue;
+                }
+                let gaps = gap_mode(fill_gaps, &st, map.as_ref());
+                let res = if gaps {
+                    state::set_phase(app, Some(&format!("Filling gaps in {}", st.title_or_slug())));
+                    run.fill_gaps(&st, need).await
+                } else {
+                    state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
+                    run.read_story(&st, need, round > 0, false).await
+                };
+                match res {
                     Ok(n) => {
                         need = need.saturating_sub(n);
                         read_round += n;
@@ -904,4 +1116,37 @@ pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, Stri
     let res = site.call::<Bookmarks>("return await __ww.probeBookmarks()", SECS(40)).await;
     site.close();
     Ok(res?.items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chapters::{ChapterMap, Entry, StoredGroup};
+
+    fn map(states: &[&str]) -> ChapterMap {
+        let chapters = states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Entry { n: (i + 1).to_string(), s: s.to_string(), p: format!("/novel/x/ch-{}", i + 1), ..Default::default() })
+            .collect();
+        ChapterMap { groups: vec![StoredGroup { name: "g".into(), index: 1, chapters, unread: false }], ..Default::default() }
+    }
+
+    #[test]
+    fn gap_mode_rules() {
+        let st = Story::default();
+        let gappy = map(&["f", "l", "o", "l"]);
+        let frontier = map(&["f", "o", "l", "l"]);
+        assert!(gap_mode(true, &st, Some(&gappy)), "on by default when there's a gap");
+        assert!(!gap_mode(false, &st, Some(&gappy)), "global switch off");
+        assert!(!gap_mode(true, &st, None), "no grid read yet");
+        assert!(!gap_mode(true, &st, Some(&frontier)), "no gap: the forward reader handles it");
+        let off = Story { fill_gaps: Some(false), ..Default::default() };
+        assert!(!gap_mode(true, &off, Some(&gappy)), "switched off for this novel");
+        let on = Story { fill_gaps: Some(true), ..Default::default() };
+        assert!(gap_mode(true, &on, Some(&frontier)), "switched on: oldest locked even without a gap");
+        assert!(!gap_mode(true, &on, Some(&map(&["f", "o"]))), "nothing locked");
+        let paused = Story { gap_paused: Some("x".into()), ..Default::default() };
+        assert!(!gap_mode(true, &paused, Some(&gappy)), "stopped after an unconfirmed unlock");
+    }
 }

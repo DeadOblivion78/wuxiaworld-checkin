@@ -345,3 +345,21 @@ input:focus, select:focus { border-color: var(--accent); }
 .log time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .log .warn { color: var(--warn); }
 .log .error { color: var(--bad); }
+
+/* Fill the gaps (v0.2.5) */
+.s-gaps, .s-done { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted, #9aa3b2); margin-top: 2px; }
+.s-gaps .g-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-gaps .g-txt b { color: #6cb6ff; font-weight: 600; }
+.s-gaps.paused .g-txt { color: var(--warn); white-space: normal; }
+.s-gaps .toggle.mini { padding: 0; }
+.s-done { color: var(--good, #4ade80); }
+.s-done .ic { width: 14px; height: 14px; }
+.s-done .link { font-size: 11.5px; }
+.s-rep { display: grid; gap: 6px; margin-top: 4px; }
+.s-rep input { width: 100%; }
+.s-rep button { padding: 5px 10px; }
+.row.end { justify-content: flex-end; }
+.story.complete { box-shadow: inset 3px 0 0 var(--good, #4ade80); }
+.c.gap, .c.l.gap { outline: 2px solid #3b9cff; outline-offset: 1px; }
+.t.gap { box-shadow: inset 0 0 0 2px #3b9cff; }
+.g-fill { gap: 6px; padding: 0 6px 0 0; }

@@ -39,6 +39,10 @@ pub struct Settings {
     pub free_sweep: bool,
     /// How many waiting free chapters trigger that (default 10).
     pub free_sweep_at: u32,
+    /// Fill the gaps: use free unlocks on each novel's oldest locked chapter
+    /// (from the chapter grid) instead of the next chapter after the
+    /// current one. Per novel it can be switched off (Story::fill_gaps).
+    pub fill_gaps: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -61,6 +65,7 @@ impl Default for Settings {
             manual_updates: false,
             free_sweep: true,
             free_sweep_at: 10,
+            fill_gaps: true,
             extra: Default::default(),
         }
     }
@@ -136,6 +141,23 @@ pub struct Story {
     pub next_status: Option<String>,
     /// Owned or free chapters in a row after the current one.
     pub owned_ahead: Option<u32>,
+    /// Fill the gaps for this novel: None follows the default (on when the
+    /// chapter grid shows a gap), Some(false) is the user's off switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_gaps: Option<bool>,
+    /// Locked chapters with an owned chapter after them, from the grid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<u32>,
+    /// The oldest locked chapter, as "Ch. N", from the grid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_locked: Option<String>,
+    /// Every chapter in the grid is owned or free: nothing left to unlock.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
+    /// Gap filling stopped on this novel because an unlock couldn't be
+    /// confirmed. Cleared when the user switches gap filling back on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_paused: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -214,6 +236,10 @@ pub struct Status {
 }
 
 impl Story {
+    /// The title, or `fallback` while the title isn't known yet.
+    pub fn title_or(&self, fallback: &str) -> String {
+        if self.title.is_empty() { fallback.to_string() } else { self.title.clone() }
+    }
     /// Free chapters this story can use now: counted only for enabled stories
     /// without Auto Unlock, and including timers that have run out since the
     /// last look.

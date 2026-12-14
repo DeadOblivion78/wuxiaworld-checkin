@@ -10,6 +10,8 @@ const COMMANDS: &[&str] = &[
     "set_story_start",
     "remove_story",
     "set_story_enabled",
+    "set_story_fill_gaps",
+    "replace_story",
     "move_story",
     "run_now",
     "refresh_stories",

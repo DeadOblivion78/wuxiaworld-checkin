@@ -7,6 +7,7 @@ let S = null; // latest snapshot
 let skew = 0; // backend clock minus local clock
 let editingSettings = false;
 let editing = null; // slug whose start-chapter editor is open
+let replacing = null; // slug whose Replace form is open
 
 const pad = (n) => String(n).padStart(2, '0');
 function fmtDur(ms) {
@@ -260,6 +261,7 @@ function nextLine(s) {
 function renderStories(stories) {
   // Don't redraw under the user's typing.
   if (editing && document.activeElement && document.activeElement.classList.contains('s-edit-input')) return;
+  if (replacing && document.activeElement && document.activeElement.classList.contains('s-rep-input')) return;
   const ul = $('stories');
   ul.innerHTML = '';
   $('emptyStories').classList.toggle('hidden', stories.length > 0);
@@ -348,6 +350,7 @@ function renderStories(stories) {
     li.querySelector('.s-today').textContent = s.readToday ? `${s.readToday} read` : s.lastReadMs ? fmtTime(s.lastReadMs) : '';
     li.querySelector('.s-today').title = s.lastReadMs ? `Last read ${new Date(s.lastReadMs).toLocaleString()}` : '';
     li.querySelector('.s-note').textContent = s.note || '';
+    renderGapLine(li, s);
     const en = li.querySelector('.s-enabled');
     en.checked = !!s.enabled;
     en.onchange = () => call('set_story_enabled', { slug: s.slug, enabled: en.checked });
@@ -357,6 +360,58 @@ function renderStories(stories) {
     li.querySelector('.s-remove').onclick = () => call('remove_story', { slug: s.slug });
     ul.append(li);
   });
+}
+
+// Fill the gaps: whether it's on for a novel, and the row's gap line or the
+// "Complete" flag with Replace / Remove.
+const fillOn = (s) => S.settings.fillGaps !== false && s.fillGaps !== false;
+function renderGapLine(li, s) {
+  const gl = li.querySelector('.s-gaps');
+  const done = li.querySelector('.s-done');
+  const rep = li.querySelector('.s-rep');
+  li.classList.toggle('complete', !!s.complete);
+  done.classList.toggle('hidden', !s.complete);
+  if (s.complete) {
+    done.querySelector('.ic').innerHTML = OK;
+    gl.classList.add('hidden');
+    li.querySelector('.s-replace').onclick = () => {
+      replacing = s.slug;
+      rep.classList.remove('hidden');
+      li.querySelector('.s-rep-input').focus();
+    };
+    li.querySelector('.s-drop').onclick = () => call('remove_story', { slug: s.slug });
+    li.querySelector('.s-rep-cancel').onclick = () => { replacing = null; rep.classList.add('hidden'); };
+    rep.classList.toggle('hidden', replacing !== s.slug);
+    rep.onsubmit = async (e) => {
+      e.preventDefault();
+      const msg = await call('replace_story', { slug: s.slug, input: li.querySelector('.s-rep-input').value });
+      replacing = null;
+      flash(msg, 'warn');
+    };
+    return;
+  }
+  rep.classList.add('hidden');
+  const gaps = s.gaps || 0;
+  const global = S.settings.fillGaps !== false;
+  // Shown when there's something to fill, or the user switched it on.
+  const show = global && (gaps > 0 || s.fillGaps === true || !!s.gapPaused);
+  gl.classList.toggle('hidden', !show);
+  if (!show) return;
+  const on = fillOn(s);
+  gl.classList.toggle('paused', !!s.gapPaused && on);
+  const txt = gl.querySelector('.g-txt');
+  if (s.gapPaused && on) {
+    txt.textContent = `Gap filling stopped: ${s.gapPaused}. Switch on to retry.`;
+    txt.title = s.gapPaused;
+  } else {
+    txt.innerHTML = on
+      ? `Filling <b>${gaps} gap${gaps === 1 ? '' : 's'}</b>${s.firstLocked ? ` · next ${esc(s.firstLocked)}` : ''}`
+      : `${gaps} gap${gaps === 1 ? '' : 's'} · gap filling off`;
+    txt.title = on ? 'Free chapters go to the oldest locked chapter first' : 'Free chapters go to the next chapter after where you are';
+  }
+  const tg = gl.querySelector('.s-fill');
+  tg.checked = on && !s.gapPaused;
+  tg.onchange = () => call('set_story_fill_gaps', { slug: s.slug, on: tg.checked });
 }
 
 // ------------------------------------------------------------ chapter grid --
@@ -408,6 +463,13 @@ function renderGrid() {
   }
   const cur = currentPath(s);
   const isCur = (c) => (cur ? samePath(c.p, cur) : !!num && c.n === num);
+  // The next gap: the oldest locked chapter, when gap filling is on.
+  const gapOn = fillOn(s) && !s.gapPaused && !s.complete;
+  const nextGap = gapOn ? (all.find((c) => c.s === 'l') || null) : null;
+  const gapCls = (c) => (c === nextGap ? ' gap' : '');
+  $('gFillBox').classList.toggle('hidden', S.settings.fillGaps === false || !!s.complete);
+  $('gFill').checked = gapOn;
+  $('gFill').onchange = () => call('set_story_fill_gaps', { slug: s.slug, on: $('gFill').checked });
   const order = grid.sort === 'newest' ? [...groups].reverse() : groups;
   body.innerHTML = order.map((g) => {
     const ch = grid.sort === 'newest' ? [...g.chapters].reverse() : g.chapters;
@@ -421,8 +483,8 @@ function renderGrid() {
       <span class="r"><span class="rt">${g.unread ? 'not read yet' : `${range}${gf ? `${gf} free · ` : ''}${go ? `${go} owned · ` : ''}${gl} locked`}</span>
       <span class="sb"><i class="bf" style="width:${(gf / gn) * 100}%"></i><i class="bo" style="width:${(go / gn) * 100}%"></i></span><b class="${pct ? '' : 'z'}">${pct}% owned</b></span></div>`;
     const items = open
-      ? `<div class="tiles2">${ch.map((c) => `<div class="t ${c.s}${isCur(c) ? ' cur' : ''}" title="${esc(c.n ? `Chapter ${c.n}` : '')}${c.t ? ` – ${esc(c.t)}` : ''} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}">${icon(c.s)}<div class="tx"><b>${c.n ? `Ch. ${esc(c.n)}` : '–'}</b>${c.sp ? '<span class="sp">(Spoiler Title)</span>' : `<span>${esc(c.t)}</span>`}</div></div>`).join('')}</div>`
-      : `<div class="sq">${ch.map((c) => `<i class="c ${c.s}${isCur(c) ? ' cur' : ''}" title="${esc(c.n ? `Ch. ${c.n}` : '')} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}"></i>`).join('')}</div>`;
+      ? `<div class="tiles2">${ch.map((c) => `<div class="t ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(c.n ? `Chapter ${c.n}` : '')}${c.t ? ` – ${esc(c.t)}` : ''} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}">${icon(c.s)}<div class="tx"><b>${c.n ? `Ch. ${esc(c.n)}` : '–'}</b>${c.sp ? '<span class="sp">(Spoiler Title)</span>' : `<span>${esc(c.t)}</span>`}</div></div>`).join('')}</div>`
+      : `<div class="sq">${ch.map((c) => `<i class="c ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(c.n ? `Ch. ${c.n}` : '')} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}"></i>`).join('')}</div>`;
     return `<div class="vol${open ? ' open' : ''}">${head}${items}</div>`;
   }).join('');
 }
@@ -448,6 +510,7 @@ function renderSettings() {
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
   $('freeSweep').checked = se.freeSweep !== false;
+  $('fillGaps').checked = se.fillGaps !== false;
   $('freeSweepLabel').textContent = `Use free chapters once ${se.freeSweepAt || 10} are ready`;
   for (const b of document.querySelectorAll('#appMode button')) b.classList.toggle('on', b.dataset.mode === (se.appMode || 'tray'));
   const st = S.status;
@@ -552,9 +615,10 @@ function readSettingsForm() {
     notifications: $('notifications').checked,
     showReader: $('showReader').checked,
     freeSweep: $('freeSweep').checked,
+    fillGaps: $('fillGaps').checked,
   };
 }
-for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'notifications', 'showReader', 'freeSweep']) {
+for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
   const el = $(id);
   el.addEventListener('focus', () => (editingSettings = true));
   el.addEventListener('blur', () => (editingSettings = false));

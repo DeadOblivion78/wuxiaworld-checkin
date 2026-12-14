@@ -61,6 +61,26 @@ Download the latest installer from
      chapter is due.
 4. Redeems the 2, 5 and 10 chapter missions.
 
+### Fill the gaps
+
+When a novel's chapter grid shows **gaps** (locked chapters with owned
+chapters after them), the free chapters go there instead: the app opens the
+**oldest locked chapter** straight from the grid, uses the novel's free
+unlock on it, reads it, and re-reads only that chapter's group to confirm it
+now shows Owned. Then it moves to the next oldest gap while free chapters are
+ready and the missions still need chapters. Only chapters it unlocks this way
+count; owned chapters between the gaps aren't opened. Once a novel has no
+gaps left it goes back to reading on from where you are.
+
+- On by default for novels with gaps, with a switch on each novel's row and in
+  its chapter grid, and one in Settings for everything.
+- If an unlock can't be confirmed in the grid, the app stops on that novel
+  (no retry loop) and says why on its row. Switch it back on to try again.
+- When every chapter of a novel is owned, its row says **Complete** with
+  **Replace** (paste the novel that takes its place) and **Remove**. The app
+  never picks a new novel on its own.
+- Same safety rules as below: the free timer only, never keys or karma.
+
 If a run can't finish (not enough free chapters yet), it waits until the next
 story timer is due, then tries again. A new day starts at the site's reset
 (the "Resets in" timer, 00:00 UTC).
@@ -80,6 +100,10 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
   says one is ready, the chapter page shows no countdown, and Auto Unlock is
   off for that novel (if it's on, the story only reads chapters you already
   own and says so in the popup).
+- An armed page load may send at most two unlock requests, and an unlock
+  request that names a key, voucher or karma as payment is refused even then.
+  The free-unlock button must say "free" and must not mention keys, karma,
+  coins or a price, or carry a key/karma icon.
 - The key balance is read before and after every free unlock and after every
   run. If it ever goes down, automation **halts** and the popup asks you to
   look before resuming.
@@ -95,6 +119,7 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 | Notifications | on (problems, and once a day when the missions are done) |
 | Show the reader window while it runs | off (it runs off-screen) |
 | Use free chapters once 10 are ready | on. The Today card adds up the free chapters waiting across your stories. Once they reach 10 and today's missions aren't finished, the app checks right away and uses them for the missions. It first reads the daily-rewards page, and if all missions are already redeemed it reads nothing and saves the free chapters until the reset. Free timer only, never keys or karma, and novels with Auto Unlock on are skipped |
+| Fill gaps first (oldest locked chapter) | on. See [Fill the gaps](#fill-the-gaps); each novel can be switched off on its own |
 | Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 
 **Sign out** clears the app's browser storage and any saved login.
