@@ -14,7 +14,13 @@
 .ov .stories { flex: 1; overflow-y: auto; align-content: start; gap: 5px; padding-right: 2px; }
 .ov .stories::-webkit-scrollbar { width: 6px; }
 .ov .stories::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 6px; }
-.ov .story { padding: 7px 10px; cursor: pointer; }
+.ov .story { padding: 7px 9px; cursor: pointer; grid-template-columns: 28px minmax(0, 1fr); grid-template-areas: "cover novel" "cover main"; }
+.ov .s-cover { width: 28px; height: 38px; }
+.ov .s-chapter { font-size: 11.5px; margin: 0; padding: 0; }
+.ov .s-chapter b { margin: 0; }
+.ov .s-next { gap: 5px; }
+.ov .ov-pct { margin-left: auto; }
+.ov .s-pct b { min-width: 0; }
 .ov .s-chapter { cursor: pointer; }
 .ov .s-chapter:hover { background: none; color: var(--muted); }
 .ov footer { display: flex; gap: 6px; align-items: center; }

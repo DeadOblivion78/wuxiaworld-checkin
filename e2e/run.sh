@@ -143,6 +143,7 @@ for _ in $(seq 90); do
   grep -q '"lastResult": "Stories refreshed' "$DATA/state.json" 2>/dev/null && break
 done
 echo "refresh took about $(( $(date +%s) - T0 ))s including app start"
+sleep 3 # the cover download finishes in the background
 node -e '
 const d = require(process.argv[1]);
 require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
@@ -161,6 +162,24 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   const mw = d.stories.find((x) => x.slug === "martial-world");
   const left = (mw.freeAtMs || 0) - Date.now();
   if (mw.freeReady || !(left > 22 * 3600e3 && left < 23 * 3600e3)) fail.push(`martial world countdown: ready=${mw.freeReady} at=${mw.freeAtMs} status=${mw.freeStatus}`);
+  // Chapters tab: every group read on the first refresh, saved per novel.
+  const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+  let map = null;
+  try { map = JSON.parse(fs.readFileSync(path.join(dir, "chapters", "overgeared.json"), "utf8")); } catch (e) { fail.push("no chapter map for overgeared"); }
+  if (map) {
+    const all = map.groups.flatMap((g) => g.chapters);
+    const st = (n) => (all.find((c) => c.n === String(n)) || {}).s;
+    if (map.groups.length !== 3 || all.length !== 30) fail.push(`map has ${map.groups.length} groups / ${all.length} chapters`);
+    if (all.map((c) => +c.n).join() !== Array.from({ length: 30 }, (_, i) => i + 1).join()) fail.push("map not in reading order");
+    if (st(1) !== "f" || st(20) !== "o" || st(23) !== "o" || st(24) !== "l") fail.push(`statuses wrong: 1=${st(1)} 20=${st(20)} 23=${st(23)} 24=${st(24)}`);
+    const seven = all.find((c) => c.n === "7") || {};
+    if (!seven.sp || seven.t) fail.push("spoiler title shown");
+    if (!map.fullAtMs) fail.push("full read not recorded");
+  }
+  if (og.totalChapters !== 30 || og.chaptersOwned !== 4 || og.chaptersFree !== 1 || og.chaptersLocked !== 25) fail.push(`counts: ${og.totalChapters} ${og.chaptersFree}/${og.chaptersOwned}/${og.chaptersLocked}`);
+  if (og.nextStatus !== "o" || og.ownedAhead !== 3) fail.push(`overgeared next: ${og.nextStatus} ahead ${og.ownedAhead}`);
+  if (!og.coverFile || !fs.existsSync(path.join(dir, "covers", og.coverFile))) fail.push(`cover not saved: ${og.coverFile}`);
+  if (im.nextStatus !== "l") fail.push(`immortality next should be locked: ${im.nextStatus}`);
   console.log("app (refresh):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (refresh reads novel pages only)");

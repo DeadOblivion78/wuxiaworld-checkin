@@ -72,12 +72,43 @@ function novel(slug) {
     document.querySelector('[data-testid="status-text"]').textContent = ${JSON.stringify(real)};
     document.querySelector('[data-testid="wait-progress"]').style.width = '${n.free > 0 ? 0 : 40}%';
   }, ${delay});`;
-  return page(n.title, `<h1>${n.title}</h1>
+  return page(n.title, `<meta property="og:image" content="/cover/${slug}.png"><h1>${n.title}</h1>
+    <p>Chapters: ${n.last} Chapters</p>
     <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> <span data-testid="status-text">${def}</span>
     <div data-testid="wait-progress" style="width: 0%"></div></div>
     <a href="/novel/${slug}/ch-${n.cont}">CONTINUE READING <small>Chapter ${n.cont}</small></a>
-    <nav><button>About</button><button>Chapters</button></nav>`, hydrate);
+    <nav class="tabs"><button>About</button><button id="chTab">Chapters</button></nav><div id="chList"></div>`, hydrate + chapterTab(slug));
 }
+
+// Like the real Chapters tab: groups of 10 (newest first) that load their
+// chapters when opened. Owned ones say "· Owned", locked ones show a karma
+// price, free ones only a date. Chapter 1 counts as free.
+function chapterTab(slug) {
+  const n = S.novels[slug];
+  const groups = [];
+  for (let g = 0, a = 1; a <= n.last; g++, a += 10) groups.push([g + 1, a, Math.min(n.last, a + 9)]);
+  const items = Object.fromEntries(groups.map(([g, a, b]) => {
+    const rows = [];
+    for (let c = b; c >= a; c--) {
+      const st = c === 1 ? '' : n.owned.has(c) ? ' · Owned' : ' · <span data-testid="karma-icon">◎</span> 30';
+      const title = c === 7 ? '<span style="filter: blur(4px)">Chapter 7 - Secret</span> (Spoiler Title)' : `Chapter ${c} - Title ${c}`;
+      rows.push(`<div class="item"><a href="/novel/${slug}/ch-${c}">${title}</a><div>2025.04.03${st}</div></div>`);
+    }
+    return [g, rows.join('')];
+  }));
+  return `
+  document.getElementById('chTab').onclick = () => {
+    document.getElementById('chList').innerHTML = ${JSON.stringify(groups.slice().reverse().map(([g, a, b]) => `<div class="acc"><div role="button" aria-expanded="false" data-g="${g}">${g} Chapters ${a}-${b}</div><div class="body"></div></div>`).join(''))};
+    for (const h of document.querySelectorAll('[data-g]')) h.onclick = () => {
+      h.setAttribute('aria-expanded', 'true');
+      setTimeout(() => { h.nextElementSibling.innerHTML = ITEMS[h.dataset.g]; }, 300);
+    };
+  };
+  const ITEMS = ${JSON.stringify(items)};`;
+}
+
+// 1x1 PNG cover.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 // Like the real chapter page: a row with a back chevron to the novel, and the
 // prev/next arrows top right (icon only). The arrows change chapter without a
@@ -149,6 +180,7 @@ http.createServer((req, res) => {
     }
     if (p.startsWith('/api/karma') || p.startsWith('/api/buy')) { log(`!!! KARMA SPENT ${p}`); S.keys -= 1000; return send(200, 'ok'); }
   }
+  if (p.startsWith('/cover/')) { S.coverHits = (S.coverHits || 0) + 1; res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG); }
   if (p === '/__state') return send(200, JSON.stringify({ ...S, readSet: [...S.readSet], novels: undefined }), 'application/json');
   if (p === '/') {
     const today = new Date().toDateString();

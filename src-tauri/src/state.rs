@@ -118,6 +118,24 @@ pub struct Story {
     pub note: Option<String>,
     pub read_today: u32,
     pub checked_at_ms: Option<i64>,
+    /// When the app last read a chapter of this story (unix ms).
+    pub last_read_ms: Option<i64>,
+    /// Cover image address on the site, and its cached copy (covers/<file>).
+    pub cover_url: Option<String>,
+    pub cover_file: Option<String>,
+    /// Chapter counts from the novel page's Chapters tab (see chapters.rs).
+    pub total_chapters: Option<u32>,
+    pub chapters_free: Option<u32>,
+    pub chapters_owned: Option<u32>,
+    pub chapters_locked: Option<u32>,
+    /// Last full read of the chapter list (unix ms).
+    pub chapter_map_at_ms: Option<i64>,
+    /// The current chapter's and the next chapter's status in that list:
+    /// "o" owned, "f" free, "l" locked.
+    pub map_status: Option<String>,
+    pub next_status: Option<String>,
+    /// Owned or free chapters in a row after the current one.
+    pub owned_ahead: Option<u32>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -179,6 +197,11 @@ pub struct Status {
     pub login_note: Option<String>,
     /// Last time a free-chapter sweep started (unix ms).
     pub last_sweep_ms: Option<i64>,
+    /// Last time the daily chapter-list read started (unix ms).
+    pub last_chapter_scan_ms: Option<i64>,
+    /// Keys awarded today, and per day for the last 7 days (oldest first).
+    pub keys_today: Option<u64>,
+    pub keys_week: Vec<u64>,
     pub log: Vec<LogEntry>,
     #[serde(skip_deserializing)]
     pub running: bool,

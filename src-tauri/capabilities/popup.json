@@ -10,6 +10,8 @@
     "core:default",
     "allow-get-state",
     "allow-overlay-action",
+    "allow-story-covers",
+    "allow-chapter-map",
     "allow-save-settings",
     "allow-add-story",
     "allow-remove-story",

@@ -2,6 +2,7 @@
 
 mod automation;
 mod bridge;
+mod chapters;
 mod creds;
 mod state;
 mod updater;
@@ -50,7 +51,7 @@ static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 fn overlay_height(app: &AppHandle) -> f64 {
     let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
-    (262.0 + n * 59.0).clamp(320.0, 640.0)
+    (262.0 + n * 62.0).clamp(320.0, 660.0)
 }
 
 /// Builds the hidden overlay window. Must not run inside an event handler
@@ -234,7 +235,7 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         // Closing it keeps the app checking in from the tray.
         if let Ok(win) = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
             .title("Wuxiaworld Check-In")
-            .inner_size(420.0, 700.0)
+            .inner_size(1280.0, 820.0)
             .min_inner_size(360.0, 520.0)
             .resizable(true)
             .center()
@@ -334,6 +335,23 @@ fn should_run(d: &state::Persisted, now: i64) -> bool {
     now >= s.next_attempt_ms.unwrap_or(0)
 }
 
+/// Once a day, re-read every story's chapter list (free / owned / locked)
+/// in the background. At most every 6 hours, so a page that can't be read
+/// doesn't cause a loop.
+fn chapters_due(d: &state::Persisted, now: i64) -> bool {
+    let s = &d.status;
+    if d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true) {
+        return false;
+    }
+    if s.last_chapter_scan_ms.is_some_and(|t| now - t < 6 * 3_600_000) {
+        return false;
+    }
+    d.stories
+        .iter()
+        .filter(|st| st.enabled)
+        .any(|st| st.chapter_map_at_ms.is_none_or(|t| now - t >= chapters::FULL_EVERY_MS))
+}
+
 /// When to try again if today's work isn't finished.
 fn next_attempt(d: &state::Persisted, now: i64) -> Option<i64> {
     let s = &d.status;
@@ -428,6 +446,11 @@ async fn scheduler(app: AppHandle) {
         }
         if go {
             do_run(&app, Mode::Full).await;
+        }
+        let daily = !scan && chapters_due(&st.data.lock().unwrap(), now_ms());
+        if daily {
+            state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
+            do_run(&app, Mode::Scan).await;
         }
     }
 }
@@ -654,6 +677,19 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
 #[tauri::command]
 fn remove_story(app: AppHandle, slug: String) {
     state::update(&app, |d| d.stories.retain(|s| s.slug != slug));
+    chapters::remove(&app, &slug);
+}
+
+/// Cached cover images, as data URLs by story slug.
+#[tauri::command]
+fn story_covers(app: AppHandle) -> serde_json::Map<String, serde_json::Value> {
+    chapters::covers(&app)
+}
+
+/// One story's chapter list (free / owned / locked), as last read.
+#[tauri::command]
+fn chapter_map(app: AppHandle, slug: String) -> Option<chapters::ChapterMap> {
+    chapters::load(&app, &slug)
 }
 
 #[tauri::command]
@@ -938,6 +974,8 @@ fn main() {
             import_bookmarks,
             hide_popup,
             overlay_action,
+            story_covers,
+            chapter_map,
             check_updates,
             install_update,
             quit,

@@ -62,16 +62,50 @@ function apply(snap) {
   $('empty').classList.toggle('hidden', stories.length > 0);
   $('list').innerHTML = stories
     .map((s, i) => {
-      const status = s.chapterStatus === 'owned' ? 'owned' : s.chapterStatus === 'locked' ? (s.freeReady && !s.autoUnlockOn ? 'free' : 'locked') : '';
-      const badge = status === 'owned' ? 'Owned' : status === 'locked' ? 'Locked' : status === 'free' ? 'Free' : 'Not checked';
+      const cs = s.chapterStatus === 'owned' ? 'o' : s.chapterStatus === 'locked' ? (s.freeReady && !s.autoUnlockOn ? 'f' : 'l') : s.mapStatus || '';
+      const m = /^\s*Chapter\s+(\d+(?:\s*\([^)]{1,8}\))?)/i.exec(s.chapterLabel || '');
+      const cur = m ? `Ch. ${m[1]}` : s.chapterLabel || 'Not checked yet';
+      const nextNum = m && /^\d+$/.test(m[1]) ? `Ch. ${+m[1] + 1}` : 'Next';
+      const locked = s.nextLocked || s.nextStatus === 'l';
+      const next = locked
+        ? `${icon('l')}<span>${nextNum} · <span class="s-free" data-i="${i}"></span></span>`
+        : s.nextStatus === 'o' || s.nextStatus === 'f'
+          ? `${icon(s.nextStatus)}<span>${nextNum}${s.ownedAhead > 1 ? ` · <span class="good">${s.ownedAhead} ahead</span>` : ` · ${s.nextStatus === 'f' ? 'free' : 'owned'}`}</span>`
+          : `<span class="s-free" data-i="${i}"></span>`;
+      const f = s.chaptersFree, o = s.chaptersOwned, l = s.chaptersLocked;
+      const n = (f || 0) + (o || 0) + (l || 0);
+      const p = n ? Math.round(((f + o) / n) * 100) : 0;
+      const pct = n ? `<span class="s-pct" title="${p}% of the novel is yours"><span class="sb"><i class="bf" style="width:${(f / n) * 100}%"></i><i class="bo" style="width:${(o / n) * 100}%"></i></span><b>${p}%</b></span>` : '';
       return `<li class="story ${s.enabled ? '' : 'off'}" title="${esc(s.title || s.slug)}">
+        <span class="s-cover" data-cover="${esc(s.slug)}" style="${coverBg(s)}">${coverInner(s)}</span>
+        <div class="s-novel"><div class="s-line"><span class="s-title" data-slug="${esc(s.slug)}" title="Open in your browser">${esc(s.title || s.slug)}</span></div></div>
         <div class="s-main">
-          <div class="s-line"><span class="s-title" data-slug="${esc(s.slug)}" title="Open in your browser">${esc(s.title || s.slug)}</span><span class="badge ${status}">${badge}</span></div>
-          <div class="s-line sub"><span class="s-chapter">${esc(s.chapterLabel || 'Not checked yet')}</span><span class="s-per">${esc(s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '')}</span><span class="s-free" data-i="${i}"></span></div>
+          <div class="s-line">${icon(cs)}<span class="s-chapter"><b>${esc(cur)}</b></span></div>
+          <div class="s-line s-next">${next}<span class="ov-pct">${pct}</span></div>
         </div></li>`;
     })
     .join('');
+  loadCovers(stories);
   tick();
+}
+
+const OK = '<svg viewBox="0 0 12 12"><path d="M2.5 6.3l2.3 2.2 4.7-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const LOCK = '<svg viewBox="0 0 12 12"><rect x="2.5" y="5.5" width="7" height="5" rx="1.2" fill="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const icon = (k) => (k === 'o' ? `<span class="ic own">${OK}</span>` : k === 'f' ? `<span class="ic free">${OK}</span>` : k === 'l' ? `<span class="ic lock">${LOCK}</span>` : '');
+let covers = {};
+let coverKey = '';
+function hue(slug) { let h = 0; for (const c of slug) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+const coverBg = (s) => (covers[s.slug] ? 'background:#111' : `background:linear-gradient(160deg, hsl(${hue(s.slug)} 55% 50%), hsl(${(hue(s.slug) + 30) % 360} 55% 22%))`);
+const coverInner = (s) => (covers[s.slug] ? `<img alt="" src="${covers[s.slug]}">` : esc((s.title || s.slug).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()));
+async function loadCovers(stories) {
+  const key = stories.map((s) => `${s.slug}:${s.coverFile || ''}`).join('|');
+  if (key === coverKey) return;
+  coverKey = key;
+  try { covers = await invoke('story_covers'); } catch (_) { covers = {}; }
+  for (const el of document.querySelectorAll('[data-cover]')) {
+    const s = stories.find((x) => x.slug === el.dataset.cover);
+    if (s) { el.setAttribute('style', coverBg(s)); el.innerHTML = coverInner(s); }
+  }
 }
 
 function tick() {
@@ -89,7 +123,7 @@ function tick() {
       const n = s.freeAvailable || s.freePerPeriod || 1;
       t = n > 1 ? `${n} free ready` : 'Free ready';
       ready = true;
-    } else if (s.freeAtMs && s.freeAtMs > now()) t = `${s.nextLocked ? 'Next free in' : 'Free in'} ${fmtDur(s.freeAtMs - now())}`;
+    } else if (s.freeAtMs && s.freeAtMs > now()) t = s.nextLocked || s.nextStatus === 'l' ? fmtDur(s.freeAtMs - now()) : `Free in ${fmtDur(s.freeAtMs - now())}`;
     else if (s.freeAtMs) { t = 'Free ready'; ready = true; }
     el.textContent = t;
     el.classList.toggle('ready', ready);
