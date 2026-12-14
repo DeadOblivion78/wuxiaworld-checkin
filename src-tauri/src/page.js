@@ -301,12 +301,20 @@
     return null;
   }
 
-  async function probeNovel(slug) {
-    await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()), 25000);
-    await sleep(1200);
+  async function probeNovel(slug, opts = {}) {
+    if (opts.quick) {
+      // Refresh: only the top of the page matters (free chapters per
+      // countdown, the countdown, Continue Reading). Answer as soon as those
+      // are drawn; nothing is clicked.
+      await waitFor(() => document.querySelector('h1') && continueLink(slug) && (!findFreeWidget() || freeInfo().status), 15000, 150);
+      await sleep(250);
+    } else {
+      await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()), 25000);
+      await sleep(1200);
+    }
     const c = continueLink(slug);
     let url = c && c.url;
-    if (c && !url && c.el) {
+    if (c && !url && c.el && !opts.quick) {
       // Button without a link: let the site route, then report where it went.
       const before = location.pathname;
       c.el.click();

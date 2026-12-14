@@ -421,10 +421,13 @@ async fn scheduler(app: AppHandle) {
                 }
             });
         }
+        // A Refresh someone asked for goes first and only reads novel pages;
+        // a full run that's due follows right after.
+        if scan {
+            do_run(&app, Mode::Scan).await;
+        }
         if go {
             do_run(&app, Mode::Full).await;
-        } else if scan {
-            do_run(&app, Mode::Scan).await;
         }
     }
 }
