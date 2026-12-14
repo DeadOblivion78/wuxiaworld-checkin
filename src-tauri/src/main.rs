@@ -462,6 +462,7 @@ async fn scheduler(app: AppHandle) {
         // a full run that's due follows right after.
         if scan {
             do_run_guarded(&app, Mode::Scan).await;
+            st.full_scan.store(false, Ordering::SeqCst);
         }
         if go {
             do_run_guarded(&app, Mode::Full).await;
@@ -743,6 +744,14 @@ fn refresh_stories(app: AppHandle) {
     app.state::<AppState>().request_run(true);
 }
 
+/// Refresh that also re-reads every chapter group, even fully owned ones.
+#[tauri::command]
+fn full_scan_stories(app: AppHandle) {
+    let st = app.state::<AppState>();
+    st.full_scan.store(true, Ordering::SeqCst);
+    st.request_run(true);
+}
+
 /// Open a story's listed chapter (or its novel page) in the default browser.
 #[tauri::command]
 fn open_story(app: AppHandle, slug: String) -> Result<(), String> {
@@ -984,6 +993,7 @@ fn main() {
             move_story,
             run_now,
             refresh_stories,
+            full_scan_stories,
             open_story,
             clear_halt,
             sign_in,

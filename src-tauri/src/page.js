@@ -461,11 +461,12 @@
     }
     const heads = groupHeaders();
     const want = new Set(opts.groups || []);
+    const skip = new Set(opts.skip || []);
     const sortText = [...document.querySelectorAll('button, [role="button"], [role="combobox"], select')].map(text).find((t) => /^(Newest|Oldest)$/i.test(t)) || '';
     const groups = [];
     for (const h of heads) {
       const name = groupName(h);
-      const take = opts.all || want.has(name);
+      const take = !skip.has(name) && (opts.all || want.has(name));
       let chapters = null;
       if (take) {
         if (h.getAttribute('aria-expanded') !== 'true') h.click();

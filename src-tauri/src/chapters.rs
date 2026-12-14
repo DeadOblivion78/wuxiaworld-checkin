@@ -288,7 +288,21 @@ pub fn quick_groups(map: &ChapterMap, story: &Story) -> Vec<String> {
         None => out.extend(map.groups.last().map(|g| g.name.clone())),
     }
     out.dedup();
+    let settled = settled_groups(map);
+    out.retain(|n| !settled.contains(n));
     out
+}
+
+/// Groups with nothing left to change: every chapter owned or free. Owned
+/// chapters never lock again, so scans skip these until a Full scan. The
+/// newest group is never settled, because the site adds chapters to it.
+pub fn settled_groups(map: &ChapterMap) -> Vec<String> {
+    let newest = map.groups.iter().map(|g| g.index).max();
+    map.groups
+        .iter()
+        .filter(|g| !g.unread && Some(g.index) != newest && !g.chapters.is_empty() && g.chapters.iter().all(|e| e.s == "o" || e.s == "f"))
+        .map(|g| g.name.clone())
+        .collect()
 }
 
 /// Counts and "what's next" for the story row, from the stored map.
@@ -542,9 +556,14 @@ mod tests {
             ],
         };
         let story = Story { chapter_url: Some("https://www.wuxiaworld.com/novel/x/chapter-2".into()), ..Default::default() };
-        assert_eq!(quick_groups(&m, &story), ["A", "B"]);
+        assert_eq!(quick_groups(&m, &story), ["B"], "A is all owned, so it's skipped");
         let story = Story { chapter_label: Some("Chapter 1 – Start".into()), ..Default::default() };
-        assert_eq!(quick_groups(&m, &story), ["A"]);
+        assert!(quick_groups(&m, &story).is_empty());
+        let mut m2 = m.clone();
+        m2.groups[0].chapters[1].s = "l".into();
+        assert_eq!(quick_groups(&m2, &story), ["A"]);
+        let story = Story { chapter_url: Some("https://www.wuxiaworld.com/novel/x/chapter-2".into()), ..Default::default() };
+        assert_eq!(quick_groups(&m2, &story), ["A", "B"]);
     }
 
     #[test]
@@ -588,6 +607,21 @@ mod tests {
         assert_eq!(m.v, MAP_VERSION);
         let p = merge(None, ListProbe { groups: vec![Group { name: "a".into(), index: 1, chapters: Some(vec![]) }], total_chapters: None }, false);
         assert_eq!(p.v, 0, "a partial read doesn't mark the map current");
+    }
+
+    #[test]
+    fn settled_groups_skip_fully_owned_but_not_newest() {
+        let g = |name: &str, index, s: &[&str]| StoredGroup {
+            name: name.into(),
+            index,
+            chapters: s.iter().map(|x| e("1", x)).collect(),
+            unread: false,
+        };
+        let m = ChapterMap {
+            groups: vec![g("a", 1, &["f", "o"]), g("b", 2, &["o", "l"]), g("c", 3, &["o"]), g("d", 4, &[]), g("e", 5, &["o"])],
+            ..Default::default()
+        };
+        assert_eq!(settled_groups(&m), vec!["a".to_string(), "c".to_string()]);
     }
 
     #[test]

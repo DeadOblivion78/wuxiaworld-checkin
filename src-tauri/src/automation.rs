@@ -334,13 +334,14 @@ impl Run<'_> {
             d.stories.iter().find(|s| s.slug == slug).cloned()
         };
         let Some(story) = story else { return Ok(()) };
-        let full = chapters::full_due(self.app, &story);
-        let groups = if full {
-            Vec::new()
-        } else {
-            chapters::load(self.app, slug).map(|m| chapters::quick_groups(&m, &story)).unwrap_or_default()
-        };
-        let opts = serde_json::json!({ "all": full, "groups": groups });
+        // Full scan button: every group. Otherwise groups that are all owned
+        // or free are skipped, since nothing in them can change.
+        let everything = self.app.state::<state::AppState>().full_scan.load(std::sync::atomic::Ordering::SeqCst);
+        let full = everything || chapters::full_due(self.app, &story);
+        let map = chapters::load(self.app, slug);
+        let skip = if everything { Vec::new() } else { map.as_ref().map(chapters::settled_groups).unwrap_or_default() };
+        let groups = if full { Vec::new() } else { map.map(|m| chapters::quick_groups(&m, &story)).unwrap_or_default() };
+        let opts = serde_json::json!({ "all": full, "groups": groups, "skip": skip });
         let probe: chapters::ListProbe = self
             .site
             .call(&format!("return await __ww.probeChapterList({}, {opts})", js_str(slug)), SECS(if full { 240 } else { 60 }))
