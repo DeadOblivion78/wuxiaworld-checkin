@@ -955,6 +955,33 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// Every UI command must be registered for the ACL (build.rs) and allowed
+    /// for the popup/overlay (capabilities/popup.json), or clicking it fails
+    /// with "not allowed by ACL" (v0.1.12's open_story).
+    #[test]
+    fn ui_commands_are_allowed() {
+        let main = include_str!("main.rs");
+        let build = include_str!("../build.rs");
+        let caps = include_str!("../capabilities/popup.json");
+        let mut lines = main.lines();
+        let mut n = 0;
+        while let Some(l) = lines.next() {
+            if l.trim() != "#[tauri::command]" {
+                continue;
+            }
+            let sig = lines.next().unwrap_or_default();
+            let name = sig.split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or_default().trim();
+            if name.is_empty() || name == "automation_report" {
+                continue;
+            }
+            n += 1;
+            assert!(build.contains(&format!("\"{name}\"")), "{name} missing from build.rs COMMANDS");
+            let perm = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(caps.contains(&perm), "{name} not allowed in capabilities/popup.json");
+        }
+        assert!(n > 10, "found only {n} commands");
+    }
+
     use super::*;
 
     #[test]
