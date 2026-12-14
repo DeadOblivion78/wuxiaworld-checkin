@@ -115,6 +115,7 @@ fn hide_overlay(app: &AppHandle) {
 
 /// Place the overlay by the tray icon, kept on screen, and show it.
 fn reveal_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
+    clear_reset_badge(app);
     let h = overlay_height(app);
     let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, h));
     let mon = anchor
@@ -225,6 +226,7 @@ fn show_popup_async(app: &AppHandle, anchor: Option<tauri::Rect>) {
 }
 
 fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    clear_reset_badge(app);
     if let Some(w) = app.get_webview_window("popup") {
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -307,6 +309,73 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
     let on = app.state::<AppState>().data.lock().unwrap().settings.notifications;
     if on {
         let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+// ------------------------------------------------------------- reset badge --
+
+/// The tray icon with a red dot in its top-right corner: the daily reset has
+/// passed (new check-in and missions) since you last opened the app.
+fn badged(base: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut px = base.to_vec();
+    let r = w.min(h) as f32 * 0.22;
+    let (cx, cy) = (w as f32 - r - 1.0, r + 1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let i = ((y * w + x) * 4) as usize;
+            if d <= r {
+                // Red dot, edge softened by a pixel.
+                let a = (r - d).clamp(0.0, 1.0);
+                let blend = |c: u8, t: u8| (c as f32 * (1.0 - a) + t as f32 * a) as u8;
+                px[i] = blend(px[i], 0xef);
+                px[i + 1] = blend(px[i + 1], 0x44);
+                px[i + 2] = blend(px[i + 2], 0x44);
+                px[i + 3] = px[i + 3].max((a * 255.0) as u8);
+            } else if d <= r + 2.5 {
+                // Clear ring so the dot stands apart from the icon.
+                px[i + 3] = 0;
+            }
+        }
+    }
+    px
+}
+
+fn set_tray_badge(app: &AppHandle, on: bool) {
+    let Some(tray) = app.tray_by_id("main") else { return };
+    let Ok(img) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) else { return };
+    if on {
+        let px = badged(img.rgba(), img.width(), img.height());
+        let _ = tray.set_icon(Some(tauri::image::Image::new_owned(px, img.width(), img.height())));
+        // A template icon is drawn in one color by macOS, which would hide the red.
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_icon_as_template(false);
+        let _ = tray.set_tooltip(Some("Wuxiaworld Check-In · new day: check-in and missions reset"));
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(t) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
+                let _ = tray.set_icon(Some(t));
+            }
+            let _ = tray.set_icon_as_template(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tray.set_icon(Some(img));
+        let _ = tray.set_tooltip(Some("Wuxiaworld Check-In"));
+    }
+}
+
+/// Opening the app (popup, window or the right-click list) counts as seeing it.
+fn clear_reset_badge(app: &AppHandle) {
+    let had = state::update(app, |d| match d.status.reset_badge.take() {
+        Some(r) => {
+            d.status.reset_seen = Some(r);
+            true
+        }
+        None => false,
+    });
+    if had {
+        set_tray_badge(app, false);
     }
 }
 
@@ -452,11 +521,20 @@ async fn scheduler(app: AppHandle) {
             (forced || should_run(&d, now), new_period)
         };
         if new_period {
-            state::update(&app, |d| {
+            let badge = state::update(&app, |d| {
                 for s in d.stories.iter_mut() {
                     s.read_today = 0;
                 }
+                let r = d.status.reset_at_ms;
+                let raise = d.status.reset_seen != r && d.status.reset_badge.is_none();
+                if raise {
+                    d.status.reset_badge = r;
+                }
+                raise
             });
+            if badge {
+                set_tray_badge(&app, true);
+            }
         }
         // A Refresh someone asked for goes first and only reads novel pages;
         // a full run that's due follows right after.
@@ -1021,6 +1099,10 @@ fn main() {
                 show_popup(app.handle(), None);
             }
 
+            // A reset that passed before the app last closed, still unseen.
+            if app.state::<AppState>().data.lock().unwrap().status.reset_badge.is_some() {
+                set_tray_badge(app.handle(), true);
+            }
             tauri::async_runtime::spawn(scheduler(app.handle().clone()));
             tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));
             Ok(())
@@ -1095,6 +1177,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn badge_is_a_red_dot_top_right() {
+        let (w, h) = (64u32, 64u32);
+        let base = vec![255u8; (w * h * 4) as usize]; // white, opaque
+        let px = badged(&base, w, h);
+        let at = |x: u32, y: u32| &px[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
+        assert_eq!(at(w - 15, 14), &[0xef, 0x44, 0x44, 255], "dot centre is red");
+        assert_eq!(at(2, h - 2), &[255, 255, 255, 255], "rest of the icon untouched");
+    }
 
     #[test]
     fn parses_links() {
