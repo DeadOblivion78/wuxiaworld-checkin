@@ -535,7 +535,7 @@ async fn scheduler(app: AppHandle) {
                 _ = st.wake.notified() => {}
             }
         }
-        first = false;
+        let boot = std::mem::replace(&mut first, false);
         let forced = st.force_run.swap(false, Ordering::SeqCst);
         let scan = st.force_scan.swap(false, Ordering::SeqCst);
         let now = now_ms();
@@ -569,7 +569,12 @@ async fn scheduler(app: AppHandle) {
         if go {
             do_run_guarded(&app, Mode::Full).await;
         }
-        let daily = !scan && chapters_due(&st.data.lock().unwrap(), now_ms());
+        // Right after launch the chapter-list check waits for the next tick
+        // when the user chose not to refresh on start.
+        let daily = !scan && {
+            let d = st.data.lock().unwrap();
+            !(boot && !d.settings.refresh_on_start) && chapters_due(&d, now_ms())
+        };
         if daily {
             state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
             do_run_guarded(&app, Mode::Scan).await;
@@ -1114,10 +1119,12 @@ fn main() {
             }
 
             // First launch: show the popup so there's something to set up.
+            // The window style opens its window too, unless set to start minimized.
             let fresh = {
                 let st = app.state::<AppState>();
                 let d = st.data.lock().unwrap();
-                (d.stories.is_empty() && d.status.logged_in != Some(true)) || d.settings.window_mode()
+                (d.stories.is_empty() && d.status.logged_in != Some(true))
+                    || (d.settings.window_mode() && !d.settings.start_minimized)
             };
             if fresh {
                 show_popup(app.handle(), None);
@@ -1310,6 +1317,8 @@ mod data_tests {
         assert_eq!(d.settings.interval_value, 3);
         assert_eq!(d.settings.app_mode, "tray"); // new field gets its default
         assert!(d.settings.fill_gaps, "fill the gaps is on by default for existing users");
+        assert!(!d.settings.start_minimized && d.settings.refresh_on_start, "startup behaves as before until changed");
+        assert!(st.force_scan.load(Ordering::SeqCst), "an update re-reads the stories by default");
         assert_eq!(d.stories[0].fill_gaps, None);
         assert_eq!(d.stories[0].slug, "overgeared");
         assert!(dir.join("state.vold.json").exists()); // backup made
@@ -1322,6 +1331,20 @@ mod data_tests {
         let st = AppState::load(path.clone(), "9.9.9");
         assert_eq!(st.data.lock().unwrap().stories.len(), 1);
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("state.unreadable-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_refresh_on_start_when_asked() {
+        let dir = std::env::temp_dir().join(format!("ww-test-nr-{}", state::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        std::fs::write(&path, r#"{"appVersion":"0.2.10","settings":{"refreshOnStart":false,"startMinimized":true,"appMode":"window"}}"#).unwrap();
+        let st = AppState::load(path.clone(), "9.9.9");
+        assert!(!st.force_scan.load(Ordering::SeqCst), "no re-read after an update when switched off");
+        st.save();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"refreshOnStart\": false") && saved.contains("\"startMinimized\": true"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

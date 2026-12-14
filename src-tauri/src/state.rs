@@ -43,6 +43,12 @@ pub struct Settings {
     /// (from the chapter grid) instead of the next chapter after the
     /// current one. Per novel it can be switched off (Story::fill_gaps).
     pub fill_gaps: bool,
+    /// Window style: launch hidden in the tray instead of opening the window.
+    pub start_minimized: bool,
+    /// Re-read the stories when the app starts (after an update, and the
+    /// daily chapter-list check on the first tick). Off: show the saved
+    /// data and leave refreshing to the schedule and the Refresh button.
+    pub refresh_on_start: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -66,6 +72,8 @@ impl Default for Settings {
             free_sweep: true,
             free_sweep_at: 10,
             fill_gaps: true,
+            start_minimized: false,
+            refresh_on_start: true,
             extra: Default::default(),
         }
     }
@@ -403,6 +411,8 @@ impl AppState {
             }
             data.app_version = version.to_string();
         }
+        // The user can turn off the re-read after an update; the saved data is shown instead.
+        let upgraded = upgraded && data.settings.refresh_on_start;
         Self {
             data: Mutex::new(data),
             path,
