@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "move_story",
     "run_now",
     "refresh_stories",
+    "open_story",
     "clear_halt",
     "sign_in",
     "sign_out",
