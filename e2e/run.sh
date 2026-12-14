@@ -10,6 +10,7 @@ APP_ID=com.deadoblivion78.wuxiaworld-checkin
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID"
 WAIT="${WAIT:-300}"
 
+node e2e/parse-items.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
@@ -174,7 +175,9 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
     if (st(1) !== "f" || st(20) !== "o" || st(23) !== "o" || st(24) !== "l") fail.push(`statuses wrong: 1=${st(1)} 20=${st(20)} 23=${st(23)} 24=${st(24)}`);
     const seven = all.find((c) => c.n === "7") || {};
     if (!seven.sp || seven.t) fail.push("spoiler title shown");
-    if (!map.fullAtMs) fail.push("full read not recorded");
+    if (!map.fullAtMs || map.v !== 2) fail.push(`full read not recorded (v=${map.v})`);
+    const t = (n) => (all.find((c) => c.n === String(n)) || {}).t;
+    if (t(5) !== "Title 5" || t(4) !== "" || t(20) !== "") fail.push(`titles wrong: 5=${t(5)} 4=${t(4)} 20=${t(20)}`);
   }
   if (og.totalChapters !== 30 || og.chaptersOwned !== 4 || og.chaptersFree !== 1 || og.chaptersLocked !== 25) fail.push(`counts: ${og.totalChapters} ${og.chaptersFree}/${og.chaptersOwned}/${og.chaptersLocked}`);
   if (og.nextStatus !== "o" || og.ownedAhead !== 3) fail.push(`overgeared next: ${og.nextStatus} ahead ${og.ownedAhead}`);

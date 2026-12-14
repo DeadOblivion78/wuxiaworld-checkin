@@ -90,9 +90,11 @@ function chapterTab(slug) {
   const items = Object.fromEntries(groups.map(([g, a, b]) => {
     const rows = [];
     for (let c = b; c >= a; c--) {
-      const st = c === 1 ? '' : n.owned.has(c) ? ' · Owned' : ' · <span data-testid="karma-icon">◎</span> 30';
-      const title = c === 7 ? '<span style="filter: blur(4px)">Chapter 7 - Secret</span> (Spoiler Title)' : `Chapter ${c} - Title ${c}`;
-      rows.push(`<div class="item"><a href="/novel/${slug}/ch-${c}">${title}</a><div>2025.04.03${st}</div></div>`);
+      // Like the live site: number, date and state sit in separate elements
+      // with no whitespace between them, so textContent glues them together.
+      const st = c === 1 ? '' : n.owned.has(c) ? '<span>·</span><span>Owned</span>' : '<span>·</span><span data-testid="karma-icon">◎</span><span>30</span>';
+      const title = c === 7 ? '<span style="filter: blur(4px)">Chapter 7 - Secret</span> (Spoiler Title)' : c % 2 ? `<span>Chapter ${c} – Title ${c}</span>` : `<span>Chapter ${c}</span>`;
+      rows.push(`<div class="item"><a href="/novel/${slug}/ch-${c}">${title}</a><div><span>2025.04.03</span>${st}</div></div>`);
     }
     return [g, rows.join('')];
   }));

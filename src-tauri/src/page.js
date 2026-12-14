@@ -404,22 +404,51 @@
     });
   }
   const blurred = (el) => [el, ...el.querySelectorAll('*')].some((e) => /blur/.test(getComputedStyle(e).filter || ''));
+  // The item's text with a line break between separate text pieces. The site
+  // puts "Chapter 2050" and "2024.06.04 · Owned" in separate elements with no
+  // space between them, so plain textContent glues them ("Chapter 20502024.06.04").
+  function itemLines(el) {
+    const out = [];
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const t = clean(n.nodeValue || '');
+      if (t) out.push(t);
+    }
+    return out.join('\n');
+  }
+  // Split one chapter item into number, title and state. Works on separate
+  // lines, and also on text that was glued together. The date
+  // ("2024.06.04") splits the title part from the state part.
+  function parseItem(raw, href) {
+    const s = String(raw || '').replace(/\r/g, '');
+    const d = /((?:19|20)\d{2})[.\-/](\d{2})[.\-/](\d{2})(?!\d)/.exec(s);
+    const head = (d ? s.slice(0, d.index) : s.split('\n')[0]).split('\n').map(clean).filter(Boolean).join(' ');
+    const tail = d ? s.slice(d.index + d[0].length) : s.slice(head.length);
+    const NUM = String.raw`(\d+[A-Za-z]?(?:\s*\([^)]{1,8}\))?)`;
+    const lead = new RegExp(String.raw`^Chapter\s+` + NUM + String.raw`(?![\d.])\s*(?:[-–—:]\s*)?`, 'i').exec(head);
+    const any = lead || new RegExp(String.raw`\bChapter\s+` + NUM + String.raw`(?![\d.])`, 'i').exec(head);
+    const fromHref = /chapter-(\d+[a-z]?)(?:[^\d]|$)/i.exec(href || '');
+    return {
+      n: any ? clean(any[1]) : fromHref ? fromHref[1] : '',
+      t: clean(lead ? head.slice(lead[0].length) : head),
+      date: d ? `${d[1]}.${d[2]}.${d[3]}` : '',
+      owned: /\bOwned\b/i.test(tail),
+      priced: /·\s*\d+/.test(tail),
+    };
+  }
   function readChapter(a, box) {
     // The item: the largest ancestor (inside the group) with only this link.
     let item = a;
     while (item.parentElement && item.parentElement !== box && item.parentElement.querySelectorAll('a[href*="/novel/"]').length === 1) item = item.parentElement;
-    const all = text(item);
-    const firstLine = clean((item.innerText || '').split('\n')[0]) || text(a);
-    const spoiler = /\(Spoiler Title\)/i.test(all) || blurred(item.querySelector('h1,h2,h3,h4,h5,h6,p,span,div') || a);
-    const num = /Chapter\s+(\d+(?:\s*\([^)]{1,8}\))?)/i.exec(firstLine) || /chapter-(\d+)/i.exec(a.getAttribute('href') || '');
-    const owned = /·\s*Owned\b|\bOwned\s*$/i.test(all);
-    const priced = !!item.querySelector('[data-testid="karma-icon"], [data-testid="voucher-amount"]') || /\d{4}[.\-/]\d{2}[.\-/]\d{2}\s*·\s*\d+/.test(all);
-    const title = spoiler ? '' : clean(firstLine.replace(/^Chapter\s+\d+(?:\s*\([^)]{1,8}\))?\s*[-–—:]?\s*/i, ''));
+    const lines = itemLines(item);
+    const spoiler = /\(Spoiler Title\)/i.test(lines) || blurred(item.querySelector('h1,h2,h3,h4,h5,h6,p,span,div') || a);
+    const it = parseItem(lines, a.getAttribute('href') || '');
+    const priced = it.priced || !!item.querySelector('[data-testid="karma-icon"], [data-testid="voucher-amount"]');
     return {
-      n: num ? clean(num[1]) : '',
-      t: title,
+      n: it.n,
+      t: spoiler ? '' : it.t,
       sp: spoiler || undefined,
-      s: owned ? 'o' : priced ? 'l' : 'f',
+      s: it.owned ? 'o' : priced ? 'l' : 'f',
       p: new URL(a.href).pathname,
     };
   }
@@ -648,7 +677,7 @@
     writable: false,
     value: Object.freeze({
       probeRewards, redeemOne, probeNovel, probeChapter, goNext, goPrev, probeBookmarks,
-      startLogin, fillLogin, waitLogin, loginState, probeChapterList,
+      startLogin, fillLogin, waitLogin, loginState, probeChapterList, parseItem,
       armed: isArmed, blocked: () => blocked.slice(),
     }),
   });
