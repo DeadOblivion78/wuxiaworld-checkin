@@ -238,10 +238,33 @@ impl Run<'_> {
     }
 
     async fn novel(&mut self, slug: &str) -> Result<Novel, String> {
-        self.site.goto(&format!("{}/novel/{slug}", *SITE)).await?;
-        self.site
-            .call(&format!("return await __ww.probeNovel({})", js_str(slug)), SECS(45))
-            .await
+        self.novel_checked(slug, false, false).await
+    }
+
+    /// Read a novel page. A running countdown is trusted at once. "Free
+    /// chapters ready" is only believed when a second, fresh load of the page
+    /// says the same, because the page can show its default "free" state
+    /// before your own timer has loaded.
+    async fn novel_checked(&mut self, slug: &str, quick: bool, already_here: bool) -> Result<Novel, String> {
+        let target = format!("{}/novel/{slug}", *SITE);
+        let probe = format!("return await __ww.probeNovel({}, {{ quick: {quick} }})", js_str(slug));
+        if !already_here {
+            self.site.goto(&target).await?;
+        }
+        let first: Novel = self.site.call(&probe, SECS(45)).await?;
+        if !first.free.ready {
+            return Ok(first);
+        }
+        self.site.goto(&target).await?;
+        let second: Novel = self.site.call(&probe, SECS(45)).await?;
+        if !second.free.ready {
+            self.log(format!(
+                "{}: the page first showed free chapters, then your timer ({}); using the timer",
+                if second.title.is_empty() { slug } else { &second.title },
+                second.free.status
+            ));
+        }
+        Ok(second)
     }
 
     /// Refresh one story from its novel page alone: free chapters per
@@ -251,13 +274,7 @@ impl Run<'_> {
         let slug = story.slug.clone();
         let target = format!("{}/novel/{slug}", *SITE);
         let here = self.site.win.url().map(|u| u.to_string()).unwrap_or_default();
-        if here.trim_end_matches('/') != target {
-            self.site.goto(&target).await?;
-        }
-        let n: Novel = self
-            .site
-            .call(&format!("return await __ww.probeNovel({}, {{ quick: true }})", js_str(&slug)), SECS(25))
-            .await?;
+        let n = self.novel_checked(&slug, true, here.trim_end_matches('/') == target).await?;
         self.apply_free(&slug, &n);
         // The app's own place (a chapter it waits on, or a start chapter the
         // user picked) stays; otherwise follow the site's Continue Reading.

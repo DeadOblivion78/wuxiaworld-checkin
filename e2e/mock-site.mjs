@@ -15,6 +15,7 @@ const S = {
   events: [],
   arrowLoads: 0,
   chapterHits: 0,
+  novelLoads: 0,
   novels: {
     overgeared: { title: 'Overgeared', owned: new Set([20, 21, 22, 23]), last: 30, cont: 20, free: 1, perPeriod: 1, autoUnlock: false },
     'realm-walker': { title: 'Realm Walker', owned: new Set([1, 2, 3, 4]), last: 40, cont: 1, free: 2, perPeriod: 2, autoUnlock: false },
@@ -65,10 +66,12 @@ function novel(slug) {
   // your own timer replaces it a moment later.
   const def = `${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''}`;
   const real = n.free > 0 ? `${n.free} Free Chapter${n.free > 1 ? 's' : ''}` : '22:33:18';
+  // The very first novel page (cold start) takes 5 s to load your timer.
+  const delay = S.novelLoads++ === 0 ? 5000 : 900;
   const hydrate = `setTimeout(() => {
     document.querySelector('[data-testid="status-text"]').textContent = ${JSON.stringify(real)};
     document.querySelector('[data-testid="wait-progress"]').style.width = '${n.free > 0 ? 0 : 40}%';
-  }, 900);`;
+  }, ${delay});`;
   return page(n.title, `<h1>${n.title}</h1>
     <div><span>${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''} Every 23 Hrs</span> <span data-testid="status-text">${def}</span>
     <div data-testid="wait-progress" style="width: 0%"></div></div>
