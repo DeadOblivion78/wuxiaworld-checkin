@@ -19,6 +19,7 @@
     "allow-move-story",
     "allow-run-now",
     "allow-refresh-stories",
+    "allow-full-scan-stories",
     "allow-open-story",
     "allow-clear-halt",
     "allow-sign-in",

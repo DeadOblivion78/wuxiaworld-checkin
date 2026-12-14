@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-full-scan-stories"
+description = "Enables the full_scan_stories command without any pre-configured scope."
+commands.allow = ["full_scan_stories"]
+
+[[permission]]
+identifier = "deny-full-scan-stories"
+description = "Denies the full_scan_stories command without any pre-configured scope."
+commands.deny = ["full_scan_stories"]

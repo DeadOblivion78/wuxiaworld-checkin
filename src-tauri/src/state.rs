@@ -272,6 +272,8 @@ pub struct AppState {
     pub wake: Notify,
     pub force_run: AtomicBool,
     pub force_scan: AtomicBool,
+    /// The next Refresh re-reads every chapter group, settled ones too.
+    pub full_scan: AtomicBool,
 }
 
 fn newest_backup(dir: &std::path::Path) -> Option<PathBuf> {
@@ -333,6 +335,7 @@ impl AppState {
             wake: Notify::new(),
             force_run: AtomicBool::new(false),
             force_scan: AtomicBool::new(upgraded),
+            full_scan: AtomicBool::new(false),
         }
     }
 
