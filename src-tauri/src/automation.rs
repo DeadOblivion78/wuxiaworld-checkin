@@ -42,6 +42,7 @@ struct Rewards {
     keys: Option<u64>,
     streak: Option<String>,
     streak_tier: Option<String>,
+    streak_badge: Option<String>,
     streak_rewards: Vec<state::StreakReward>,
     reset_in_ms: Option<i64>,
     missions: Vec<Mission>,
@@ -180,7 +181,11 @@ impl Run<'_> {
         if r.keys.is_some() {
             self.keys = r.keys;
         }
+        if let Some(url) = r.streak_badge.as_deref() {
+            chapters::cache_badge(self.app, url);
+        }
         state::update(self.app, |d| {
+            let prev_missions = d.status.missions.clone();
             let s = &mut d.status;
             if r.logged_in || r.has_rewards {
                 s.logged_in = Some(true);
@@ -199,6 +204,13 @@ impl Run<'_> {
             }
             if !r.streak_rewards.is_empty() {
                 s.streak_rewards = r.streak_rewards.clone();
+            }
+            // Missions keep the key reward from the last read if this one
+            // didn't show it.
+            for m in s.missions.iter_mut().filter(|m| m.reward == 0) {
+                if let Some(old) = prev_missions.iter().find(|o| o.target == m.target && o.reward > 0) {
+                    m.reward = old.reward;
+                }
             }
             if !r.missions.is_empty() {
                 s.missions = r.missions.clone();

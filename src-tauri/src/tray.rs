@@ -138,7 +138,7 @@ mod tests {
     fn marks_follow_the_missions_and_the_reset() {
         let mut d = Persisted::default();
         assert_eq!(look(&d, 0), Look::default(), "never ran: plain icon");
-        let m = |t: u32, p: u32, r: bool| Mission { target: t, total: t, progress: p, redeemed: r, can_redeem: false };
+        let m = |t: u32, p: u32, r: bool| Mission { target: t, total: t, progress: p, redeemed: r, can_redeem: false, reward: 0 };
         d.status.reset_at_ms = Some(1_000);
         d.status.missions = vec![m(10, 3, false), m(2, 2, true), m(5, 3, false)];
         assert_eq!(look(&d, 0).dots, Some([true, false, false]));

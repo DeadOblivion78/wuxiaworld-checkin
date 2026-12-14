@@ -59,12 +59,15 @@
 
     <!-- Wide (big window): a row of tiles. -->
     <section class="tiles wide-only">
-      <div class="tile glass-card">
+      <div class="tile glass-card t-miss">
         <div class="row between"><span class="lbl">Today's missions</span><span class="small" id="wProgText"></span></div>
-        <div class="row between end"><div class="big"><span id="wProg">0</span><span class="of">/<span id="wTotal">10</span></span></div><div class="chips" id="wMarks"></div></div>
+        <div class="tm-body">
+          <div class="tm-count"><div class="big"><span id="wProg">0</span><span class="of">/<span id="wTotal">10</span></span></div><div class="small muted">chapters today</div></div>
+          <div class="tm-list" id="wMissions"></div>
+        </div>
         <div class="track"><div class="fill" id="wFill"></div></div>
       </div>
-      <div class="tile glass-card">
+      <div class="tile glass-card t-streak">
         <div class="row between"><span class="lbl">Check-in streak</span><span class="pill" id="wCheckin"><span class="dot"></span><span id="wCheckinText"></span></span></div>
         <div class="streak-box wide" id="wStreakBox"></div>
       </div>

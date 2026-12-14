@@ -475,6 +475,68 @@ pub fn cache_cover(app: &AppHandle, story: &Story, url: &str) {
     });
 }
 
+/// Download an image (at most MAX_COVER) and tell its file extension.
+fn fetch_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let agent = crate::updater::http_agent(std::time::Duration::from_secs(30), "wuxiaworld-checkin");
+    let mut res = agent.get(url).call().map_err(|e| e.to_string())?;
+    let ct = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let ext = if ct.contains("png") {
+        "png"
+    } else if ct.contains("webp") {
+        "webp"
+    } else if ct.contains("gif") {
+        "gif"
+    } else if ct.contains("svg") {
+        "svg"
+    } else if ct.contains("jpeg") || ct.contains("jpg") {
+        "jpg"
+    } else {
+        return Err(format!("not an image ({ct})"));
+    };
+    let body = res.body_mut().with_config().limit(MAX_COVER).read_to_vec().map_err(|e| e.to_string())?;
+    Ok((body, ext))
+}
+
+/// The streak rank's badge picture, saved once as covers/_streak-badge.<ext>
+/// (and again only when its address changes, i.e. a new rank).
+pub fn cache_badge(app: &AppHandle, url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    let dir = data_dir(app).join("covers");
+    let (same, have) = {
+        let st = app.state::<AppState>();
+        let d = st.data.lock().unwrap();
+        let s = &d.status;
+        (s.streak_badge_url.as_deref() == Some(url), s.streak_badge_file.as_ref().is_some_and(|f| dir.join(f).exists()))
+    };
+    if same && have {
+        return;
+    }
+    let (app, url) = (app.clone(), url.to_string());
+    std::thread::spawn(move || match fetch_image(&url) {
+        Ok((bytes, ext)) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let name = format!("_streak-badge.{ext}");
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.starts_with("_streak-badge.") && n != name {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            if std::fs::write(dir.join(&name), bytes).is_ok() {
+                state::update(&app, |d| {
+                    d.status.streak_badge_url = Some(url.clone());
+                    d.status.streak_badge_file = Some(name.clone());
+                });
+            }
+        }
+        Err(e) => state::log(&app, "warn", format!("Couldn't save the streak badge ({e})")),
+    });
+}
+
 fn b64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -494,7 +556,12 @@ pub fn covers(app: &AppHandle) -> serde_json::Map<String, serde_json::Value> {
     let files: Vec<(String, String)> = {
         let st = app.state::<AppState>();
         let d = st.data.lock().unwrap();
-        d.stories.iter().filter_map(|s| Some((s.slug.clone(), s.cover_file.clone()?))).collect()
+        let mut f: Vec<(String, String)> = d.stories.iter().filter_map(|s| Some((s.slug.clone(), s.cover_file.clone()?))).collect();
+        // The streak rank's badge rides along under "_streak".
+        if let Some(b) = d.status.streak_badge_file.clone() {
+            f.push(("_streak".into(), b));
+        }
+        f
     };
     let mut out = serde_json::Map::new();
     for (slug, f) in files {
@@ -503,6 +570,7 @@ pub fn covers(app: &AppHandle) -> serde_json::Map<String, serde_json::Value> {
         }
         let mime = match f.rsplit('.').next() {
             Some("png") => "image/png",
+            Some("svg") => "image/svg+xml",
             Some("webp") => "image/webp",
             Some("gif") => "image/gif",
             _ => "image/jpeg",

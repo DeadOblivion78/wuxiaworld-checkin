@@ -59,10 +59,11 @@ function paintCover(el, s) {
   el.innerHTML = src ? `<img alt="" src="${src}">` : esc((s.title || s.slug).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase());
 }
 async function loadCovers(stories) {
-  const key = stories.map((s) => `${s.slug}:${s.coverFile || ''}`).join('|');
+  const key = stories.map((s) => `${s.slug}:${s.coverFile || ''}`).join('|') + `|_streak:${(S && S.status.streakBadgeFile) || ''}`;
   if (key === coverKey) return;
   coverKey = key;
   try { covers = await invoke('story_covers'); } catch (_) { covers = {}; }
+  if (covers._streak && S) { $('wStreakBox').innerHTML = streakHtml(S.status); $('nStreak').innerHTML = streakHtml(S.status); }
   for (const el of document.querySelectorAll('[data-cover]')) {
     const s = S.stories.find((x) => x.slug === el.dataset.cover);
     if (s) paintCover(el, s);
@@ -193,7 +194,17 @@ function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
   $('wProgText').className = `small ${allRedeemed ? 'good' : 'muted'}`;
   $('wFill').style.width = `${Math.min(100, (prog / total) * 100)}%`;
   $('wFill').classList.toggle('done', allRedeemed);
-  $('wMarks').innerHTML = $('marks').innerHTML;
+  $('wMissions').innerHTML = missions.map((m) => {
+    const t = m.target || m.total;
+    const p = m.redeemed ? t : Math.min(t, m.progress || 0);
+    const cls = m.redeemed ? 'done' : m.canRedeem ? 'claim' : '';
+    const ic = m.redeemed ? OK : m.canRedeem ? '★' : '';
+    const state = m.redeemed ? 'Redeemed' : m.canRedeem ? 'Ready to redeem' : `${t - p} to go`;
+    return `<div class="tm ${cls}" title="Read ${t} new chapters: ${state}">
+      <div class="tm-top"><b class="tm-ic">${ic}</b><span class="tm-name">Read ${t}</span>${m.reward ? `<span class="tm-rw">${KEY_IC}${m.reward}</span>` : ''}</div>
+      <div class="tm-bar"><i style="width:${(p / t) * 100}%"></i></div>
+      <div class="tm-foot"><span>${p}/${t}</span><span>${state}</span></div></div>`;
+  }).join('');
   $('wCheckin').className = `pill small ${st.running ? 'run' : done ? 'ok' : ''}`;
   $('wCheckinText').textContent = done ? (st.checkinAtMs ? fmtTime(st.checkinAtMs) : 'done') : 'pending';
   $('wStreakBox').innerHTML = streakHtml(st);
@@ -222,14 +233,21 @@ function streakHtml(st) {
   const sm = /(\d+)\s*\/\s*(\d+)/.exec(st.streak || '');
   if (!sm) return '<span class="small muted">Read on the next check-in</span>';
   const [d, of] = [+sm[1], +sm[2]];
+  const badge = covers._streak ? `<img alt="" src="${covers._streak}">` : KEY_IC;
+  const left = of - d;
   const days = (st.streakRewards || []).slice(0, 5).map((r) => {
     const lab = r.label === 'TODAY' ? 'Today' : r.label === 'BONUS' ? 'Bonus' : 'keys';
     return `<div class="sd ${r.label === 'TODAY' ? 'now' : ''} ${r.label === 'BONUS' ? 'bonus' : ''}" title="Day ${r.day}: ${r.keys} keys${r.label === 'BONUS' ? ' (bonus)' : ''}">
       <span class="d">Day ${r.day}</span><b>${KEY_IC}${r.keys}</b><span class="l">${lab}</span></div>`;
   }).join('');
-  return `<div class="st-head"><span class="st-tier">${esc(st.streakTier || 'Streak')}</span><span class="st-n"><b>${d}</b>/${of} days</span></div>
-    <div class="st-bar"><i style="width:${Math.min(100, (d / of) * 100)}%"></i></div>
-    ${days ? `<div class="st-days">${days}</div>` : ''}`;
+  const upcoming = (st.streakRewards || []).filter((r) => r.label !== 'TODAY');
+  const bonus = upcoming.find((r) => r.label === 'BONUS');
+  const sub = left > 0 ? `${left} day${left === 1 ? '' : 's'} to finish${bonus ? ` · bonus on day ${bonus.day}` : ''}` : 'Streak complete';
+  return `<div class="st-rank"><div class="st-badge">${badge}</div>
+      <div class="st-main"><div class="st-head"><span class="st-tier">${esc(st.streakTier || 'Check-in streak')}</span><span class="st-n"><b>${d}</b>/${of} days</span></div>
+      <div class="st-bar"><i style="width:${Math.min(100, (d / of) * 100)}%"></i></div>
+      <div class="st-sub">${sub}</div></div></div>
+    ${days ? `<div class="st-days">${days}</div>` : '<div class="st-days empty">Streak rewards show after the next check-in</div>'}`;
 }
 
 // Times that change every second: reset, next free unlock.

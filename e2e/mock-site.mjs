@@ -62,7 +62,7 @@ function rewards() {
   const rows = S.awards.slice().reverse().map((a) => `<tr><td>${a.keys}</td><td>${fmt(a.at)} (Local)</td><td>${a.reason}</td></tr>`).join('');
   return page('Daily Rewards', `<h2>Daily Rewards</h2>
     <section><h3>My Cultivation Keys</h3><b>${S.keys.toLocaleString('en-US')}</b><p>Keep going to get more free cultivation keys</p>
-    <div><b>Immersed Reader</b><div>PROGRESS</div><div>7/28 DAYS</div></div>
+    <div><img src="/cover/_badge.png" width="48" height="48" alt=""><b>Immersed Reader</b><div>PROGRESS</div><div>7/28 DAYS</div></div>
     <div>STREAK REWARDS</div><div class="days">${[[7, 5, 'TODAY'], [8, 5, 'KEYS'], [9, 5, 'KEYS'], [10, 7, 'BONUS'], [11, 5, 'KEYS']].map(([d, k, l]) => `<div><div>Day ${d}</div><div>🔑 ${k}</div><div>${l}</div></div>`).join('')}</div></section>
     <section><h3>Mission rewards</h3><span>Resets in 23:40 Hour(s)</span>${cards}</section>
     <label>Show awarded time in UTC <input type="checkbox"></label>

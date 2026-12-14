@@ -201,6 +201,8 @@
         total,
         redeemed,
         canRedeem: !disabled && !redeemed && /^(REDEEM|CLAIM)\b/.test(btxt),
+        // The keys this mission pays ("2 keys").
+        reward: (/(\d+)\s*keys?\b/i.exec(seg) || [0, 0])[1] | 0,
         _btn: btn,
       });
     });
@@ -257,12 +259,27 @@
       keys: keysM ? +keysM[1].replace(/,/g, '') : null,
       streak: streakM ? `${streakM[1]}/${streakM[2]}` : null,
       streakTier: tierM ? clean(tierM[1]) : null,
+      streakBadge: tierM ? streakBadge(clean(tierM[1])) : null,
       streakRewards,
       resetInMs: resetM ? hms(resetM[1], resetM[2], 0) : null,
       missions,
       awards: rows,
       blocked: blocked.slice(),
     };
+  }
+
+  // The rank's badge picture next to its name ("Immersed Reader"): an <img>
+  // (or a background image) in the box around the name.
+  function streakBadge(tier) {
+    const abs = (u) => { try { return new URL(u, location.href).href; } catch (_) { return null; } };
+    const name = [...document.querySelectorAll('body *')].find((el) => el.children.length === 0 && text(el) === tier);
+    for (let box = name, i = 0; box && i < 4; box = box.parentElement, i++) {
+      const img = box.querySelector && box.querySelector('img');
+      if (img && (img.currentSrc || img.src)) return abs(img.currentSrc || img.src);
+      const bg = box.querySelector && [...box.querySelectorAll('*')].map((e) => getComputedStyle(e).backgroundImage).find((b) => /^url\(/.test(b || ''));
+      if (bg) return abs(/url\(["']?(.*?)["']?\)/.exec(bg)[1]);
+    }
+    return null;
   }
 
   async function probeRewards() {

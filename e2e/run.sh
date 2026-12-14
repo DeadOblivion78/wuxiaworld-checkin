@@ -56,6 +56,8 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   const evil = d.stories.find((x) => x.slug === "evil");
   if (!evil.autoUnlockOn) fail.push("auto-unlock novel not flagged");
   const sr = (d.status.streakRewards || []).map((r) => `${r.day}:${r.keys}:${r.label}`).join();
+  if (!/\/cover\/_badge\.png$/.test(d.status.streakBadgeUrl || "")) fail.push(`streak badge: ${d.status.streakBadgeUrl}`);
+  if ((d.status.missions || []).map((m) => m.reward).join() !== "2,2,4") fail.push(`mission rewards: ${(d.status.missions || []).map((m) => m.reward)}`);
   if (d.status.streakTier !== "Immersed Reader" || sr !== "7:5:TODAY,8:5:KEYS,9:5:KEYS,10:7:BONUS,11:5:KEYS") fail.push(`streak box: ${d.status.streakTier} ${sr}`);
   console.log("app:", d.status.lastResult, "| keys", s.keys, "| arrow moves", s.arrowLoads);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
