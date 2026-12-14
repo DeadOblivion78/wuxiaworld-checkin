@@ -275,14 +275,18 @@
     // "Ready" signals: the widget says "N Free Chapter", or the timer is
     // parked at full/empty (not counting down). The chapter page check and the
     // key-balance check back this up before anything is unlocked.
-    const ready = !!freeNow || (countdownMs === null && width !== null && (width <= 0 || width >= 100)) ||
-      (countdownMs !== null && periodMs !== null && countdownMs >= periodMs - 1000);
+    // A countdown that is running means nothing is free right now, whatever
+    // else the widget says (the page can show its default "free" text for a
+    // moment before your own timer loads).
+    const running = countdownMs !== null && countdownMs > 0 && (periodMs === null || countdownMs < periodMs - 60000);
+    const ready = !running && (!!freeNow || (countdownMs === null && width !== null && (width <= 0 || width >= 100)) ||
+      (countdownMs !== null && periodMs !== null && countdownMs >= periodMs - 60000));
     return {
       found: !!label || !!wp,
       perPeriod: perM ? +perM[1] : null,
       periodHours: perM ? +perM[2] : null,
       status,
-      countdownMs: ready ? null : countdownMs,
+      countdownMs: running ? countdownMs : null,
       width,
       ready,
       // How many free chapters are waiting right now.
@@ -307,7 +311,17 @@
       // countdown, the countdown, Continue Reading). Answer as soon as those
       // are drawn; nothing is clicked.
       await waitFor(() => document.querySelector('h1') && continueLink(slug) && (!findFreeWidget() || freeInfo().status), 15000, 150);
-      await sleep(250);
+      // The widget first shows the site's default, then your own timer.
+      // Answer at once if a countdown is running; otherwise give it until the
+      // widget has stayed the same for 1.5 s (at most 6 s).
+      const end = Date.now() + 6000;
+      let last = freeInfo().status, since = Date.now();
+      while (Date.now() < end && freeInfo().countdownMs === null) {
+        await sleep(150);
+        const now = freeInfo().status.replace(/\d/g, '');
+        if (now !== last.replace(/\d/g, '')) { last = freeInfo().status; since = Date.now(); }
+        else if (Date.now() - since >= 1500) break;
+      }
     } else {
       await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()), 25000);
       await sleep(1200);

@@ -130,7 +130,7 @@ kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; s
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"paused":true},
- "stories":[{"slug":"overgeared","enabled":true},
+ "stories":[{"slug":"overgeared","enabled":true},{"slug":"martial-world","enabled":true},
   {"slug":"immortality-simulator","enabled":true,"parked":true,"nextLocked":true,"chapterStatus":"owned",
    "chapterLabel":"Chapter 3","chapterUrl":"http://127.0.0.1:4599/novel/immortality-simulator/ch-3"}]}
 JSON
@@ -156,6 +156,11 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   const im = d.stories.find((x) => x.slug === "immortality-simulator");
   if (!(im.nextLocked && /ch-3$/.test(im.chapterUrl || ""))) fail.push(`waiting story moved: ${im.chapterUrl}`);
   if (im.freePerPeriod !== 2) fail.push("immortality free count missing");
+  // Martial World: the page first shows "2 Free Chapters", then the real
+  // 22:33:18 countdown. The app must keep the countdown, not "ready".
+  const mw = d.stories.find((x) => x.slug === "martial-world");
+  const left = (mw.freeAtMs || 0) - Date.now();
+  if (mw.freeReady || !(left > 22 * 3600e3 && left < 23 * 3600e3)) fail.push(`martial world countdown: ready=${mw.freeReady} at=${mw.freeAtMs} status=${mw.freeStatus}`);
   console.log("app (refresh):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (refresh reads novel pages only)");

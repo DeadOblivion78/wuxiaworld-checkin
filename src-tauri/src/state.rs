@@ -101,6 +101,8 @@ pub struct Story {
     pub free_per_period: Option<u32>,
     /// Free chapters waiting right now, as the site last showed.
     pub free_available: Option<u32>,
+    /// What the novel page's timer said, as read (shown as a tooltip).
+    pub free_status: Option<String>,
     /// Length of the free-chapter period in hours (e.g. 23).
     pub free_period_hours: Option<u32>,
     /// `chapter_url` is a chapter the app already read; the next step is the

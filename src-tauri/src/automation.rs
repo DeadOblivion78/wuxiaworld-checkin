@@ -56,6 +56,7 @@ struct Redeem {
 #[serde(default, rename_all = "camelCase")]
 struct Free {
     found: bool,
+    status: String,
     per_period: Option<u32>,
     period_hours: Option<u32>,
     countdown_ms: Option<i64>,
@@ -304,6 +305,7 @@ impl Run<'_> {
         };
         let at = free.countdown_ms.map(|ms| now_ms() + ms);
         let ready = free.ready;
+        let raw = free.status.chars().take(80).collect::<String>();
         let (per, avail, hours) = (free.per_period, free.available, free.period_hours);
         self.set_story(slug, |s| {
             if per.is_some() {
@@ -318,7 +320,8 @@ impl Run<'_> {
             }
             s.free_info = info;
             s.free_ready = ready;
-            s.free_at_ms = if ready { None } else { at };
+            s.free_at_ms = at;
+            s.free_status = Some(raw).filter(|r| !r.is_empty());
         });
     }
 
