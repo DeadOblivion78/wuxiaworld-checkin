@@ -136,6 +136,11 @@ function render() {
   tick();
 }
 
+// "2 free / 23h": how many chapters each countdown gives for this novel.
+function perText(s) {
+  return s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '';
+}
+
 function renderStories(stories) {
   // Don't redraw under the user's typing.
   if (editing && document.activeElement && document.activeElement.classList.contains('s-edit-input')) return;
@@ -179,10 +184,14 @@ function renderStories(stories) {
       closeEdit();
       flash(msg, 'warn');
     };
+    const per = li.querySelector('.s-per');
+    per.textContent = perText(s);
+    per.title = s.freePerPeriod ? `${s.freePerPeriod} free chapter${s.freePerPeriod > 1 ? 's' : ''} every ${s.freePeriodHours || 23} hours` : '';
     const free = li.querySelector('.s-free');
     free.dataset.at = s.freeAtMs || '';
     free.dataset.info = s.freeInfo || '';
     free.dataset.ready = s.freeReady ? '1' : '';
+    free.dataset.waiting = s.nextLocked ? '1' : '';
     free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
     li.querySelector('.s-note').textContent = s.note || '';
     const en = li.querySelector('.s-enabled');
@@ -247,7 +256,7 @@ function tick() {
     const n = +el.dataset.n;
     el.title = info || '';
     if (el.dataset.ready) el.textContent = `${n > 1 ? `${n} free` : 'Free'} ready`;
-    else if (at && at > now()) el.textContent = `Free in ${fmtDur(at - now())}`;
+    else if (at && at > now()) el.textContent = `${el.dataset.waiting ? 'Next free in' : 'Free in'} ${fmtDur(at - now())}`;
     else if (at) el.textContent = 'Free ready';
     else el.textContent = '';
   }

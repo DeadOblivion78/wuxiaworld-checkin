@@ -43,9 +43,16 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   const im = "immortality-simulator";
   if (s.events.some((e) => e.includes(im))) fail.push("used free chapters after the missions were done");
   if (!/free unlocked/.test(d.status.lastResult || "")) fail.push("result does not mention free unlocks");
+  if (!(s.arrowLoads > 0)) fail.push("never moved with the chapter arrows");
+  // Overgeared: 20-23 owned, 24 opened with the free timer, 25 locked with a
+  // countdown. The app waits on 24 (owned, just behind the lock).
+  const og = d.stories.find((x) => x.slug === "overgeared");
+  if (!(og.parked && og.nextLocked && /\/ch-24$/.test(og.chapterUrl || "") && og.chapterStatus === "owned"))
+    fail.push(`overgeared not waiting on ch-24: ${og.chapterUrl} ${og.chapterStatus} parked=${og.parked} nextLocked=${og.nextLocked}`);
+  if (og.freePerPeriod !== 1 || og.freePeriodHours !== 23) fail.push(`free per countdown not stored: ${og.freePerPeriod}/${og.freePeriodHours}`);
   const evil = d.stories.find((x) => x.slug === "evil");
   if (!evil.autoUnlockOn) fail.push("auto-unlock novel not flagged");
-  console.log("app:", d.status.lastResult, "| keys", s.keys);
+  console.log("app:", d.status.lastResult, "| keys", s.keys, "| arrow moves", s.arrowLoads);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS");
 }); });
@@ -77,5 +84,42 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("app (missions done):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (missions already redeemed)");
+}); });
+' "$DATA/state.json"
+
+# Third run: a story waiting on its last owned chapter (ch-23) for the free
+# timer. It must reopen ch-23 without counting it, click Next, use the free
+# chapter on ch-24, read it, then wait on ch-24 because ch-25 is locked.
+kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":1},
+ "stories":[{"slug":"overgeared","enabled":true,"freeReady":true,"freeAvailable":1,"parked":true,"nextLocked":true,
+  "chapterStatus":"owned","chapterLabel":"Chapter 23","chapterUrl":"http://127.0.0.1:4599/novel/overgeared/ch-23"}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock3.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app3.log 2>&1 & APP=$!
+for _ in $(seq 120); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+cat /tmp/ww-mock3.log
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (!s.events.includes("FREE unlock overgeared 24")) fail.push("did not use the free chapter on ch-24");
+  if (s.events.some((e) => e.includes("overgeared 2") && /2[0-2]\b/.test(e))) fail.push("went back before the waiting chapter");
+  const msgs = d.status.log.map((l) => l.msg);
+  if (msgs.some((m) => /Read .*Chapter 23$/.test(m))) fail.push("counted the waiting chapter again");
+  if (!msgs.some((m) => /Read .*Chapter 24$/.test(m))) fail.push("did not read ch-24");
+  const og = d.stories.find((x) => x.slug === "overgeared");
+  if (!(og.parked && og.nextLocked && /\/ch-24$/.test(og.chapterUrl || ""))) fail.push(`not waiting on ch-24: ${og.chapterUrl}`);
+  if (!(s.arrowLoads > 0)) fail.push("never moved with the chapter arrows");
+  console.log("app (waiting story):", d.status.lastResult, "| arrow moves", s.arrowLoads);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (waiting story resumes with Next)");
 }); });
 ' "$DATA/state.json"

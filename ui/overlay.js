@@ -67,7 +67,7 @@ function apply(snap) {
       return `<li class="story ${s.enabled ? '' : 'off'}" title="${esc(s.title || s.slug)}">
         <div class="s-main">
           <div class="s-line"><span class="s-title">${esc(s.title || s.slug)}</span><span class="badge ${status}">${badge}</span></div>
-          <div class="s-line sub"><span class="s-chapter">${esc(s.chapterLabel || 'Not checked yet')}</span><span class="s-free" data-i="${i}"></span></div>
+          <div class="s-line sub"><span class="s-chapter">${esc(s.chapterLabel || 'Not checked yet')}</span><span class="s-per">${esc(s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '')}</span><span class="s-free" data-i="${i}"></span></div>
         </div></li>`;
     })
     .join('');
@@ -89,7 +89,7 @@ function tick() {
       const n = s.freeAvailable || s.freePerPeriod || 1;
       t = n > 1 ? `${n} free ready` : 'Free ready';
       ready = true;
-    } else if (s.freeAtMs && s.freeAtMs > now()) t = `Free in ${fmtDur(s.freeAtMs - now())}`;
+    } else if (s.freeAtMs && s.freeAtMs > now()) t = `${s.nextLocked ? 'Next free in' : 'Free in'} ${fmtDur(s.freeAtMs - now())}`;
     else if (s.freeAtMs) { t = 'Free ready'; ready = true; }
     el.textContent = t;
     el.classList.toggle('ready', ready);
