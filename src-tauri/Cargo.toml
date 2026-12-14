@@ -1,6 +1,6 @@
 [package]
 name = "wuxiaworld-checkin"
-version = "0.1.13"
+version = "0.1.14"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false

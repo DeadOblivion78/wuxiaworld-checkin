@@ -306,24 +306,23 @@
   }
 
   async function probeNovel(slug, opts = {}) {
-    if (opts.quick) {
-      // Refresh: only the top of the page matters (free chapters per
-      // countdown, the countdown, Continue Reading). Answer as soon as those
-      // are drawn; nothing is clicked.
-      await waitFor(() => document.querySelector('h1') && continueLink(slug) && (!findFreeWidget() || freeInfo().status), 15000, 150);
-      // The widget first shows the site's default, then your own timer.
-      // Answer at once if a countdown is running; otherwise give it until the
-      // widget has stayed the same for 1.5 s (at most 6 s).
-      const end = Date.now() + 6000;
-      let last = freeInfo().status, since = Date.now();
+    // The free widget first shows the site's default ("2 Free Chapters"),
+    // then your own timer once your account data loads, which can take
+    // several seconds on a cold start. A running countdown is always your
+    // own and is answered at once. "Ready" is only answered once the widget
+    // has stayed the same for 3 s (at most 12 s); the app then confirms it
+    // with a second load before believing it.
+    await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()) && (!findFreeWidget() || freeInfo().status), 20000, 150);
+    if (findFreeWidget()) {
+      const end = Date.now() + 12000;
+      let last = freeInfo().status.replace(/\d/g, ''), since = Date.now();
       while (Date.now() < end && freeInfo().countdownMs === null) {
         await sleep(150);
         const now = freeInfo().status.replace(/\d/g, '');
-        if (now !== last.replace(/\d/g, '')) { last = freeInfo().status; since = Date.now(); }
-        else if (Date.now() - since >= 1500) break;
+        if (now !== last) { last = now; since = Date.now(); }
+        else if (Date.now() - since >= 3000) break;
       }
-    } else {
-      await waitFor(() => document.querySelector('h1') && (continueLink(slug) || findFreeWidget()), 25000);
+    } else if (!opts.quick) {
       await sleep(1200);
     }
     const c = continueLink(slug);
