@@ -81,9 +81,18 @@ gaps left it goes back to reading on from where you are.
   never picks a new novel on its own.
 - Same safety rules as below: the free timer only, never keys or karma.
 
-When the daily reset passes, the tray icon gets a **red dot** so the new day
-is easy to spot. It clears as soon as you open the app (the popup, the window
-or the right-click list).
+The tray icon shows the day at a glance:
+
+- a **red dot** (top right) once the daily reset passes, so the new day is easy
+  to spot. It clears as soon as you open the app (the popup, the window or the
+  right-click list);
+- **three small dots** along the bottom for the 2, 5 and 10 chapter missions:
+  green when done, grey when not. All grey right after the reset.
+
+The app's main card also shows the rewards page's **My Cultivation Keys**
+box: the streak tier (e.g. Immersed Reader), its progress (8/28 days) and the
+next streak rewards (Day 8 to 12, with the bonus day). In the Window style
+the app remembers its size and place (and whether it was maximized).
 
 If a run can't finish (not enough free chapters yet), it waits until the next
 story timer is due, then tries again. A new day starts at the site's reset

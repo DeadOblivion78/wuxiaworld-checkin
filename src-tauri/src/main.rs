@@ -5,6 +5,7 @@ mod bridge;
 mod chapters;
 mod creds;
 mod state;
+mod tray;
 mod updater;
 
 use automation::{Mode, Outcome};
@@ -60,7 +61,11 @@ fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window("overlay") {
         return Some(w);
     }
-    let win = glass(WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into())), false)
+    // Solid, not frosted glass: a hidden, unfocused window can come back
+    // without its Acrylic backdrop on Windows, which left a blank white box
+    // (the page's light text on white) in v0.2.x.
+    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .background_color(tauri::window::Color(11, 14, 21, 255))
         .title("Wuxiaworld stories")
         .inner_size(OVERLAY_W, overlay_height(app))
         .resizable(false)
@@ -235,14 +240,33 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     if window_mode(app) {
         // Regular app window: title bar, taskbar/dock entry, stays open.
         // Closing it keeps the app checking in from the tray.
-        if let Ok(win) = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
+        // The size and place it had last time, if that place is still on a screen.
+        let saved = app.state::<AppState>().data.lock().unwrap().status.window;
+        let mut b = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
             .title("Wuxiaworld Check-In")
             .inner_size(1280.0, 820.0)
             .min_inner_size(360.0, 520.0)
             .resizable(true)
-            .center()
-            .build()
-        {
+            .visible(false);
+        if let Some(g) = saved.filter(|g| g.width >= 360.0 && g.height >= 520.0) {
+            b = b.inner_size(g.width, g.height).maximized(g.maximized);
+        }
+        if let Ok(win) = b.build() {
+            match saved.filter(|g| on_screen(&win, g)) {
+                Some(g) => {
+                    let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
+                }
+                None => {
+                    let _ = win.center();
+                }
+            }
+            let app2 = app.clone();
+            win.on_window_event(move |e| {
+                if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                    remember_window(&app2);
+                }
+            });
+            let _ = win.show();
             let _ = win.set_focus();
         }
         return;
@@ -303,6 +327,55 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
     let _ = win.set_focus();
 }
 
+// ------------------------------------------------------- window geometry --
+
+/// Whether a saved window's title bar would land on one of the screens now
+/// connected (a monitor may have been unplugged since).
+fn on_screen(win: &tauri::WebviewWindow, g: &state::WindowGeom) -> bool {
+    let (x, y) = (g.x + 60, g.y + 15);
+    win.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
+    })
+}
+
+static GEOM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Save the app window's size and place half a second after it stops
+/// moving, so a drag isn't written to disk on every pixel.
+fn remember_window(app: &AppHandle) {
+    let gen = GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if GEOM_GEN.load(Ordering::SeqCst) != gen || !window_mode(&app) {
+            return;
+        }
+        let Some(w) = app.get_webview_window("popup") else { return };
+        if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+            return;
+        }
+        let maximized = w.is_maximized().unwrap_or(false);
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else { return };
+        let size = size.to_logical::<f64>(scale);
+        state::update(&app, |d| {
+            let mut g = d.status.window.unwrap_or_default();
+            g.maximized = maximized;
+            // A maximized window keeps the size and place it goes back to.
+            if !maximized {
+                g.x = pos.x;
+                g.y = pos.y;
+                g.width = size.width;
+                g.height = size.height;
+            }
+            if d.status.window != Some(g) {
+                d.status.window = Some(g);
+            }
+        });
+    });
+}
+
 // ---------------------------------------------------------- notifications --
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
@@ -314,57 +387,6 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 
 // ------------------------------------------------------------- reset badge --
 
-/// The tray icon with a red dot in its top-right corner: the daily reset has
-/// passed (new check-in and missions) since you last opened the app.
-fn badged(base: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let mut px = base.to_vec();
-    let r = w.min(h) as f32 * 0.22;
-    let (cx, cy) = (w as f32 - r - 1.0, r + 1.0);
-    for y in 0..h {
-        for x in 0..w {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let i = ((y * w + x) * 4) as usize;
-            if d <= r {
-                // Red dot, edge softened by a pixel.
-                let a = (r - d).clamp(0.0, 1.0);
-                let blend = |c: u8, t: u8| (c as f32 * (1.0 - a) + t as f32 * a) as u8;
-                px[i] = blend(px[i], 0xef);
-                px[i + 1] = blend(px[i + 1], 0x44);
-                px[i + 2] = blend(px[i + 2], 0x44);
-                px[i + 3] = px[i + 3].max((a * 255.0) as u8);
-            } else if d <= r + 2.5 {
-                // Clear ring so the dot stands apart from the icon.
-                px[i + 3] = 0;
-            }
-        }
-    }
-    px
-}
-
-fn set_tray_badge(app: &AppHandle, on: bool) {
-    let Some(tray) = app.tray_by_id("main") else { return };
-    let Ok(img) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) else { return };
-    if on {
-        let px = badged(img.rgba(), img.width(), img.height());
-        let _ = tray.set_icon(Some(tauri::image::Image::new_owned(px, img.width(), img.height())));
-        // A template icon is drawn in one color by macOS, which would hide the red.
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_icon_as_template(false);
-        let _ = tray.set_tooltip(Some("Wuxiaworld Check-In · new day: check-in and missions reset"));
-    } else {
-        #[cfg(target_os = "macos")]
-        {
-            if let Ok(t) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
-                let _ = tray.set_icon(Some(t));
-            }
-            let _ = tray.set_icon_as_template(true);
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = tray.set_icon(Some(img));
-        let _ = tray.set_tooltip(Some("Wuxiaworld Check-In"));
-    }
-}
-
 /// Opening the app (popup, window or the right-click list) counts as seeing it.
 fn clear_reset_badge(app: &AppHandle) {
     let had = state::update(app, |d| match d.status.reset_badge.take() {
@@ -375,7 +397,7 @@ fn clear_reset_badge(app: &AppHandle) {
         None => false,
     });
     if had {
-        set_tray_badge(app, false);
+        tray::refresh(app);
     }
 }
 
@@ -533,7 +555,7 @@ async fn scheduler(app: AppHandle) {
                 raise
             });
             if badge {
-                set_tray_badge(&app, true);
+                tray::refresh(&app);
             }
         }
         // A Refresh someone asked for goes first and only reads novel pages;
@@ -1099,10 +1121,8 @@ fn main() {
                 show_popup(app.handle(), None);
             }
 
-            // A reset that passed before the app last closed, still unseen.
-            if app.state::<AppState>().data.lock().unwrap().status.reset_badge.is_some() {
-                set_tray_badge(app.handle(), true);
-            }
+            // The red dot and mission dots, as of the saved state.
+            tray::refresh(app.handle());
             tauri::async_runtime::spawn(scheduler(app.handle().clone()));
             tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));
             Ok(())
@@ -1177,16 +1197,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn badge_is_a_red_dot_top_right() {
-        let (w, h) = (64u32, 64u32);
-        let base = vec![255u8; (w * h * 4) as usize]; // white, opaque
-        let px = badged(&base, w, h);
-        let at = |x: u32, y: u32| &px[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
-        assert_eq!(at(w - 15, 14), &[0xef, 0x44, 0x44, 255], "dot centre is red");
-        assert_eq!(at(2, h - 2), &[255, 255, 255, 255], "rest of the icon untouched");
-    }
 
     #[test]
     fn parses_links() {

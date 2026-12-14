@@ -162,6 +162,26 @@ pub struct Story {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Window size (logical pixels) and position (physical, on the desktop).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowGeom {
+    pub x: i32,
+    pub y: i32,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StreakReward {
+    pub day: u32,
+    pub keys: u32,
+    /// "TODAY", "KEYS" or "BONUS".
+    pub label: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Mission {
@@ -225,6 +245,15 @@ pub struct Status {
     /// tray icon shows a red dot until the app is opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_badge: Option<i64>,
+    /// The app window's last size and place (Window style), restored on open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowGeom>,
+    /// The streak's tier on the rewards page, e.g. "Immersed Reader".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streak_tier: Option<String>,
+    /// The next streak rewards, as the rewards page lists them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub streak_rewards: Vec<StreakReward>,
     /// The last reset the user has seen (opened the app after it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_seen: Option<i64>,
@@ -405,6 +434,7 @@ pub fn update<R>(app: &AppHandle, f: impl FnOnce(&mut Persisted) -> R) -> R {
     };
     st.save();
     emit(app);
+    crate::tray::refresh(app);
     r
 }
 

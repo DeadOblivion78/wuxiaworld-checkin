@@ -239,12 +239,25 @@
       rows.push({ keys: +m[1], at: parseAwardTime(m[2], /utc/i.test(m[3]) || utc), reason: clean(m[4]) });
     }
     const missions = missionCards().map(({ _btn, ...rest }) => rest);
+    // The "My Cultivation Keys" box: the streak tier ("Immersed Reader") and
+    // the next streak rewards ("Day 8 / 5 / TODAY", "Day 11 / 7 / BONUS").
+    const tierM = /([^\n]{2,40})\n\s*PROGRESS\s*\n?\s*\d+\s*\/\s*\d+\s*DAYS/i.exec(body);
+    const sr = body.search(/STREAK\s+REWARDS/i);
+    const streakRewards = [];
+    if (sr >= 0) {
+      const seg = body.slice(sr, sr + 600);
+      const reD = /Day\s+(\d+)\D{0,12}?(\d+)\s*(TODAY|KEYS?|BONUS)\b/gi;
+      let d;
+      while ((d = reD.exec(seg)) && streakRewards.length < 10) streakRewards.push({ day: +d[1], keys: +d[2], label: d[3].toUpperCase() });
+    }
     return {
       url: location.href,
       ...loginState(),
       hasRewards: /Mission rewards/i.test(body),
       keys: keysM ? +keysM[1].replace(/,/g, '') : null,
       streak: streakM ? `${streakM[1]}/${streakM[2]}` : null,
+      streakTier: tierM ? clean(tierM[1]) : null,
+      streakRewards,
       resetInMs: resetM ? hms(resetM[1], resetM[2], 0) : null,
       missions,
       awards: rows,

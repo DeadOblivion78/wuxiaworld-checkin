@@ -196,9 +196,8 @@ function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
   $('wMarks').innerHTML = $('marks').innerHTML;
   $('wCheckin').className = `pill small ${st.running ? 'run' : done ? 'ok' : ''}`;
   $('wCheckinText').textContent = done ? (st.checkinAtMs ? fmtTime(st.checkinAtMs) : 'done') : 'pending';
-  const sm = /(\d+)\s*\/\s*(\d+)/.exec(st.streak || '');
-  $('wStreak').innerHTML = sm ? `${sm[1]}<span class="of muted" style="font-size:14px">/${sm[2]}</span>` : '–';
-  $('wDots').innerHTML = sm ? Array.from({ length: +sm[2] }, (_, i) => `<i class="${i < +sm[1] ? 'on' : ''}"></i>`).join('') : '';
+  $('wStreakBox').innerHTML = streakHtml(st);
+  $('nStreak').innerHTML = streakHtml(st);
   $('mKeys').textContent = st.keysToday != null ? `+${st.keysToday}` : '–';
   $('wKeysToday').textContent = st.keysToday != null ? `+${st.keysToday}` : '–';
   const week = st.keysWeek || [];
@@ -214,6 +213,23 @@ function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
   $('wFreeSub').textContent = coming ? `ready · ${coming} coming` : 'ready';
   $('wStack').innerHTML = Array.from({ length: Math.min(30, ft + coming) }, (_, i) => `<i class="${i < ft ? 'on' : ''}"></i>`).join('');
   renderTicks();
+}
+
+// The rewards page's "My Cultivation Keys" box: the streak tier and its
+// progress, and the next streak rewards (Day 8 · 5 keys · Today, ...).
+const KEY_IC = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+function streakHtml(st) {
+  const sm = /(\d+)\s*\/\s*(\d+)/.exec(st.streak || '');
+  if (!sm) return '<span class="small muted">Read on the next check-in</span>';
+  const [d, of] = [+sm[1], +sm[2]];
+  const days = (st.streakRewards || []).slice(0, 5).map((r) => {
+    const lab = r.label === 'TODAY' ? 'Today' : r.label === 'BONUS' ? 'Bonus' : 'keys';
+    return `<div class="sd ${r.label === 'TODAY' ? 'now' : ''} ${r.label === 'BONUS' ? 'bonus' : ''}" title="Day ${r.day}: ${r.keys} keys${r.label === 'BONUS' ? ' (bonus)' : ''}">
+      <span class="d">Day ${r.day}</span><b>${KEY_IC}${r.keys}</b><span class="l">${lab}</span></div>`;
+  }).join('');
+  return `<div class="st-head"><span class="st-tier">${esc(st.streakTier || 'Streak')}</span><span class="st-n"><b>${d}</b>/${of} days</span></div>
+    <div class="st-bar"><i style="width:${Math.min(100, (d / of) * 100)}%"></i></div>
+    ${days ? `<div class="st-days">${days}</div>` : ''}`;
 }
 
 // Times that change every second: reset, next free unlock.
