@@ -189,6 +189,8 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   if (og.nextStatus !== "o" || og.ownedAhead !== 3) fail.push(`overgeared next: ${og.nextStatus} ahead ${og.ownedAhead}`);
   if (!og.coverFile || !fs.existsSync(path.join(dir, "covers", og.coverFile))) fail.push(`cover not saved: ${og.coverFile}`);
   if (im.nextStatus !== "l") fail.push(`immortality next should be locked: ${im.nextStatus}`);
+  // Two reader windows share the novels; a healthy run never falls back to one.
+  if (d.status.log.some((l) => /one novel at a time/.test(l.msg))) fail.push("fell back to one window");
   console.log("app (refresh):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (refresh reads novel pages only)");
