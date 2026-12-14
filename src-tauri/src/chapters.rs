@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+/// v0.2.3: chapter items are parsed piece by piece (number, title, date, state).
+pub const MAP_VERSION: u32 = 2;
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
 /// A full read of every group is due after this long.
 pub const FULL_EVERY_MS: i64 = 24 * 3_600_000;
 
@@ -50,6 +57,10 @@ pub struct ListProbe {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChapterMap {
+    /// Format of the entries. Maps from before MAP_VERSION had dates glued
+    /// onto numbers and titles; they're repaired on load and fully re-read.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub v: u32,
     /// Last time every group was read (unix ms).
     pub full_at_ms: i64,
     pub updated_at_ms: i64,
@@ -85,7 +96,74 @@ pub fn load(app: &AppHandle, slug: &str) -> Option<ChapterMap> {
         return None;
     }
     let s = std::fs::read_to_string(map_path(app, slug)).ok()?;
-    serde_json::from_str(&s).ok()
+    let mut m: ChapterMap = serde_json::from_str(&s).ok()?;
+    if m.v < MAP_VERSION {
+        repair(&mut m);
+    }
+    Some(m)
+}
+
+/// Where a "2024.06.04"-style date starts in s, and where it ends.
+fn find_date(s: &str) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let d = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_digit());
+    let sep = |i: usize| matches!(b.get(i), Some(b'.' | b'-' | b'/'));
+    (0..b.len()).find_map(|i| {
+        let ok = (b[i..].starts_with(b"19") || b[i..].starts_with(b"20"))
+            && d(i + 2) && d(i + 3) && sep(i + 4) && d(i + 5) && d(i + 6) && sep(i + 7) && d(i + 8) && d(i + 9) && !d(i + 10);
+        ok.then_some((i, i + 10))
+    })
+}
+
+/// Number and title from an item's text before the date, as page.js parseItem does.
+fn split_head(head: &str) -> (Option<String>, String) {
+    let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = head.to_ascii_lowercase();
+    let at = if lower.starts_with("chapter ") { Some(0) } else { lower.find(" chapter ").map(|i| i + 1) };
+    let Some(at) = at else { return (None, head) };
+    let rest = &head[at + 8..];
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return (None, head);
+    }
+    let mut end = digits;
+    if rest[end..].chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && !rest[end + 1..].starts_with(|c: char| c.is_alphanumeric()) {
+        end += 1;
+    }
+    let n = rest[..end].to_string();
+    if at > 0 {
+        return (Some(n), head);
+    }
+    let t = rest[end..].trim_start_matches(|c: char| c.is_whitespace() || "-–—:".contains(c)).trim().to_string();
+    (Some(n), t)
+}
+
+/// Fix entries saved by v0.2.0-v0.2.2, whose dates were glued on:
+/// n "20502024" + t ".06.04·Owned", or t "Summons2019.04.02·31".
+fn repair(m: &mut ChapterMap) {
+    for g in &mut m.groups {
+        for e in &mut g.chapters {
+            let glued = e.t.starts_with('.') && find_date(&format!("{}{}", e.n, e.t)).is_some();
+            if !glued && find_date(&e.t).is_none() {
+                continue;
+            }
+            let raw = if glued {
+                format!("Chapter {}{}", e.n, e.t)
+            } else if e.t.to_ascii_lowercase().contains("chapter ") {
+                e.t.clone()
+            } else {
+                format!("Chapter {} – {}", e.n, e.t)
+            };
+            let Some((i, _)) = find_date(&raw) else { continue };
+            let (n, t) = split_head(&raw[..i]);
+            if let Some(n) = n {
+                e.n = n;
+            }
+            if e.sp != Some(true) {
+                e.t = t;
+            }
+        }
+    }
 }
 
 fn save(app: &AppHandle, slug: &str, map: &ChapterMap) {
@@ -165,6 +243,7 @@ pub fn merge(old: Option<ChapterMap>, probe: ListProbe, full: bool) -> ChapterMa
     groups.sort_by_key(|g| g.index);
     let complete = groups.iter().all(|g| !g.unread);
     ChapterMap {
+        v: if full && complete { MAP_VERSION } else { old.v },
         full_at_ms: if full && complete { now } else { old.full_at_ms },
         updated_at_ms: now,
         groups,
@@ -175,7 +254,7 @@ pub fn merge(old: Option<ChapterMap>, probe: ListProbe, full: bool) -> ChapterMa
 pub fn full_due(app: &AppHandle, story: &Story) -> bool {
     match load(app, &story.slug) {
         None => true,
-        Some(m) => now_ms() - m.full_at_ms >= FULL_EVERY_MS || m.groups.iter().any(|g| g.unread),
+        Some(m) => m.v < MAP_VERSION || now_ms() - m.full_at_ms >= FULL_EVERY_MS || m.groups.iter().any(|g| g.unread),
     }
 }
 
@@ -423,6 +502,7 @@ mod tests {
     fn merges_and_orders() {
         // Newest-first page: groups 2 then 1, group 1 not opened this time.
         let old = ChapterMap {
+            v: 0,
             full_at_ms: 5,
             updated_at_ms: 5,
             groups: vec![StoredGroup { name: "Vol 1".into(), index: 1, chapters: vec![e("1", "f"), e("2", "o")], unread: false }],
@@ -453,6 +533,7 @@ mod tests {
     #[test]
     fn quick_groups_cover_current_and_next() {
         let m = ChapterMap {
+            v: 0,
             full_at_ms: 1,
             updated_at_ms: 1,
             groups: vec![
@@ -464,6 +545,49 @@ mod tests {
         assert_eq!(quick_groups(&m, &story), ["A", "B"]);
         let story = Story { chapter_label: Some("Chapter 1 – Start".into()), ..Default::default() };
         assert_eq!(quick_groups(&m, &story), ["A"]);
+    }
+
+    #[test]
+    fn repairs_glued_dates() {
+        let mut m = ChapterMap {
+            groups: vec![StoredGroup {
+                chapters: vec![
+                    Entry { n: "20502024".into(), t: ".06.04 · Owned".into(), s: "o".into(), ..Default::default() },
+                    Entry { n: "212017".into(), t: ".10.19 Owned".into(), s: "o".into(), ..Default::default() },
+                    Entry { n: "12017".into(), t: ".10.15".into(), s: "f".into(), ..Default::default() },
+                    Entry { n: "2210".into(), t: "Summons2019.04.02·31".into(), s: "l".into(), ..Default::default() },
+                    Entry { n: "22072019".into(), t: "MW Chapter 22072019.04.01·31".into(), s: "l".into(), ..Default::default() },
+                    Entry { n: "2256".into(), t: "Afterword".into(), s: "l".into(), ..Default::default() },
+                    Entry { n: "2245B".into(), t: "MW Chapter 2245B2019.04.20 · 39".into(), s: "l".into(), ..Default::default() },
+                    Entry { n: "2017".into(), t: "The Year2019.04.02".into(), s: "f".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        repair(&mut m);
+        let got: Vec<(&str, &str)> = m.groups[0].chapters.iter().map(|e| (e.n.as_str(), e.t.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("2050", ""),
+                ("21", ""),
+                ("1", ""),
+                ("2210", "Summons"),
+                ("2207", "MW Chapter 2207"),
+                ("2256", "Afterword"),
+                ("2245B", "MW Chapter 2245B"),
+                ("2017", "The Year"),
+            ]
+        );
+    }
+
+    #[test]
+    fn old_maps_get_a_full_read() {
+        let m = merge(None, ListProbe { groups: vec![Group { name: "a".into(), index: 1, chapters: Some(vec![]) }], total_chapters: None }, true);
+        assert_eq!(m.v, MAP_VERSION);
+        let p = merge(None, ListProbe { groups: vec![Group { name: "a".into(), index: 1, chapters: Some(vec![]) }], total_chapters: None }, false);
+        assert_eq!(p.v, 0, "a partial read doesn't mark the map current");
     }
 
     #[test]
