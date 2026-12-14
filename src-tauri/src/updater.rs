@@ -56,6 +56,9 @@ pub fn http_agent(timeout: Duration, user_agent: &str) -> ureq::Agent {
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
+                // Trust the OS's own root store. ureq's default (WebPki) turns the
+                // built-in roots off, and SChannel then rejects some CDNs (v0.2.1 covers).
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
         .build()
