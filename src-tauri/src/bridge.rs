@@ -101,6 +101,53 @@ pub fn build_site_window(
     b.build()
 }
 
+/// Opens a reader window, safely. Closing a window finishes a moment later
+/// on the UI thread, so a run that starts right after another one (a Refresh
+/// followed by the check-in at the daily reset) could find the old window's
+/// label still taken: "a webview with label `worker` already exists". This
+/// waits for any leftover window with the label to go away first, and tries
+/// again a few times if building still fails. Callers hold WORKER_LOCK, so a
+/// window still there is always a leftover.
+pub async fn open_site_window(
+    app: &AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+    visible: bool,
+    offscreen: bool,
+    guarded: bool,
+) -> tauri::Result<WebviewWindow> {
+    let mut last = None;
+    for attempt in 1..=4u64 {
+        wait_closed(app, label, Duration::from_secs(10)).await;
+        match build_site_window(app, label, url, title, visible, offscreen, guarded) {
+            Ok(w) => return Ok(w),
+            Err(e) => {
+                last = Some(e);
+                tokio::time::sleep(Duration::from_secs(attempt)).await;
+            }
+        }
+    }
+    Err(last.expect("at least one attempt"))
+}
+
+/// Closes a window with this label if there is one, and waits (up to
+/// `timeout`) until it's really gone.
+pub async fn wait_closed(app: &AppHandle, label: &str, timeout: Duration) {
+    let t0 = std::time::Instant::now();
+    let mut asked = false;
+    while let Some(w) = app.get_webview_window(label) {
+        if !asked {
+            let _ = w.destroy();
+            asked = true;
+        }
+        if t0.elapsed() >= timeout {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 pub struct Site {
     pub win: WebviewWindow,
     loads: watch::Receiver<(u64, String)>,

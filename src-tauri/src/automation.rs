@@ -9,7 +9,7 @@
 //!   3. The key balance is read before and after every such free unlock. If it
 //!      ever drops, automation halts until the user looks at it.
 
-use crate::bridge::{build_site_window, js_str, Site, SITE};
+use crate::bridge::{js_str, open_site_window, Site, SITE};
 use crate::chapters;
 use crate::state::{self, now_ms, Mission, Story};
 use serde::Deserialize;
@@ -148,6 +148,9 @@ pub fn gap_mode(global: bool, story: &Story, map: Option<&chapters::ChapterMap>)
 
 pub enum Outcome {
     Done(String),
+    /// Something passing went wrong before the run could start (the reader
+    /// window couldn't open); the run is tried again in a few minutes.
+    Retry(String),
     NeedsLogin,
     Halted(String),
 }
@@ -929,9 +932,9 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
         None
     };
     let start = first.unwrap_or_else(|| format!("{}/", *SITE));
-    let win = match build_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true) {
+    let win = match open_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true).await {
         Ok(w) => w,
-        Err(e) => return Outcome::Done(format!("Couldn't open the reader: {e}")),
+        Err(e) => return Outcome::Retry(format!("Couldn't open the reader: {e}. Trying again in a few minutes")),
     };
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
@@ -1170,7 +1173,7 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
         let st = queue.pop_front().unwrap();
         let url = format!("{}/novel/{}", *SITE, st.slug);
         let show = state::snapshot(app)["settings"]["showReader"] == true;
-        match build_site_window(app, "worker2", &url, "Wuxiaworld reader 2", show, !show, true) {
+        match open_site_window(app, "worker2", &url, "Wuxiaworld reader 2", show, !show, true).await {
             Ok(w) => {
                 let mut site = Site::new(w);
                 site.wait_load(SECS(45)).await;
@@ -1227,7 +1230,8 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
 
 pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
     let _guard = WORKER_LOCK.lock().await;
-    let win = build_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true, true)
+    let win = open_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true, true)
+        .await
         .map_err(|e| e.to_string())?;
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
