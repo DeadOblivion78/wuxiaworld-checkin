@@ -619,6 +619,7 @@ $('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
 $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S.settings.paused });
 $('scanBtn').onclick = () => call('refresh_stories').then(() => flash('Refreshing stories in the background…', 'warn'));
 $('fullScanBtn').onclick = () => call('full_scan_stories').then(() => flash('Full scan: re-reading every chapter group in the background…', 'warn'));
+$('deepScanBtn').onclick = () => call('deep_scan_stories').then(() => flash('Deep scan: re-reading every chapter group of every novel in the background…', 'warn'));
 $('importBtn').onclick = async () => {
   $('importBtn').disabled = true;
   $('importBtn').textContent = 'Importing…';

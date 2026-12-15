@@ -416,6 +416,9 @@ pub struct AppState {
     pub force_scan: AtomicBool,
     /// The next Refresh re-reads every chapter group, settled ones too.
     pub full_scan: AtomicBool,
+    /// The next Refresh is a Deep scan: a Full scan that also reads the
+    /// chapter list of every novel, even after the missions are done.
+    pub deep_scan: AtomicBool,
 }
 
 fn newest_backup(dir: &std::path::Path) -> Option<PathBuf> {
@@ -473,13 +476,16 @@ impl AppState {
         }
         // The user can turn off the re-read after an update; the saved data is shown instead.
         let upgraded = upgraded && data.settings.refresh_on_start;
+        // e2e: debug builds can make the first Refresh a Deep scan.
+        let deep = cfg!(debug_assertions) && std::env::var_os("WW_DEEP_SCAN").is_some();
         Self {
             data: Mutex::new(data),
             path,
             wake: Notify::new(),
             force_run: AtomicBool::new(false),
             force_scan: AtomicBool::new(upgraded),
-            full_scan: AtomicBool::new(false),
+            full_scan: AtomicBool::new(deep),
+            deep_scan: AtomicBool::new(deep),
         }
     }
 
