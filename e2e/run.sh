@@ -391,3 +391,39 @@ console.log("app (deep scan):", d.status.lastResult);
 if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
 console.log("PASS (deep scan skips nothing)");
 ' "$DATA/state.json"
+
+# Ninth run: Shuffle on. Same novels as run 1; the order is random, but the
+# rules hold: check in, 10 chapters, every mission redeemed, nothing spent.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false,"shuffle":true},
+ "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},
+  {"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3","freeReady":true,"freeAvailable":2},
+  {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock9.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app9.log 2>&1 & APP=$!
+for _ in $(seq "$WAIT"); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (s.keys < 9414) fail.push("key balance dropped");
+  if (!s.checkins.length) fail.push("no check-in");
+  if (s.progress < 10) fail.push(`only ${s.progress} chapters read`);
+  if (!(s.redeemed[2] && s.redeemed[5] && s.redeemed[10])) fail.push("missions not all redeemed");
+  if (!d.status.lastResult || !d.status.lastResult.startsWith("Checked in")) fail.push(`app result: ${d.status.lastResult}`);
+  const note = d.status.log.find((l) => /Shuffle on: this run.s order is/.test(l.msg));
+  if (!note) fail.push("no shuffle note");
+  if (d.settings.shuffle !== true) fail.push("shuffle setting not kept");
+  console.log("app (shuffle):", d.status.lastResult, "|", note && note.msg);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (shuffle)");
+}); });
+' "$DATA/state.json"
