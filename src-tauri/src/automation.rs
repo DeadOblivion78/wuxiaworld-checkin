@@ -351,7 +351,9 @@ impl Run<'_> {
     /// Refresh one story from its novel page alone: free chapters per
     /// countdown, the countdown, and the Continue Reading chapter. No chapter
     /// pages are opened.
-    async fn refresh_story(&mut self, story: &Story) -> Result<bool, String> {
+    /// `status_only`: just the free timer and Continue Reading, no Chapters
+    /// tab (see `refresh`).
+    async fn refresh_story(&mut self, story: &Story, status_only: bool) -> Result<bool, String> {
         let slug = story.slug.clone();
         let target = format!("{}/novel/{slug}", *SITE);
         let here = self.site.win.url().map(|u| u.to_string()).unwrap_or_default();
@@ -382,7 +384,7 @@ impl Run<'_> {
         }
         // The Chapters tab on the same page: once a day every group, otherwise
         // only the group with the current chapter and the next one.
-        if n.logged_in {
+        if n.logged_in && !status_only {
             if let Err(e) = self.chapter_list(&slug).await {
                 self.log(format!("{}: couldn't read the chapter list ({e})", story.title_or_slug()));
             }
@@ -460,6 +462,11 @@ impl Run<'_> {
             s.free_ready = ready;
             s.free_available = avail;
             s.free_at_ms = at;
+            // A running countdown answers the last failed try: the app tries
+            // again on its own once it ends.
+            if !ready && at.is_some() && s.note.as_deref().is_some_and(|n| n.starts_with("Free chapter didn't unlock")) {
+                s.note = None;
+            }
             s.free_status = Some(raw).filter(|r| !r.is_empty());
         });
     }
@@ -1189,6 +1196,8 @@ struct Shared {
     started: std::sync::atomic::AtomicUsize,
     signed_in: std::sync::atomic::AtomicBool,
     total: usize,
+    /// Novels refreshed without their Chapters tab (see `refresh`).
+    status_only: std::collections::HashSet<String>,
 }
 
 /// One reader window working through the shared list of novels.
@@ -1201,7 +1210,7 @@ async fn refresh_worker(run: &mut Run<'_>, mut first: Option<Story>, sh: &Shared
         let Some(st) = first.take().or_else(|| sh.queue.lock().unwrap().pop_front()) else { break };
         let n = sh.started.fetch_add(1, SeqCst) + 1;
         state::set_phase(run.app, Some(&format!("Refreshing {n}/{}", sh.total)));
-        let res = run.refresh_story(&st).await;
+        let res = run.refresh_story(&st, sh.status_only.contains(&st.slug)).await;
         if run.site.slow_loads > 0 && !sh.solo.swap(true, SeqCst) {
             run.log("The site is slow right now; refreshing one novel at a time");
         }
@@ -1237,6 +1246,28 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     .filter(|s| s.enabled)
     .collect();
     let total = stories.len();
+    // Today's missions are all redeemed (as the dashboard shows them): a
+    // novel with a free chapter ready that wasn't read today has nothing new
+    // in its chapter grid, so only its free timer and Continue Reading are
+    // read. Nothing will be read until the reset anyway.
+    let status_only: std::collections::HashSet<String> = {
+        let state = app.state::<state::AppState>();
+        let d = state.data.lock().unwrap();
+        let st = &d.status;
+        let now = now_ms();
+        if st.missions_done() && st.reset_at_ms.is_some_and(|r| now < r) {
+            stories.iter().filter(|s| s.read_today == 0 && s.free_waiting(now) > 0).map(|s| s.slug.clone()).collect()
+        } else {
+            Default::default()
+        }
+    };
+    if !status_only.is_empty() {
+        run.log(format!(
+            "Missions are done for today: {} novel{} with a free chapter ready get only a timer check, no chapter list",
+            status_only.len(),
+            if status_only.len() == 1 { "" } else { "s" }
+        ));
+    }
     let mut queue: std::collections::VecDeque<Story> = stories.into();
     // The first window already has the first novel open. The second one
     // opens straight onto the second novel.
@@ -1265,6 +1296,7 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
         started: Default::default(),
         signed_in: Default::default(),
         total,
+        status_only,
     };
     match second {
         Some((mut run2, st2)) => {
@@ -1285,7 +1317,7 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     let retry = std::mem::take(&mut *sh.retry.lock().unwrap());
     for st in retry {
         state::set_phase(app, Some(&format!("Retrying {}", st.title_or_slug())));
-        match run.refresh_story(&st).await {
+        match run.refresh_story(&st, sh.status_only.contains(&st.slug)).await {
             Ok(li) => {
                 if li {
                     sh.signed_in.store(true, SeqCst);

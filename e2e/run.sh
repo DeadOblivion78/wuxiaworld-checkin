@@ -196,7 +196,7 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   if (d.status.log.some((l) => /one novel at a time/.test(l.msg))) fail.push("fell back to one window");
   console.log("app (refresh):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
-  console.log("PASS (refresh reads novel pages only)");
+  console.log("PASS (refresh reads novel pages and rewards)");
 }); });
 ' "$DATA/state.json"
 
@@ -319,4 +319,42 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (site opens free chapters itself)");
 }); });
+' "$DATA/state.json"
+
+# Seventh run: Refresh after today's missions are all redeemed. A novel with
+# a free chapter ready that wasn't read today gets only its timer read (no
+# Chapters tab); one read today still gets its chapter list. A stale "Free
+# chapter didn't unlock" note clears once the page shows a countdown.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+RESET=$(( $(date +%s) * 1000 + 20 * 3600 * 1000 ))
+cat > "$DATA/state.json" <<JSON
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"paused":true},
+ "status":{"resetAtMs":$RESET,"missions":[{"target":2,"progress":2,"total":2,"redeemed":true},{"target":5,"progress":5,"total":5,"redeemed":true},{"target":10,"progress":10,"total":10,"redeemed":true}]},
+ "stories":[{"slug":"realm-walker","enabled":true,"freeReady":true,"freeAvailable":2,"freePerPeriod":2},
+  {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2,"readToday":2},
+  {"slug":"martial-world","enabled":true,"freeReady":false,"note":"Free chapter didn't unlock; will retry later"}]}
+JSON
+MOCK_DONE=1 node e2e/mock-site.mjs > /tmp/ww-mock7.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app7.log 2>&1 & APP=$!
+for _ in $(seq 120); do
+  sleep 1
+  grep -q '"lastResult": "Stories and rewards refreshed' "$DATA/state.json" 2>/dev/null && break
+done
+node -e '
+const d = require(process.argv[1]);
+const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+const fail = [];
+const has = (slug) => fs.existsSync(path.join(dir, "chapters", `${slug}.json`));
+if (d.status.lastResult !== "Stories and rewards refreshed") fail.push(`app result: ${d.status.lastResult}`);
+if (has("realm-walker")) fail.push("read the chapter list of a free-ready novel not read today");
+if (!has("immortality-simulator")) fail.push("skipped the chapter list of a novel read today");
+const by = (slug) => d.stories.find((x) => x.slug === slug);
+if (!by("realm-walker").freeReady || by("realm-walker").freePerPeriod !== 2) fail.push("realm walker timer not read");
+if (by("martial-world").note) fail.push(`stale note kept: ${by("martial-world").note}`);
+if (!d.status.log.some((l) => /Missions are done for today: 1 novel/.test(l.msg))) fail.push("no status-only note");
+console.log("app (refresh after missions):", d.status.lastResult);
+if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+console.log("PASS (refresh after missions are done)");
 ' "$DATA/state.json"
