@@ -210,8 +210,29 @@ impl Site {
             PENDING.lock().unwrap().remove(&id);
             return Err(e.to_string());
         }
-        let res = tokio::time::timeout(timeout, rx).await;
+        // A page that reloads or moves on before answering never answers:
+        // its script is gone. Stop waiting a moment after the next page has
+        // loaded, instead of sitting out the whole timeout (up to a minute),
+        // so the caller can ask the new page right away.
+        let mut loads = self.loads.clone();
+        loads.borrow_and_update();
+        let res = tokio::time::timeout(timeout, async move {
+            tokio::pin!(rx);
+            tokio::select! {
+                r = &mut rx => Ok(r),
+                _ = loads.changed() => match tokio::time::timeout(Duration::from_secs(3), &mut rx).await {
+                    Ok(r) => Ok(r),
+                    Err(_) => Err(()),
+                },
+            }
+        })
+        .await;
         PENDING.lock().unwrap().remove(&id);
+        let res = match res {
+            Ok(Err(())) => return Err("the page reloaded before answering".into()),
+            Ok(Ok(r)) => Ok(r),
+            Err(e) => Err(e),
+        };
         match res {
             Ok(Ok(Ok(v))) => serde_json::from_value(v).map_err(|e| format!("bad probe result: {e}")),
             Ok(Ok(Err(e))) => Err(e),

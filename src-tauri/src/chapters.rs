@@ -334,6 +334,30 @@ pub fn status_in(entries: &[Entry], path: &str) -> Option<String> {
     entries.iter().find(|e| e.p.trim_end_matches('/') == path).map(|e| e.s.clone())
 }
 
+/// A chapter's state in the stored map, by URL (or path).
+pub fn status_of(map: &ChapterMap, url: &str) -> Option<String> {
+    let path = if url.starts_with('/') { url.trim_end_matches('/').to_string() } else { path_of(url) };
+    map.groups.iter().find_map(|g| status_in(&g.chapters, &path))
+}
+
+/// The app just read this chapter, so it's owned now: the map says so until
+/// the next read of its group. Without this, a chapter the free timer opened
+/// on the way to the current one stayed "locked" and showed up as a gap.
+pub fn mark_owned(app: &AppHandle, slug: &str, url: &str) {
+    let Some(mut map) = load(app, slug) else { return };
+    let path = if url.starts_with('/') { url.trim_end_matches('/').to_string() } else { path_of(url) };
+    let mut changed = false;
+    for e in map.groups.iter_mut().flat_map(|g| g.chapters.iter_mut()) {
+        if e.p.trim_end_matches('/') == path && e.s == "l" {
+            e.s = "o".into();
+            changed = true;
+        }
+    }
+    if changed {
+        save(app, slug, &map);
+    }
+}
+
 /// Counts and "what's next" for the story row, from the stored map.
 pub fn resummarize(app: &AppHandle, slug: &str) {
     let Some(mut map) = load(app, slug) else { return };
@@ -514,8 +538,16 @@ pub fn cache_badge(app: &AppHandle, url: &str) {
         return;
     }
     let (app, url) = (app.clone(), url.to_string());
-    std::thread::spawn(move || match fetch_image(&url) {
-        Ok((bytes, ext)) => {
+    // A passing network blip (e.g. "No such host is known" right after the
+    // PC wakes) is tried again a few times, then left quietly for the next
+    // rewards read: the badge is only a picture.
+    std::thread::spawn(move || match (0..3).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(10 * i));
+        }
+        fetch_image(&url).ok()
+    }) {
+        Some((bytes, ext)) => {
             let _ = std::fs::create_dir_all(&dir);
             let name = format!("_streak-badge.{ext}");
             if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -533,7 +565,7 @@ pub fn cache_badge(app: &AppHandle, url: &str) {
                 });
             }
         }
-        Err(e) => state::log(&app, "warn", format!("Couldn't save the streak badge ({e})")),
+        None => {}
     });
 }
 

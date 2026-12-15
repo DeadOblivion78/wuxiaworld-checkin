@@ -29,6 +29,10 @@ const S = {
     'done-novel': { title: 'Finished Novel', owned: new Set([2, 3, 4, 5, 6, 7, 8, 9, 10]), last: 10, cont: 10, free: 0, perPeriod: 1, autoUnlock: false },
     // Unlocks work, but its chapter list never shows the change.
     stale: { title: 'Stale List Novel', owned: new Set([2, 4]), last: 6, cont: 5, free: 2, perPeriod: 2, autoUnlock: false, manual: true, listOwned: new Set([2, 4]) },
+    // Like the live site on 2026-12-14: opening a locked chapter while a free
+    // chapter is ready simply opens it (the site uses the timer itself), and
+    // the novel page keeps showing its default "2 Free Chapters" afterwards.
+    'site-free': { title: 'Site Free Novel', owned: new Set([2, 3]), last: 10, cont: 3, free: 2, perPeriod: 2, autoUnlock: false, siteFree: true, staleTimer: true },
   },
 };
 // MOCK_DONE=1: today's missions were already read and redeemed.
@@ -74,12 +78,12 @@ function novel(slug) {
   // Like the real page: the widget first shows the default "free" state, and
   // your own timer replaces it a moment later.
   const def = `${n.perPeriod} Free Chapter${n.perPeriod > 1 ? 's' : ''}`;
-  const real = n.free > 0 ? `${n.free} Free Chapter${n.free > 1 ? 's' : ''}` : '22:33:18';
+  const real = n.staleTimer ? def : n.free > 0 ? `${n.free} Free Chapter${n.free > 1 ? 's' : ''}` : '22:33:18';
   // The very first novel page (cold start) takes 5 s to load your timer.
   const delay = S.novelLoads++ === 0 ? 5000 : 900;
   const hydrate = `setTimeout(() => {
     document.querySelector('[data-testid="status-text"]').textContent = ${JSON.stringify(real)};
-    document.querySelector('[data-testid="wait-progress"]').style.width = '${n.free > 0 ? 0 : 40}%';
+    document.querySelector('[data-testid="wait-progress"]').style.width = '${n.free > 0 || n.staleTimer ? 0 : 40}%';
   }, ${delay});`;
   return page(n.title, `<meta property="og:image" content="/cover/${slug}.png"><h1>${n.title}</h1>
     <p>Chapters: ${n.last} Chapters</p>
@@ -144,6 +148,7 @@ const SPA = `document.addEventListener('click', async (e) => {
 
 function chapter(slug, num) {
   const n = S.novels[slug];
+  if (n.siteFree && !n.owned.has(num) && n.free > 0) { n.free--; n.owned.add(num); log(`SITE FREE ${slug} ${num}`); }
   const owned = n.owned.has(num);
   const next = (num > 1 ? `<a href="/novel/${slug}/ch-${num - 1}">Prev</a> ` : '') + (num < n.last ? `<a href="/novel/${slug}/ch-${num + 1}">Next</a>` : '');
   if (owned) {
@@ -206,7 +211,7 @@ http.createServer(async (req, res) => {
     if (!S.checkins.includes(today)) { S.checkins.push(today); S.keys += 8; S.awards.push({ keys: 8, at: new Date(), reason: 'Check-In' }); log('check-in awarded'); }
     return send(200, page('Wuxiaworld', '<h1>Home</h1>'));
   }
-  if (p === '/manage/subscriptions/daily-rewards') return send(200, rewards());
+  if (p === '/manage/subscriptions/daily-rewards') { S.rewardsHits = (S.rewardsHits || 0) + 1; return send(200, rewards()); }
   if (p === '/bookmarks') return send(200, page('Bookmarks', Object.entries(S.novels).map(([s, n]) => `<a href="/novel/${s}">${n.title}</a>`).join('<br>')));
   let m = /^\/novel\/([\w-]+)\/?$/.exec(p);
   if (m && S.novels[m[1]]) return send(200, novel(m[1]));
