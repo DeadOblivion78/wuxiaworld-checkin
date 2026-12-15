@@ -100,15 +100,29 @@ fn download(asset: &Asset, version: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The Windows update steps: wait for this app to quit, install silently,
-/// then start the app again.
+/// The Windows update steps: wait until this app (process `pid`) has really
+/// quit, up to about a minute, install silently, give its webview helpers a
+/// moment to close, then start the app again. Starting while the old
+/// webview was still shutting down could leave the new window blank.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn windows_script(installer: &std::path::Path, exe: &std::path::Path) -> String {
-    format!(
-        "@echo off\r\nchcp 65001 >NUL\r\nping -n 4 127.0.0.1 >NUL\r\n\"{}\" /S\r\nstart \"\" \"{}\"\r\n",
-        installer.display(),
-        exe.display()
-    )
+fn windows_script(installer: &std::path::Path, exe: &std::path::Path, pid: u32) -> String {
+    [
+        "@echo off".to_string(),
+        "chcp 65001 >NUL".into(),
+        "ping -n 3 127.0.0.1 >NUL".into(),
+        "set n=0".into(),
+        ":wait".into(),
+        "set /a n+=1".into(),
+        "if %n% gtr 30 goto install".into(),
+        format!("tasklist /FI \"PID eq {pid}\" /NH 2>NUL | find \" {pid} \" >NUL"),
+        "if not errorlevel 1 (ping -n 3 127.0.0.1 >NUL & goto wait)".into(),
+        ":install".into(),
+        format!("\"{}\" /S", installer.display()),
+        "ping -n 4 127.0.0.1 >NUL".into(),
+        format!("start \"\" \"{}\"", exe.display()),
+        String::new(),
+    ]
+    .join("\r\n")
 }
 
 /// Start the swap in a helper process that waits for this app to exit.
@@ -123,7 +137,7 @@ fn launch_installer(file: &PathBuf) -> Result<(), String> {
         // passing them to cmd as one argument let Rust's quoting turn every
         // `"` into `\"`, which cmd can't read ("Windows cannot find '\\'").
         let bat = file.with_file_name("install-update.cmd");
-        std::fs::write(&bat, windows_script(file, &exe)).map_err(|e| e.to_string())?;
+        std::fs::write(&bat, windows_script(file, &exe, std::process::id())).map_err(|e| e.to_string())?;
         std::process::Command::new("cmd")
             .raw_arg(format!("/C call \"{}\"", bat.display()))
             .creation_flags(CREATE_NO_WINDOW)
@@ -262,7 +276,12 @@ mod tests {
         let s = windows_script(
             std::path::Path::new(r"C:\Users\A B\AppData\Local\Temp\x\setup.exe"),
             std::path::Path::new(r"C:\Users\A B\AppData\Local\Wuxiaworld Check-In\app.exe"),
+            4321,
         );
+        // Waits for the old app to quit before installing.
+        let wait = s.find("PID eq 4321").unwrap();
+        assert!(wait < s.find("setup.exe\" /S").unwrap());
+        assert!(s.contains("goto wait") && s.contains(":install"));
         assert!(s.contains("\r\n\"C:\\Users\\A B\\AppData\\Local\\Temp\\x\\setup.exe\" /S\r\n"));
         assert!(s.contains("start \"\" \"C:\\Users\\A B\\AppData\\Local\\Wuxiaworld Check-In\\app.exe\""));
         assert!(!s.contains("\\\""), "no backslash-escaped quotes");
