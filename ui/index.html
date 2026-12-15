@@ -104,12 +104,12 @@
         </form>
       </div>
       <div class="row between small links">
-        <button class="link" id="importBtn">Import from bookmarks</button>
+        <span><button class="link" id="importBtn">Import from bookmarks</button> · <button class="link shuffle" id="shuffleBtn" aria-pressed="false" title="On: each run picks the novels to read and use free chapters on in a random order, to spread them out. Chapters inside a novel are still read in order.">Shuffle: off</button></span>
         <span><button class="link" id="scanBtn">Refresh</button> · <button class="link" id="fullScanBtn" title="Re-read every chapter group, including ones you fully own">Full scan</button> · <button class="link" id="deepScanBtn" title="Full scan that skips nothing: also reads the chapter list of novels with a free chapter waiting after the missions are done">Deep scan</button></span>
       </div>
       <div class="cols wide-only"><span>Novel</span><span>Current chapter</span><span>Status</span><span>Free</span><span>Next free</span><span>Today</span><span></span></div>
       <ul class="stories" id="stories"></ul>
-      <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order, from where you left off.</p>
+      <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order (or shuffled, with Shuffle on), each from where you left off.</p>
     </section>
 
     <section class="panel hidden" id="tab-settings">

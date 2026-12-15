@@ -133,6 +133,26 @@ enum Freed {
     Failed,
 }
 
+/// A seed for the shuffle that differs on every run.
+fn random_seed() -> u64 {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    t ^ ((std::process::id() as u64) << 32) ^ 0x9E37_79B9_7F4A_7C15
+}
+
+/// Fisher-Yates shuffle with a small xorshift generator; no extra crate.
+fn shuffle<T>(v: &mut [T], seed: u64) {
+    let mut x = seed | 1;
+    for i in (1..v.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+}
+
 /// Whether a story fills its gaps this run: the global switch is on, the
 /// user hasn't switched it off for this novel, it isn't stopped on an
 /// unconfirmed unlock, and the grid shows a gap (a locked chapter with an
@@ -1065,6 +1085,14 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     .filter(|s| s.enabled)
     .collect();
     let fill_gaps = state::snapshot(app)["settings"]["fillGaps"] != false;
+    // Shuffle: a fresh random novel order for this run, so reading and free
+    // chapters are spread over the list instead of always starting at the top.
+    let mut stories = stories;
+    if state::snapshot(app)["settings"]["shuffle"] == true && mode == Mode::Full && stories.len() > 1 {
+        shuffle(&mut stories, random_seed());
+        let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
+        run.log(format!("Shuffle on: this run's order is {}", order.join(", ")));
+    }
 
     // Missions already redeemed for this reset period: reading more (and
     // using free chapters) earns nothing, so leave everything for tomorrow.
@@ -1367,6 +1395,25 @@ pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, Stri
 mod tests {
     use super::*;
     use chapters::{ChapterMap, Entry, StoredGroup};
+
+    #[test]
+    fn shuffle_keeps_every_novel_and_varies_the_order() {
+        let base: Vec<u32> = (0..8).collect();
+        let mut firsts = std::collections::HashSet::new();
+        for seed in 0..200u64 {
+            let mut v = base.clone();
+            shuffle(&mut v, seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+            let mut sorted = v.clone();
+            sorted.sort();
+            assert_eq!(sorted, base, "a shuffle must keep every novel exactly once");
+            firsts.insert(v[0]);
+        }
+        // Every novel gets to go first some of the time.
+        assert_eq!(firsts.len(), base.len());
+        let mut one = vec![7];
+        shuffle(&mut one, 42);
+        assert_eq!(one, vec![7]);
+    }
 
     fn map(states: &[&str]) -> ChapterMap {
         let chapters = states

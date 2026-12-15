@@ -106,6 +106,7 @@ button:disabled { opacity: .5; cursor: default; }
 .danger { color: var(--bad); }
 .link { padding: 2px 0; color: var(--accent-2); }
 .link:hover { text-decoration: underline; }
+.link.shuffle.on { color: var(--accent); font-weight: 600; }
 .icon { width: 24px; height: 24px; padding: 0; color: var(--muted); border-radius: 6px; font-size: 14px; }
 .icon:hover { background: var(--glass-hi); color: var(--text); }
 

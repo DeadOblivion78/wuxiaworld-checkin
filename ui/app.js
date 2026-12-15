@@ -548,6 +548,9 @@ function renderSettings() {
   $('showReader').checked = se.showReader;
   $('freeSweep').checked = se.freeSweep !== false;
   $('fillGaps').checked = se.fillGaps !== false;
+  $('shuffleBtn').textContent = se.shuffle ? '⤨ Shuffle: on' : 'Shuffle: off';
+  $('shuffleBtn').classList.toggle('on', !!se.shuffle);
+  $('shuffleBtn').setAttribute('aria-pressed', String(!!se.shuffle));
   $('freeSweepLabel').textContent = `Use free chapters once ${se.freeSweepAt || 10} are ready`;
   for (const b of document.querySelectorAll('#appMode button')) b.classList.toggle('on', b.dataset.mode === (se.appMode || 'tray'));
   const st = S.status;
@@ -620,6 +623,10 @@ $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S
 $('scanBtn').onclick = () => call('refresh_stories').then(() => flash('Refreshing stories in the background…', 'warn'));
 $('fullScanBtn').onclick = () => call('full_scan_stories').then(() => flash('Full scan: re-reading every chapter group in the background…', 'warn'));
 $('deepScanBtn').onclick = () => call('deep_scan_stories').then(() => flash('Deep scan: re-reading every chapter group of every novel in the background…', 'warn'));
+$('shuffleBtn').onclick = () => {
+  const on = !S.settings.shuffle;
+  saveSettings({ shuffle: on }).then(() => flash(on ? 'Shuffle on: novels are picked in a random order each run' : 'Shuffle off: novels are read top to bottom', 'warn'));
+};
 $('importBtn').onclick = async () => {
   $('importBtn').disabled = true;
   $('importBtn').textContent = 'Importing…';

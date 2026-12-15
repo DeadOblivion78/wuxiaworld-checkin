@@ -49,6 +49,10 @@ pub struct Settings {
     /// daily chapter-list check on the first tick). Off: show the saved
     /// data and leave refreshing to the schedule and the Refresh button.
     pub refresh_on_start: bool,
+    /// Shuffle: each run picks the novels to read (and use free chapters
+    /// on) in a random order instead of top to bottom. Chapters within a
+    /// novel are still read in order. Off by default.
+    pub shuffle: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -74,6 +78,7 @@ impl Default for Settings {
             fill_gaps: true,
             start_minimized: false,
             refresh_on_start: true,
+            shuffle: false,
             extra: Default::default(),
         }
     }
