@@ -495,6 +495,7 @@ async fn do_run(app: &AppHandle, mode: Mode) {
     let now = now_ms();
     let (title, body, level) = match &outcome {
         Outcome::Done(m) => ("Wuxiaworld Check-In", m.clone(), "info"),
+        Outcome::Retry(m) => ("Wuxiaworld Check-In", m.clone(), "warn"),
         Outcome::NeedsLogin => (
             "Sign in needed",
             "Open the tray popup and sign in to Wuxiaworld so the daily check-in can continue.".to_string(),
@@ -513,13 +514,35 @@ async fn do_run(app: &AppHandle, mode: Mode) {
         }
         // Reset per-story daily counters when a new period starts.
         d.status.next_attempt_ms = next_attempt(d, now);
+        if matches!(outcome, Outcome::Retry(_)) {
+            d.status.next_attempt_ms = Some(now + RETRY_MS as i64);
+        }
         // Notify on problems always, on success once per day.
-        !matches!(outcome, Outcome::Done(_)) || (mode == Mode::Full && d.status.missions_done())
+        !matches!(outcome, Outcome::Done(_) | Outcome::Retry(_)) || (mode == Mode::Full && d.status.missions_done())
     });
     if notify_it {
         notify(app, title, &body);
     }
+    // The reader window couldn't open: try the same run again shortly, a few
+    // times at most, instead of waiting for the next tick.
+    if matches!(outcome, Outcome::Retry(_)) {
+        if RETRIES.fetch_add(1, Ordering::SeqCst) < MAX_RETRIES {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(RETRY_MS)).await;
+                app.state::<AppState>().request_run(mode == Mode::Scan);
+            });
+        }
+    } else {
+        RETRIES.store(0, Ordering::SeqCst);
+    }
 }
+
+/// How soon a run that couldn't open its reader window is tried again, and
+/// how many times in a row.
+const RETRY_MS: u64 = 2 * 60_000;
+const MAX_RETRIES: u32 = 3;
+static RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 async fn scheduler(app: AppHandle) {
     // The update check goes first (updater::run_loop, at 8 s).
@@ -961,7 +984,8 @@ async fn sign_in(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn sign_out(app: AppHandle) -> Result<(), String> {
     let _guard = automation::WORKER_LOCK.lock().await;
-    let win = bridge::build_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true, true)
+    let win = bridge::open_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true, true)
+        .await
         .map_err(|e| e.to_string())?;
     let res = win.clear_all_browsing_data().map_err(|e| e.to_string());
     let _ = win.destroy();
