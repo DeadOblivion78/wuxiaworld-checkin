@@ -358,3 +358,36 @@ console.log("app (refresh after missions):", d.status.lastResult);
 if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
 console.log("PASS (refresh after missions are done)");
 ' "$DATA/state.json"
+
+# Eighth run: the same day as run 7, but a Deep scan. It skips nothing, so
+# the free-ready novel not read today gets its chapter list too.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+RESET=$(( $(date +%s) * 1000 + 20 * 3600 * 1000 ))
+cat > "$DATA/state.json" <<JSON
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"paused":true},
+ "status":{"resetAtMs":$RESET,"missions":[{"target":2,"progress":2,"total":2,"redeemed":true},{"target":5,"progress":5,"total":5,"redeemed":true},{"target":10,"progress":10,"total":10,"redeemed":true}]},
+ "stories":[{"slug":"realm-walker","enabled":true,"freeReady":true,"freeAvailable":2,"freePerPeriod":2},
+  {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2,"readToday":2}]}
+JSON
+MOCK_DONE=1 node e2e/mock-site.mjs > /tmp/ww-mock8.log 2>&1 & MOCK=$!
+WW_DEEP_SCAN=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app8.log 2>&1 & APP=$!
+for _ in $(seq 180); do
+  sleep 1
+  grep -q '"lastResult": "Stories and rewards refreshed' "$DATA/state.json" 2>/dev/null && break
+done
+node -e '
+const d = require(process.argv[1]);
+const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+const fail = [];
+const has = (slug) => fs.existsSync(path.join(dir, "chapters", `${slug}.json`));
+if (d.status.lastResult !== "Stories and rewards refreshed") fail.push(`app result: ${d.status.lastResult}`);
+if (!has("realm-walker")) fail.push("deep scan skipped the chapter list of a free-ready novel");
+if (!has("immortality-simulator")) fail.push("deep scan skipped the chapter list of a novel read today");
+if (!d.status.log.some((l) => /Deep scan: reading every chapter group/.test(l.msg))) fail.push("no deep scan note");
+if (d.status.log.some((l) => /Missions are done for today/.test(l.msg))) fail.push("deep scan used the status-only rule");
+console.log("app (deep scan):", d.status.lastResult);
+if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+console.log("PASS (deep scan skips nothing)");
+' "$DATA/state.json"

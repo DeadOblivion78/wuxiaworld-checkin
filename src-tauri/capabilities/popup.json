@@ -22,6 +22,7 @@
     "allow-run-now",
     "allow-refresh-stories",
     "allow-full-scan-stories",
+    "allow-deep-scan-stories",
     "allow-open-story",
     "allow-clear-halt",
     "allow-sign-in",

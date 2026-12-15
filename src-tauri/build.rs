@@ -4,6 +4,7 @@
 const COMMANDS: &[&str] = &[
     "automation_report",
     "full_scan_stories",
+    "deep_scan_stories",
     "get_state",
     "save_settings",
     "add_story",

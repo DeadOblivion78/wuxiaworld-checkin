@@ -1249,13 +1249,18 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     // Today's missions are all redeemed (as the dashboard shows them): a
     // novel with a free chapter ready that wasn't read today has nothing new
     // in its chapter grid, so only its free timer and Continue Reading are
-    // read. Nothing will be read until the reset anyway.
+    // read. Nothing will be read until the reset anyway. A Deep scan skips
+    // nothing.
+    let deep = app.state::<state::AppState>().deep_scan.load(SeqCst);
+    if deep {
+        run.log("Deep scan: reading every chapter group of every novel");
+    }
     let status_only: std::collections::HashSet<String> = {
         let state = app.state::<state::AppState>();
         let d = state.data.lock().unwrap();
         let st = &d.status;
         let now = now_ms();
-        if st.missions_done() && st.reset_at_ms.is_some_and(|r| now < r) {
+        if !deep && st.missions_done() && st.reset_at_ms.is_some_and(|r| now < r) {
             stories.iter().filter(|s| s.read_today == 0 && s.free_waiting(now) > 0).map(|s| s.slug.clone()).collect()
         } else {
             Default::default()
