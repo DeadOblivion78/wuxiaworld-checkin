@@ -166,6 +166,14 @@ pub struct Story {
     /// confirmed. Cleared when the user switches gap filling back on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap_paused: Option<String>,
+    /// Free chapters the app saw the novel's timer open during the current
+    /// period, and when the first one opened (unix ms). The novel page can
+    /// keep showing its default "2 Free Chapters" for a while after they're
+    /// used, so this is what tells the app they're gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_used: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_used_at_ms: Option<i64>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -296,6 +304,58 @@ impl Story {
     pub fn title_or(&self, fallback: &str) -> String {
         if self.title.is_empty() { fallback.to_string() } else { self.title.clone() }
     }
+    fn free_period_ms(&self) -> i64 {
+        self.free_period_hours.unwrap_or(23).max(1) as i64 * 3_600_000
+    }
+
+    /// Free chapters the app saw open in the current period, and when that
+    /// period ends. None once it has run out.
+    pub fn free_used_now(&self, now: i64) -> Option<(u32, i64)> {
+        match (self.free_used, self.free_used_at_ms) {
+            (Some(n), Some(t)) if n > 0 && now < t + self.free_period_ms() => Some((n, t + self.free_period_ms())),
+            _ => None,
+        }
+    }
+
+    /// Every free chapter of this period is known to be used.
+    pub fn free_used_up(&self, now: i64) -> bool {
+        self.free_used_now(now).is_some_and(|(n, _)| n >= self.free_per_period.unwrap_or(1).max(1))
+    }
+
+    /// Record one chapter the novel's free timer opened just now.
+    pub fn note_free_use(&mut self, now: i64) {
+        match self.free_used_now(now) {
+            Some((n, _)) => self.free_used = Some(n + 1),
+            None => {
+                self.free_used = Some(1);
+                self.free_used_at_ms = Some(now);
+            }
+        }
+        let (ready, avail, at) = self.free_view(self.free_ready, self.free_available, self.free_at_ms, now);
+        self.free_ready = ready;
+        self.free_available = avail;
+        self.free_at_ms = at;
+    }
+
+    /// What the row shows for the free timer: the novel page's reading
+    /// (ready, how many, next countdown end), corrected by the free chapters
+    /// the app saw open this period. A running countdown on the page always
+    /// wins. A page that still says "ready" after the app used them all is
+    /// showing its default before your own timer loaded, so the countdown is
+    /// counted from the first use instead.
+    pub fn free_view(&self, ready: bool, avail: Option<u32>, at: Option<i64>, now: i64) -> (bool, Option<u32>, Option<i64>) {
+        if !ready {
+            return (false, Some(0), at);
+        }
+        let per = self.free_per_period.unwrap_or(1).max(1);
+        let avail = avail.filter(|&n| n > 0).unwrap_or(per);
+        match self.free_used_now(now) {
+            Some((n, end)) if n >= per => (false, Some(0), Some(end)),
+            Some((n, _)) => (true, Some(avail.min(per - n)), at),
+            None => (true, Some(avail), at),
+        }
+    }
+
     /// Free chapters this story can use now: counted only for enabled stories
     /// without Auto Unlock, and including timers that have run out since the
     /// last look.

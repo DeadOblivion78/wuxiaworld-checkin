@@ -131,8 +131,9 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 }); });
 ' "$DATA/state.json"
 
-# Fourth run: Refresh only. It may open novel pages and nothing else: no
-# chapter pages, no rewards page. Paused, so no full run follows.
+# Fourth run: Refresh only. It opens the novel pages and then the daily
+# rewards page (missions, streak, keys), and nothing else: no chapter pages,
+# no home page (no check-in). Paused, so no full run follows.
 kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
@@ -147,7 +148,7 @@ WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app4.log 2>&1 & APP=$!
 for _ in $(seq 90); do
   sleep 1
-  grep -q '"lastResult": "Stories refreshed' "$DATA/state.json" 2>/dev/null && break
+  grep -q '"lastResult": "Stories and rewards refreshed' "$DATA/state.json" 2>/dev/null && break
 done
 echo "refresh took about $(( $(date +%s) - T0 ))s including app start"
 sleep 3 # the cover download finishes in the background
@@ -155,9 +156,11 @@ node -e '
 const d = require(process.argv[1]);
 require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
   const s = JSON.parse(b); const fail = [];
-  if (d.status.lastResult !== "Stories refreshed") fail.push(`app result: ${d.status.lastResult}`);
+  if (d.status.lastResult !== "Stories and rewards refreshed") fail.push(`app result: ${d.status.lastResult}`);
   if (s.chapterHits) fail.push(`opened ${s.chapterHits} chapter page(s)`);
-  if (s.checkins.length) fail.push("visited more than novel pages");
+  if (s.checkins.length) fail.push("opened the home page");
+  if (s.rewardsHits !== 1) fail.push(`rewards page opened ${s.rewardsHits || 0} times`);
+  if ((d.status.missions || []).length !== 3 || d.status.keys !== 9414) fail.push(`rewards not read: ${JSON.stringify(d.status.missions)} keys=${d.status.keys}`);
   const og = d.stories.find((x) => x.slug === "overgeared");
   if (og.freePerPeriod !== 1 || og.freePeriodHours !== 23 || !og.freeReady) fail.push(`overgeared free info: ${og.freePerPeriod}/${og.freePeriodHours} ready=${og.freeReady}`);
   if (!/ch-20$/.test(og.chapterUrl || "") || !/Chapter 20/.test(og.chapterLabel || "")) fail.push(`overgeared continue: ${og.chapterUrl} ${og.chapterLabel}`);
@@ -258,5 +261,62 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("app (fill gaps):", d.status.lastResult);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (fill the gaps)");
+}); });
+' "$DATA/state.json"
+
+# Sixth run: the site opens locked chapters by itself while the novel's free
+# chapters last (as seen live on 2026-12-14), and its novel page keeps showing
+# "2 Free Chapters" afterwards. The app must read 4 and 5, mark them owned in
+# the grid (no fake gap), see that both free chapters are used, and wait on 5
+# without trying a free unlock on 6 (no armed load, no "didn't unlock").
+kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA/chapters"
+NOW=$(date +%s000)
+node -e '
+const [dir, now] = [process.argv[1], +process.argv[2]];
+const fs = require("fs");
+fs.writeFileSync(`${dir}/chapters/site-free.json`, JSON.stringify({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
+  chapters: Array.from({ length: 10 }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : [2, 3].includes(i + 1) ? "o" : "l", p: `/novel/site-free/ch-${i + 1}` })) }] }));
+fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
+  settings: { intervalValue: 20, intervalUnit: "seconds", dwellSeconds: 1, notifications: false, refreshOnStart: false },
+  stories: [{ slug: "site-free", enabled: true, chapterMapAtMs: now, parked: true, nextLocked: true, chapterStatus: "owned",
+    chapterLabel: "Chapter 3", chapterUrl: "http://127.0.0.1:4599/novel/site-free/ch-3", freeReady: true, freeAvailable: 2 }] }));
+' "$DATA" "$NOW"
+node e2e/mock-site.mjs > /tmp/ww-mock6.log 2>&1 & MOCK=$!
+T0=$(date +%s)
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app6.log 2>&1 & APP=$!
+for _ in $(seq 240); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+echo "site-free run took about $(( $(date +%s) - T0 ))s including app start"
+cat /tmp/ww-mock6.log
+node -e '
+const d = require(process.argv[1]);
+const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  // (The mock also logs the waiting chapter 3 when it is reopened; the app
+  // does not count it.)
+  const rd = s.events.filter((e) => e.startsWith("read site-free")).map((e) => +e.split(" ")[2]).filter((n) => n > 3);
+  if (rd.join() !== "4,5") fail.push(`chapters read: ${rd.join()}`);
+  if (!/\(read 2\)/.test(d.status.lastResult || "")) fail.push(`app counted: ${d.status.lastResult}`);
+  const msgs = d.status.log.map((l) => l.msg);
+  if (msgs.some((m) => /using the free chapter timer/.test(m))) fail.push("tried a free unlock after the free chapters were used");
+  if (msgs.filter((m) => /opened with the free chapter timer/.test(m)).length !== 2) fail.push("free-timer reads not noted");
+  const st = d.stories[0];
+  if (st.note) fail.push(`note: ${st.note}`);
+  if (!(st.parked && st.nextLocked && /\/ch-5$/.test(st.chapterUrl || ""))) fail.push(`not waiting on ch-5: ${st.chapterUrl}`);
+  const left = (st.freeAtMs || 0) - Date.now();
+  if (st.freeReady || st.freeAvailable !== 0 || !(left > 22.5 * 3600e3 && left <= 23 * 3600e3)) fail.push(`free timer: ready=${st.freeReady} avail=${st.freeAvailable} left=${left}`);
+  const map = JSON.parse(fs.readFileSync(path.join(dir, "chapters", "site-free.json"), "utf8"));
+  const stOf = (n) => map.groups[0].chapters.find((c) => c.n === String(n)).s;
+  if (stOf(4) !== "o" || stOf(5) !== "o" || stOf(6) !== "l") fail.push(`map: 4=${stOf(4)} 5=${stOf(5)} 6=${stOf(6)}`);
+  if (st.gaps) fail.push(`fake gaps: ${st.gaps}`);
+  console.log("app (site opens free chapters):", d.status.lastResult);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (site opens free chapters itself)");
 }); });
 ' "$DATA/state.json"

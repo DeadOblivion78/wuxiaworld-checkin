@@ -330,6 +330,24 @@ impl Run<'_> {
         Ok(second)
     }
 
+    /// One look at the novel page, without the confirming second load.
+    async fn novel_once(&mut self, slug: &str, quick: bool) -> Result<Novel, String> {
+        self.site.goto_quick(&format!("{}/novel/{slug}", *SITE)).await?;
+        let probe = format!("return await __ww.probeNovel({}, {{ quick: {quick} }})", js_str(slug));
+        self.site.call(&probe, SECS(45)).await
+    }
+
+    fn story_now(&self, slug: &str) -> Option<Story> {
+        let st = self.app.state::<state::AppState>();
+        let d = st.data.lock().unwrap();
+        d.stories.iter().find(|s| s.slug == slug).cloned()
+    }
+
+    /// The novel's free timer just opened a chapter.
+    fn note_free_use(&self, slug: &str) {
+        self.set_story(slug, |s| s.note_free_use(now_ms()));
+    }
+
     /// Refresh one story from its novel page alone: free chapters per
     /// countdown, the countdown, and the Continue Reading chapter. No chapter
     /// pages are opened.
@@ -434,12 +452,13 @@ impl Run<'_> {
             if hours.is_some() {
                 s.free_period_hours = hours;
             }
-            s.free_available = if ready { avail.or(per) } else { Some(0) };
             if !title.is_empty() {
                 s.title = title;
             }
             s.free_info = info;
+            let (ready, avail, at) = s.free_view(ready, avail, at, now_ms());
             s.free_ready = ready;
+            s.free_available = avail;
             s.free_at_ms = at;
             s.free_status = Some(raw).filter(|r| !r.is_empty());
         });
@@ -452,9 +471,11 @@ impl Run<'_> {
         let f = if next { "goNext" } else { "goPrev" };
         let nav: Nav = self.site.call(&format!("return __ww.{f}({})", js_str(slug)), SECS(15)).await?;
         if nav.clicked {
-            // A full page load answers here; a client-side route doesn't, and
-            // the probe below waits for the address to change instead.
-            self.site.wait_load(SECS(6)).await;
+            // A quick full page load answers here. A client-side route has
+            // no load at all, so this waits only briefly (it used to sit out
+            // 6 s on every chapter); the probe below waits for the address
+            // to change, and a slower full load makes it ask again below.
+            self.site.wait_load(Duration::from_millis(1500)).await;
             let probe = format!(
                 "return await __ww.probeChapter({}, {{ from: {}, fromTitle: {} }})",
                 js_str(slug),
@@ -487,15 +508,24 @@ impl Run<'_> {
     /// the novel's countdown is done. Returns chapters read.
     async fn read_story(&mut self, story: &Story, need: u32, resume: bool, scan_only: bool) -> Result<u32, String> {
         let slug = story.slug.clone();
-        let novel = self.novel(&slug).await?;
-        self.apply_free(&slug, &novel);
-
         // Where to start: the chapter the app is waiting on (already read), a
         // start chapter the user picked, or the site's Continue Reading.
         let waiting = story.parked && story.next_locked && story.chapter_url.is_some();
         let own = resume || story.pinned_start || waiting;
         let start = if own { story.chapter_url.clone() } else { None };
-        let Some(url) = start.or(novel.continue_url.clone()) else {
+        // The novel page is only needed for its Continue Reading link. The
+        // free timer is looked at again right before any free unlock, so a
+        // single look is enough here; an unconfirmed "ready" isn't shown.
+        let novel = if start.is_some() {
+            None
+        } else {
+            let n = self.novel_once(&slug, false).await?;
+            if !n.free.ready {
+                self.apply_free(&slug, &n);
+            }
+            Some(n)
+        };
+        let Some(url) = start.or(novel.as_ref().and_then(|n| n.continue_url.clone())) else {
             self.set_story(&slug, |s| s.note = Some("Couldn't find a Continue Reading chapter".into()));
             self.warn(format!("{}: no Continue Reading link found", story.title_or_slug()));
             return Ok(0);
@@ -504,13 +534,17 @@ impl Run<'_> {
         let parked_url = story.chapter_url.clone().filter(|_| story.parked);
         let same = |a: &str, b: &str| a.split('#').next() == b.split('#').next();
         let mut skip_first = parked_url.as_deref().is_some_and(|p| same(p, &url));
-        if let Some(label) = novel.continue_label.as_ref().filter(|_| !own) {
+        if let Some(label) = novel.as_ref().and_then(|n| n.continue_label.as_ref()).filter(|_| !own) {
             let label = label.clone();
             self.set_story(&slug, |s| s.chapter_label = Some(label));
         }
 
         let mut read = 0u32;
         let mut free_attempted = false;
+        // Chapters the novel's free timer opened on the way (the grid had
+        // them locked), and whether the last one came from try_free.
+        let mut freed_here = 0u32;
+        let mut just_freed = false;
         let mut last_owned: Option<(String, String)> = None;
         let mut ch = self.chapter(&slug, &url).await?;
         let mut steps = 0;
@@ -545,11 +579,24 @@ impl Run<'_> {
                 }
                 let counted = !skip_first;
                 skip_first = false;
+                // The grid had it locked and it opened anyway: the site used
+                // the novel's free chapter timer when it was opened.
+                let by_timer = counted
+                    && !just_freed
+                    && chapters::load(self.app, &slug).and_then(|m| chapters::status_of(&m, &u)).as_deref() == Some("l");
+                just_freed = false;
                 if counted {
                     // Give the site a moment on the chapter, then move on.
                     tokio::time::sleep(self.dwell).await;
                     read += 1;
-                    self.log(format!("Read {} · {}", story.title_or_slug(), ch.title));
+                    chapters::mark_owned(self.app, &slug, &u);
+                    if by_timer {
+                        freed_here += 1;
+                        self.note_free_use(&slug);
+                        self.log(format!("Read {} · {} (opened with the free chapter timer)", story.title_or_slug(), ch.title));
+                    } else {
+                        self.log(format!("Read {} · {}", story.title_or_slug(), ch.title));
+                    }
                 }
                 self.set_story(&slug, |s| {
                     if counted {
@@ -593,10 +640,21 @@ impl Run<'_> {
             } else {
                 self.set_story(&slug, |s| s.auto_unlock_on = false);
             }
-            if !(scan_only || auto || free_attempted) {
+            // The free chapters of this period are already used: the ones the
+            // site opened on the way here, or (when the site opened one
+            // itself and this page has no free button) none are left, since
+            // the site would have opened this one the same way.
+            let used_up = self.story_now(&slug).is_some_and(|s| s.free_used_up(now_ms()))
+                || (freed_here > 0 && !ch.free_button);
+            if used_up && !scan_only {
+                self.set_story(&slug, |s| s.note = None);
+            }
+            if !(scan_only || auto || free_attempted || used_up) {
+                free_attempted = true;
                 match self.try_free(story, &ch).await? {
                     Freed::Unlocked(after) => {
                         ch = after;
+                        just_freed = true;
                         continue; // now owned: read it and click Next
                     }
                     Freed::Failed => {
@@ -617,9 +675,10 @@ impl Run<'_> {
             match last_owned.clone() {
                 Some((pu, pt)) => {
                     self.log(format!(
-                        "{}: {} is locked; waiting on {} for the free chapter countdown",
+                        "{}: {} is locked{}; waiting on {} for the free chapter countdown",
                         story.title_or_slug(),
                         locked_title,
+                        if used_up { " and today's free chapters are used" } else { "" },
                         pt
                     ));
                     self.set_story(&slug, |s| {
@@ -641,9 +700,12 @@ impl Run<'_> {
             break;
         }
 
-        // Refresh the timer shown in the popup.
-        if let Ok(n) = self.novel(&slug).await {
-            self.apply_free(&slug, &n);
+        // Refresh the timer shown in the popup: one look. A countdown is
+        // trusted as read; a "ready" only corrects what the app saw used.
+        if let Ok(n) = self.novel_once(&slug, true).await {
+            if !n.free.ready || freed_here > 0 || self.story_now(&slug).is_some_and(|s| s.free_used_now(now_ms()).is_some()) {
+                self.apply_free(&slug, &n);
+            }
         }
         chapters::resummarize(self.app, &slug);
         Ok(read)
@@ -658,6 +720,16 @@ impl Run<'_> {
             return Ok(Freed::NotReady);
         };
         if ch.auto_unlock {
+            return Ok(Freed::NotReady);
+        }
+        // Quick answers first, without loading anything: the chapter page
+        // shows a running countdown, or this period's free chapters are
+        // known to be used.
+        let period = story.free_period_hours.unwrap_or(23) as i64 * 3_600_000;
+        if ch.countdown_ms.is_some_and(|ms| ms > 0 && ms < period - 60_000) {
+            return Ok(Freed::NotReady);
+        }
+        if self.story_now(&slug).is_some_and(|s| s.free_used_up(now_ms())) {
             return Ok(Freed::NotReady);
         }
         // Fresh look at the free timer right before deciding. This leaves the
@@ -696,6 +768,7 @@ impl Run<'_> {
             return Ok(Freed::Failed);
         }
         self.freed += 1;
+        self.note_free_use(&slug);
         // verify_keys left the chapter for the rewards page: come back to it.
         let back = self.chapter(&slug, ch.url.split('#').next().unwrap_or(&ch.url)).await?;
         if back.locked {
@@ -756,7 +829,7 @@ impl Run<'_> {
                 // only go on if its timer still has a free chapter.
                 let n = self.novel_checked(&slug, true, true).await?;
                 self.apply_free(&slug, &n);
-                if !n.free.ready {
+                if !n.free.ready || self.story_now(&slug).is_some_and(|s| s.free_used_up(now_ms())) {
                     self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
                     break;
                 }
@@ -1221,11 +1294,24 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
             Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
         }
     }
+    // Then the daily rewards page: missions, streak, keys and the award log,
+    // so the header is as fresh as the stories. Read only; nothing is
+    // redeemed or clicked here.
+    state::set_phase(app, Some("Reading daily rewards"));
+    match run.rewards().await {
+        Ok(r) if r.has_rewards => {
+            if r.logged_in {
+                sh.signed_in.store(true, SeqCst);
+            }
+        }
+        Ok(_) => run.log("The daily rewards page didn't load as expected; missions and keys stay as last read"),
+        Err(e) => run.log(format!("Couldn't read the daily rewards page ({e}); missions and keys stay as last read")),
+    }
     if total > 0 && !sh.signed_in.load(SeqCst) {
         state::update(app, |d| d.status.logged_in = Some(false));
         return Outcome::NeedsLogin;
     }
-    Outcome::Done("Stories refreshed".into())
+    Outcome::Done("Stories and rewards refreshed".into())
 }
 
 pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
@@ -1252,6 +1338,30 @@ mod tests {
             .map(|(i, s)| Entry { n: (i + 1).to_string(), s: s.to_string(), p: format!("/novel/x/ch-{}", i + 1), ..Default::default() })
             .collect();
         ChapterMap { groups: vec![StoredGroup { name: "g".into(), index: 1, chapters, unread: false }], ..Default::default() }
+    }
+
+    #[test]
+    fn free_chapters_seen_used_override_the_default_ready() {
+        let h = 3_600_000;
+        let mut st = Story { free_per_period: Some(2), free_period_hours: Some(23), free_ready: true, free_available: Some(2), ..Default::default() };
+        let t0 = 1_000 * h;
+        // Nothing used: the page's reading stands.
+        assert_eq!(st.free_view(true, Some(2), None, t0), (true, Some(2), None));
+        st.note_free_use(t0);
+        assert_eq!((st.free_ready, st.free_available), (true, Some(1)), "one of two left");
+        assert!(!st.free_used_up(t0));
+        st.note_free_use(t0 + 60_000);
+        assert!(st.free_used_up(t0 + 60_000));
+        assert_eq!((st.free_ready, st.free_available, st.free_at_ms), (false, Some(0), Some(t0 + 23 * h)));
+        // The page still shows its default "2 Free Chapters": not believed.
+        assert_eq!(st.free_view(true, Some(2), None, t0 + h), (false, Some(0), Some(t0 + 23 * h)));
+        // A countdown on the page always wins.
+        assert_eq!(st.free_view(false, None, Some(t0 + 22 * h), t0 + h), (false, Some(0), Some(t0 + 22 * h)));
+        // Once the period is over, the page is believed again.
+        assert_eq!(st.free_view(true, Some(2), None, t0 + 23 * h + 1), (true, Some(2), None));
+        assert!(!st.free_used_up(t0 + 23 * h + 1));
+        st.note_free_use(t0 + 24 * h);
+        assert_eq!((st.free_used, st.free_used_at_ms), (Some(1), Some(t0 + 24 * h)), "a new period starts counting again");
     }
 
     #[test]
