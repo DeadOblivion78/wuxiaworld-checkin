@@ -208,6 +208,8 @@ http.createServer(async (req, res) => {
     if (p.startsWith('/api/karma') || p.startsWith('/api/buy')) { log(`!!! KARMA SPENT ${p}`); S.keys -= 1000; return send(200, 'ok'); }
   }
   if (p.startsWith('/cover/')) { S.coverHits = (S.coverHits || 0) + 1; res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG); }
+  // Test hook: chapters read elsewhere (e.g. in the user's own browser).
+  if (p === '/__progress') { S.progress = +u.searchParams.get('n'); log(`progress set to ${S.progress}`); return send(200, 'ok'); }
   if (p === '/__state') return send(200, JSON.stringify({ ...S, readSet: [...S.readSet], novels: undefined }), 'application/json');
   if (p === '/') {
     const today = new Date().toDateString();

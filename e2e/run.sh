@@ -40,6 +40,10 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   if (s.progress < 10) fail.push(`only ${s.progress} chapters read`);
   if (!(s.redeemed[2] && s.redeemed[5] && s.redeemed[10])) fail.push("missions not all redeemed");
   if (!d.status.lastResult || !d.status.lastResult.startsWith("Checked in")) fail.push(`app result: ${d.status.lastResult}`);
+  // Missions are redeemed as soon as a novel is done, not all at the end:
+  // the 2-chapter mission is redeemed before the last chapter is read.
+  const lastRead = s.events.map((e) => /^read /.test(e)).lastIndexOf(true);
+  if (!(s.events.indexOf("redeemed 2") >= 0 && s.events.indexOf("redeemed 2") < lastRead)) fail.push("missions only redeemed at the end");
   if (s.readSet.includes("realm-walker/1") || !s.readSet.includes("realm-walker/3")) fail.push("pinned start chapter ignored");
   // 4 free chapters were waiting (sweep threshold 4), but once the missions
   // are redeemed extra chapters earn nothing: the last story is left alone.
@@ -474,5 +478,46 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("app (site opens a gap):", d.status.lastResult, "|", st.note);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (site opens a gap itself)");
+}); });
+' "$DATA/state.json"
+
+# Run 11: the light check on the "Check every" timer. No novels, so after the
+# first run (check-in) every tick only opens the daily rewards page. Chapters
+# read elsewhere (progress set to 5) must be redeemed by that check alone.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":12,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"refreshOnStart":false},"stories":[]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock11.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app11.log 2>&1 & APP=$!
+for _ in $(seq 180); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+sleep 2
+curl -s "http://127.0.0.1:4599/__progress?n=5" > /dev/null
+for _ in $(seq 120); do
+  sleep 1
+  grep -q 'Rewards check: redeemed' "$DATA/state.json" 2>/dev/null && break
+done
+sleep 15
+cat /tmp/ww-mock11.log
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (!(s.redeemed[2] && s.redeemed[5]) || s.redeemed[10]) fail.push(`redeemed: ${JSON.stringify(s.redeemed)}`);
+  if (s.chapterHits || s.novelLoads) fail.push(`opened novel/chapter pages: ${s.chapterHits}/${s.novelLoads}`);
+  if (!(s.rewardsHits >= 4)) fail.push(`rewards page only opened ${s.rewardsHits} times`);
+  const msgs = d.status.log.map((l) => l.msg);
+  if (!msgs.some((m) => /^Rewards check: redeemed 2/.test(m))) fail.push("light check did not redeem");
+  if (msgs.filter((m) => /^Rewards check/.test(m)).length > 2) fail.push("light check is noisy in Activity");
+  if (d.status.running) fail.push("still marked running");
+  console.log("app (light check):", msgs.filter((m) => /Rewards check/.test(m)).join(" | "), "| rewards loads", s.rewardsHits);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (light rewards check)");
 }); });
 ' "$DATA/state.json"
