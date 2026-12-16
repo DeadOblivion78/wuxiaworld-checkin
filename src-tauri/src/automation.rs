@@ -121,6 +121,9 @@ pub enum Mode {
     Full,
     /// Only refresh rewards and each story's next chapter / free timer.
     Scan,
+    /// The lightest check, on the "Check every" timer: only the daily
+    /// rewards page (check-in, mission progress, redeem what's complete).
+    Light,
 }
 
 /// What a free unlock attempt came to.
@@ -1053,7 +1056,10 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     } else {
         None
     };
-    let start = first.unwrap_or_else(|| format!("{}/", *SITE));
+    let start = match mode {
+        Mode::Light => format!("{}/manage/subscriptions/daily-rewards", *SITE),
+        _ => first.unwrap_or_else(|| format!("{}/", *SITE)),
+    };
     let win = match open_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true).await {
         Ok(w) => w,
         Err(e) => return Outcome::Retry(format!("Couldn't open the reader: {e}. Trying again in a few minutes")),
@@ -1070,6 +1076,9 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     let app = run.app;
     if mode == Mode::Scan {
         return refresh(run).await;
+    }
+    if mode == Mode::Light {
+        return light(run).await;
     }
     state::set_phase(app, Some("Checking in"));
     match ensure_login(app, &mut run.site).await {
@@ -1138,6 +1147,8 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
         // Nothing to do until the reset.
     } else {
         let goal = r.missions.iter().map(|m| m.total).max().unwrap_or(goal).max(1);
+        // Chapters read since the rewards page was last checked.
+        let mut unchecked = false;
         for round in 0..3 {
             let progress = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
             if progress >= goal || stories.is_empty() {
@@ -1180,23 +1191,55 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
                     state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
                     run.read_story(&st, need, round > 0, false).await
                 };
-                match res {
-                    Ok(n) => {
-                        need = need.saturating_sub(n);
-                        read_round += n;
-                    }
+                let n = match res {
+                    Ok(n) => n,
                     Err(e) if e.contains("Key balance") || e.contains("halting") => return Outcome::Halted(e),
-                    Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
+                    Err(e) => {
+                        run.warn(format!("{}: {e}", st.title_or_slug()));
+                        // It may have read a few chapters before it stopped.
+                        unchecked = true;
+                        0
+                    }
+                };
+                need = need.saturating_sub(n);
+                read_round += n;
+                if n > 0 {
+                    unchecked = true;
+                }
+                // This novel is done for now: check the missions right away
+                // and redeem any that are complete (2, 5, 10), instead of
+                // waiting for the end of the run.
+                if unchecked {
+                    state::set_phase(app, Some("Checking missions"));
+                    match run.redeem_all().await {
+                        Ok((after, k)) => {
+                            unchecked = false;
+                            redeemed += k;
+                            r = after;
+                            let p = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
+                            // The page's count only ever lowers what's left,
+                            // so a page that lags never adds extra reading.
+                            need = need.min(goal.saturating_sub(p));
+                            if !r.missions.is_empty() && r.missions.iter().all(|m| m.redeemed) {
+                                run.log("All missions redeemed; the rest of the free chapters are saved for after the reset");
+                                need = 0;
+                            }
+                        }
+                        Err(e) => run.warn(e),
+                    }
                 }
             }
             total_read += read_round;
-            state::set_phase(app, Some("Redeeming rewards"));
-            match run.redeem_all().await {
-                Ok((after, n)) => {
-                    redeemed += n;
-                    r = after;
+            if unchecked {
+                state::set_phase(app, Some("Redeeming rewards"));
+                match run.redeem_all().await {
+                    Ok((after, n)) => {
+                        unchecked = false;
+                        redeemed += n;
+                        r = after;
+                    }
+                    Err(e) => run.warn(e),
                 }
-                Err(e) => run.warn(e),
             }
             if read_round == 0 {
                 break;
@@ -1233,6 +1276,67 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
         )
     };
     Outcome::Done(msg)
+}
+
+/// The lightest check: the reader window opened straight onto the daily
+/// rewards page. Reading it confirms the check-in and mission progress, and
+/// any complete mission is redeemed. No novel or chapter page is opened.
+/// The message is empty when there's nothing worth a line in Activity.
+async fn light(run: &mut Run<'_>) -> Outcome {
+    let app = run.app;
+    state::set_phase(app, Some("Checking daily rewards"));
+    let before = {
+        let s = state::snapshot(app);
+        s["status"]["checkinForReset"] == s["status"]["resetAtMs"] && !s["status"]["resetAtMs"].is_null()
+    };
+    let first: Result<Rewards, String> = run.site.call("return await __ww.probeRewards()", SECS(40)).await;
+    let r = match first {
+        Ok(r) if r.has_rewards => {
+            run.apply_rewards(&r);
+            Ok(r)
+        }
+        // Not loaded yet, or the site sent us somewhere else: one fresh load.
+        _ => run.rewards().await,
+    };
+    let mut r = match r {
+        Ok(r) if r.has_rewards => r,
+        // Sign-in problems and outages are left to the next full run, which
+        // handles them; this check stays quiet.
+        _ => return Outcome::Done(String::new()),
+    };
+    let keys_start = r.keys;
+    let mut redeemed = 0;
+    if r.missions.iter().any(|m| m.can_redeem) {
+        state::set_phase(app, Some("Redeeming rewards"));
+        match run.redeem_all().await {
+            Ok((after, n)) => {
+                redeemed = n;
+                r = after;
+            }
+            Err(e) => run.warn(e),
+        }
+    }
+    if let (Some(a), Some(b)) = (keys_start, r.keys) {
+        if b < a {
+            return Outcome::Halted(format!(
+                "Key balance went from {a} to {b} during a rewards check. Automation is halted so you can check."
+            ));
+        }
+    }
+    let after = {
+        let s = state::snapshot(app);
+        s["status"]["checkinForReset"] == s["status"]["resetAtMs"] && !s["status"]["resetAtMs"].is_null()
+    };
+    let progress = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
+    let total = r.missions.iter().map(|m| m.total).max().unwrap_or(10);
+    let mut parts = Vec::new();
+    if after && !before {
+        parts.push("Checked in".to_string());
+    }
+    if redeemed > 0 {
+        parts.push(format!("redeemed {redeemed} · {progress}/{total} chapters"));
+    }
+    Outcome::Done(if parts.is_empty() { String::new() } else { format!("Rewards check: {}", parts.join(" · ")) })
 }
 
 /// Novels waiting to be refreshed, shared by the two reader windows.

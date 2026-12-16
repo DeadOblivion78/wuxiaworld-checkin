@@ -551,6 +551,52 @@ fn chapters_due(d: &state::Persisted, now: i64) -> bool {
         .any(|st| st.chapter_map_at_ms.is_none_or(|t| now - t >= chapters::FULL_EVERY_MS))
 }
 
+/// The light rewards check on the "Check every" timer: only when signed in,
+/// nothing else is running, and not more often than once a minute however
+/// short the interval is, so the app stays light.
+fn light_due(d: &state::Persisted, now: i64, last: i64) -> bool {
+    let s = &d.status;
+    if d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true) {
+        return false;
+    }
+    now - last >= LIGHT_MIN_MS
+}
+const LIGHT_MIN_MS: i64 = if cfg!(debug_assertions) { 10_000 } else { 60_000 };
+static LAST_LIGHT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Runs the light check. It writes to Activity only when it did something
+/// (a check-in confirmed, a mission redeemed) or the tripwire fired.
+async fn do_light(app: &AppHandle) {
+    LAST_LIGHT.store(now_ms(), Ordering::SeqCst);
+    state::update(app, |d| {
+        d.status.running = true;
+        d.status.phase = Some("Checking daily rewards".into());
+    });
+    let app2 = app.clone();
+    let res = tauri::async_runtime::spawn(async move { automation::run(&app2, Mode::Light).await }).await;
+    if res.is_err() {
+        if let Some(w) = app.get_webview_window("worker") {
+            let _ = w.destroy();
+        }
+    }
+    let outcome = res.unwrap_or_else(|_| Outcome::Done(String::new()));
+    state::update(app, |d| {
+        d.status.running = false;
+        d.status.phase = None;
+        if let Outcome::Halted(m) = &outcome {
+            d.status.halted = Some(m.clone());
+        }
+    });
+    match outcome {
+        Outcome::Done(m) if !m.is_empty() => state::log(app, "info", m),
+        Outcome::Halted(m) => {
+            state::log(app, "error", m.clone());
+            notify(app, "Automation halted", &m);
+        }
+        _ => {}
+    }
+}
+
 /// When to try again if today's work isn't finished.
 fn next_attempt(d: &state::Persisted, now: i64) -> Option<i64> {
     let s = &d.status;
@@ -710,6 +756,16 @@ async fn scheduler(app: AppHandle) {
         if daily {
             state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
             do_run_guarded(&app, Mode::Scan).await;
+        }
+        // Nothing heavier ran on this tick: the light check reads only the
+        // daily rewards page (check-in, mission progress, redeem if due).
+        // Ticks woken by a button press (Run now, Refresh) don't count.
+        let light = !scan && !go && !daily && !forced && {
+            let d = st.data.lock().unwrap();
+            light_due(&d, now_ms(), LAST_LIGHT.load(Ordering::SeqCst))
+        };
+        if light {
+            do_light(&app).await;
         }
     }
 }
