@@ -711,3 +711,6 @@ document.addEventListener('pointerdown', seen, true);
 document.addEventListener('keydown', seen, true);
 listen('state', (e) => apply(e.payload));
 invoke('get_state').then(apply);
+// The app checks this page is still running each time it's shown; a page
+// that doesn't answer is reloaded (blank-window guard).
+window.__wwAlive = () => invoke('ui_alive').catch(() => {});

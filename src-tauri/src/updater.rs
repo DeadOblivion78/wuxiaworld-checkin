@@ -104,6 +104,10 @@ fn download(asset: &Asset, version: &str) -> Result<PathBuf, String> {
 /// quit, up to about a minute, install silently, give its webview helpers a
 /// moment to close, then start the app again. Starting while the old
 /// webview was still shutting down could leave the new window blank.
+/// Part of the path of this app's webview data folder (under %LOCALAPPDATA%):
+/// the app's identifier in tauri.conf.json.
+pub const WEBVIEW_DIR_MARK: &str = "com.deadoblivion78.wuxiaworld-checkin";
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn windows_script(installer: &std::path::Path, exe: &std::path::Path, pid: u32) -> String {
     [
@@ -117,6 +121,12 @@ fn windows_script(installer: &std::path::Path, exe: &std::path::Path, pid: u32) 
         format!("tasklist /FI \"PID eq {pid}\" /NH 2>NUL | find \" {pid} \" >NUL"),
         "if not errorlevel 1 (ping -n 3 127.0.0.1 >NUL & goto wait)".into(),
         ":install".into(),
+        // Its webview helpers (msedgewebview2.exe, using this app's data
+        // folder) can outlive it by a few seconds, and the new copy's
+        // windows can't start while they hold the folder: wait up to 20s more.
+        format!(
+            "powershell -NoProfile -NonInteractive -Command \"$n=0; while ($n -lt 20 -and (Get-CimInstance Win32_Process -Filter 'Name=''msedgewebview2.exe''' | Where-Object {{ $_.CommandLine -like '*{WEBVIEW_DIR_MARK}*' }})) {{ Start-Sleep 1; $n++ }}\" >NUL 2>&1"
+        ),
         format!("\"{}\" /S", installer.display()),
         "ping -n 4 127.0.0.1 >NUL".into(),
         format!("start \"\" \"{}\"", exe.display()),
@@ -282,6 +292,10 @@ mod tests {
         let wait = s.find("PID eq 4321").unwrap();
         assert!(wait < s.find("setup.exe\" /S").unwrap());
         assert!(s.contains("goto wait") && s.contains(":install"));
+        // Then for its webview helpers, still before installing.
+        let helpers = s.find("msedgewebview2.exe").unwrap();
+        assert!(wait < helpers && helpers < s.find("setup.exe\" /S").unwrap());
+        assert!(s.contains("*com.deadoblivion78.wuxiaworld-checkin*"));
         assert!(s.contains("\r\n\"C:\\Users\\A B\\AppData\\Local\\Temp\\x\\setup.exe\" /S\r\n"));
         assert!(s.contains("start \"\" \"C:\\Users\\A B\\AppData\\Local\\Wuxiaworld Check-In\\app.exe\""));
         assert!(!s.contains("\\\""), "no backslash-escaped quotes");
