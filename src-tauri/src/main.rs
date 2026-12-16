@@ -32,12 +32,108 @@ fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         if window_mode(app) {
             let _ = w.unminimize();
             let _ = w.set_focus();
+            check_popup(app);
         } else {
             let _ = w.destroy();
         }
         return;
     }
     show_popup_async(app, anchor);
+}
+
+// ----------------------------------------------------------- blank guard --
+// Why a window could come up blank on Windows, and what handles each cause:
+//
+// 1. Chromium's own "is this window covered?" tracking (native window
+//    occlusion) can decide a hidden or minimized window is still hidden
+//    after it's shown again, so it never paints. Every webview now starts
+//    with that tracking and the backgrounding of hidden windows turned off
+//    (browser_args).
+// 2. The page's renderer can die while the window is hidden or minimized
+//    (sleep/resume, a GPU reset, a WebView2 update). The window stays, empty.
+//    Each time the popup, the window or the tray list is shown or focused,
+//    the app asks the page to answer (window.__wwAlive -> ui_alive). No
+//    answer: reload it; still none: build it again.
+// 3. Overlay build, reveal, drop and rebuild used to run on separate tasks
+//    and could cross (showing a window that was being destroyed). They now
+//    take turns (OVERLAY_LOCK).
+// 4. Right after an update the old copy's webview helpers can still hold the
+//    data folder, so a new window can fail to build. It's tried again.
+
+/// WebView2 browser flags, the same for every window: all webviews in the
+/// app share one browser process, which refuses a window with different
+/// flags. Starts from wry's defaults (they're replaced, not added to).
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+--disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
+
+/// Answers from each UI page: [popup, overlay]. get_state (page loaded) and
+/// ui_alive (page still running) both count.
+static PONGS: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+fn pong_slot(label: &str) -> Option<usize> {
+    match label {
+        "popup" => Some(0),
+        "overlay" => Some(1),
+        _ => None,
+    }
+}
+
+fn pongs(label: &str) -> u64 {
+    pong_slot(label).map_or(0, |i| PONGS[i].load(Ordering::SeqCst))
+}
+
+fn note_pong(label: &str) {
+    if let Some(i) = pong_slot(label) {
+        PONGS[i].fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits up to `wait` for the page to answer after the count was `since`.
+async fn answered_since(label: &str, since: u64, wait: Duration) -> bool {
+    let t0 = std::time::Instant::now();
+    loop {
+        if pongs(label) != since {
+            return true;
+        }
+        if t0.elapsed() >= wait {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Asks a page that already loaded whether it's still running.
+async fn page_answers(app: &AppHandle, label: &str, wait: Duration) -> bool {
+    let Some(w) = app.get_webview_window(label) else { return false };
+    let since = pongs(label);
+    if w.eval("window.__wwAlive && window.__wwAlive()").is_err() {
+        return false;
+    }
+    answered_since(label, since, wait).await
+}
+
+/// Waits (up to 3s) until a destroyed window's label is free again.
+async fn wait_gone(app: &AppHandle, label: &str) {
+    for _ in 0..30 {
+        if app.get_webview_window(label).is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Windows: a 1px size change after showing a window that was hidden makes
+/// WebView2 lay out and paint a fresh frame.
+fn repaint(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        let (Ok(size), Ok(false)) = (win.inner_size(), win.is_maximized()) else { return };
+        let _ = win.set_size(tauri::PhysicalSize::new(size.width, size.height + 1));
+        let _ = win.set_size(size);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = win;
 }
 
 // ---------------------------------------------------------------- overlay --
@@ -49,28 +145,30 @@ fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
 const OVERLAY_W: f64 = 320.0;
 const OVERLAY_IDLE: Duration = Duration::from_secs(5 * 60);
 static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Set once the overlay's page has loaded and asked for the state.
-static OVERLAY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Each overlay window built gets a new number (see watch_overlay).
-static OVERLAY_BUILD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Building, showing, dropping and rebuilding the overlay take turns.
+static OVERLAY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Each opening gets a number, so an older check leaves a newer opening alone.
+static OVERLAY_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn overlay_height(app: &AppHandle) -> f64 {
     let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
     (262.0 + n * 62.0).clamp(320.0, 660.0)
 }
 
-/// Builds the hidden overlay window. Must not run inside an event handler
-/// on Windows (WebView2 deadlock), so callers spawn it.
-fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+/// Builds the hidden overlay window, or returns the one there is. Must not
+/// run inside an event handler on Windows (WebView2 deadlock): callers are
+/// async tasks holding OVERLAY_LOCK. Also returns the answer count from
+/// before the build, to tell when the new page has loaded.
+fn build_overlay(app: &AppHandle) -> Option<(tauri::WebviewWindow, Option<u64>)> {
     if let Some(w) = app.get_webview_window("overlay") {
-        return Some(w);
+        return Some((w, None));
     }
+    let since = pongs("overlay");
     // Solid, not frosted glass: a hidden, unfocused window can come back
     // without its Acrylic backdrop on Windows, which left a blank white box
     // (the page's light text on white) in v0.2.x.
-    OVERLAY_READY.store(false, Ordering::SeqCst);
-    OVERLAY_BUILD.fetch_add(1, Ordering::SeqCst);
-    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let built = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .additional_browser_args(BROWSER_ARGS)
         .background_color(tauri::window::Color(11, 14, 21, 255))
         .title("Wuxiaworld stories")
         .inner_size(OVERLAY_W, overlay_height(app))
@@ -80,8 +178,14 @@ fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .always_on_top(true)
         .visible(false)
         .focused(false)
-        .build()
-        .ok()?;
+        .build();
+    let win = match built {
+        Ok(w) => w,
+        Err(e) => {
+            state::log(app, "warn", format!("Couldn't build the tray list: {e}"));
+            return None;
+        }
+    };
     let app2 = app.clone();
     win.on_window_event(move |e| {
         if let WindowEvent::Focused(true) = e {
@@ -100,7 +204,16 @@ fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         }
     });
     schedule_overlay_drop(app);
-    Some(win)
+    Some((win, Some(since)))
+}
+
+/// Builds the overlay again from scratch (holding OVERLAY_LOCK).
+async fn rebuild_overlay(app: &AppHandle) -> Option<(tauri::WebviewWindow, Option<u64>)> {
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.destroy();
+    }
+    wait_gone(app, "overlay").await;
+    build_overlay(app)
 }
 
 /// Drop the hidden overlay after a few idle minutes.
@@ -109,12 +222,14 @@ fn schedule_overlay_drop(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(OVERLAY_IDLE).await;
+        let _turn = OVERLAY_LOCK.lock().await;
         if OVERLAY_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
         if let Some(w) = app.get_webview_window("overlay") {
             if !w.is_visible().unwrap_or(false) {
                 let _ = w.destroy();
+                wait_gone(&app, "overlay").await;
             }
         }
     });
@@ -125,18 +240,6 @@ fn hide_overlay(app: &AppHandle) {
         let _ = w.hide();
         schedule_overlay_drop(app);
     }
-}
-
-/// Place the overlay by the tray icon, kept on screen, and show it.
-fn reveal_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
-    place_and_show_overlay(app, win, anchor);
-    if !OVERLAY_READY.load(Ordering::SeqCst) {
-        watch_overlay(app, anchor);
-    }
-}
-
-fn reveal_overlay_once(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
-    place_and_show_overlay(app, win, anchor);
 }
 
 fn place_and_show_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
@@ -166,73 +269,86 @@ fn place_and_show_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: O
     }
     OVERLAY_GEN.fetch_add(1, Ordering::SeqCst); // cancel a pending drop
     let _ = win.show();
+    repaint(win);
     let _ = win.set_focus();
 }
 
-/// Blank-overlay guard: shown, but its page never loaded (an empty box on
-/// Windows). Reload it once; if it's still empty, build it again and show
-/// the new one. One rebuild per opening, so it can't loop.
-fn watch_overlay(app: &AppHandle, anchor: Option<tauri::Rect>) {
-    let build = OVERLAY_BUILD.load(Ordering::SeqCst);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let stale = |app: &AppHandle| {
-            OVERLAY_READY.load(Ordering::SeqCst)
-                || OVERLAY_BUILD.load(Ordering::SeqCst) != build
-                || !app.get_webview_window("overlay").is_some_and(|w| w.is_visible().unwrap_or(false))
-        };
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        if stale(&app) {
-            return;
-        }
-        if let Some(w) = app.get_webview_window("overlay") {
-            let _ = w.reload();
-        }
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        if stale(&app) {
-            return;
-        }
-        state::log(&app, "warn", "The tray overlay didn't load; opening it again");
-        if let Some(w) = app.get_webview_window("overlay") {
-            let _ = w.destroy();
-        }
-        for _ in 0..30 {
-            if app.get_webview_window("overlay").is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        if let Some(w) = build_overlay(&app) {
-            // Shown without another watch: at most one rebuild per opening.
-            reveal_overlay_once(&app, &w, anchor);
-        }
-    });
+/// Shows the overlay by the tray icon and makes sure its page is alive:
+/// a new page must load within 3s, a kept one must answer within 1.5s.
+/// Otherwise reload it, and if that doesn't help, build it again, once
+/// per opening so it can't loop.
+async fn open_overlay(app: AppHandle, anchor: Option<tauri::Rect>) {
+    let open = OVERLAY_OPEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let current = || OVERLAY_OPEN.load(Ordering::SeqCst) == open;
+    let since = {
+        let _turn = OVERLAY_LOCK.lock().await;
+        let Some((w, since)) = build_overlay(&app) else { return };
+        place_and_show_overlay(&app, &w, anchor);
+        since
+    };
+    let alive = match since {
+        Some(n) => answered_since("overlay", n, Duration::from_secs(3)).await,
+        None => page_answers(&app, "overlay", Duration::from_millis(1500)).await,
+    };
+    if alive || !current() {
+        return;
+    }
+    let shown = |app: &AppHandle| app.get_webview_window("overlay").is_some_and(|w| w.is_visible().unwrap_or(false));
+    if !shown(&app) {
+        return;
+    }
+    state::log(&app, "warn", "The tray list didn't respond; reloading it");
+    let n = pongs("overlay");
+    if let Some(w) = app.get_webview_window("overlay") {
+        let _ = w.reload();
+    }
+    if answered_since("overlay", n, Duration::from_secs(4)).await || !current() || !shown(&app) {
+        return;
+    }
+    state::log(&app, "warn", "The tray list still didn't load; opening it again");
+    let _turn = OVERLAY_LOCK.lock().await;
+    if !current() {
+        return;
+    }
+    if let Some((w, _)) = rebuild_overlay(&app).await {
+        place_and_show_overlay(&app, &w, anchor);
+    }
 }
 
 fn toggle_overlay(app: &AppHandle, anchor: Option<tauri::Rect>) {
     if let Some(w) = app.get_webview_window("overlay") {
         if w.is_visible().unwrap_or(false) {
             hide_overlay(app);
-        } else {
-            reveal_overlay(app, &w, anchor);
+            return;
         }
-        return;
     }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Some(w) = build_overlay(&app) {
-            reveal_overlay(&app, &w, anchor);
-        }
-    });
+    tauri::async_runtime::spawn(open_overlay(app.clone(), anchor));
 }
 
+/// The pointer reached the tray icon: get the overlay ready, or check that
+/// the hidden one is still alive (and quietly build a fresh one if not).
 fn prewarm_overlay(app: &AppHandle) {
-    if app.get_webview_window("overlay").is_some() {
-        return;
-    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        build_overlay(&app);
+        let had = {
+            let _turn = OVERLAY_LOCK.lock().await;
+            match app.get_webview_window("overlay") {
+                Some(w) => !w.is_visible().unwrap_or(false),
+                None => {
+                    build_overlay(&app);
+                    false
+                }
+            }
+        };
+        if !had || page_answers(&app, "overlay", Duration::from_millis(1500)).await {
+            return;
+        }
+        let _turn = OVERLAY_LOCK.lock().await;
+        // Not shown meanwhile: swap the dead page for a fresh one.
+        if app.get_webview_window("overlay").is_some_and(|w| !w.is_visible().unwrap_or(true)) {
+            state::log(&app, "info", "The hidden tray list stopped responding; rebuilt it");
+            rebuild_overlay(&app).await;
+        }
     });
 }
 
@@ -283,49 +399,63 @@ fn apply_activation_policy(app: &AppHandle) {
     let _ = app;
 }
 
-/// Each popup window built gets a new number, so an old watchdog leaves a
+/// Each popup window built gets a new number, so an old check leaves a
 /// newer window alone.
 static POPUP_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// Set when the popup's page has loaded and asked for the state.
-static POPUP_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Rebuilds in a row that still came up blank; reset once a page loads.
+/// Rebuilds in a row that still came up blank; reset once a page answers.
 static POPUP_REBUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// When the open window was last checked (ms), so focus changes don't ask
+/// over and over.
+static POPUP_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Blank-window guard. The page asks for the state as soon as it loads
-/// (get_state). If it hasn't after a while, the webview didn't load (seen on
-/// Windows right after an update restart: an empty window). Reload it once,
-/// then build the window again, at most twice in a row.
-fn watch_popup(app: &AppHandle) {
-    POPUP_READY.store(false, Ordering::SeqCst);
-    let gen = POPUP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        for step in 0..2 {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            if POPUP_READY.load(Ordering::SeqCst) || POPUP_GEN.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let Some(w) = app.get_webview_window("popup") else { return };
-            if step == 0 {
-                state::log(&app, "warn", "The window didn't load; reloading it");
-                let _ = w.reload();
-                continue;
-            }
-            if POPUP_REBUILDS.fetch_add(1, Ordering::SeqCst) >= 2 {
-                state::log(&app, "warn", "The window still didn't load after rebuilding it twice; quit and reopen the app");
-                return;
-            }
-            state::log(&app, "warn", "The window still didn't load; opening it again");
-            let _ = w.destroy();
-            for _ in 0..30 {
-                if app.get_webview_window("popup").is_none() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            show_popup(&app, None);
-        }
-    });
+/// Blank-window guard for the popup / app window. A new page must load
+/// (ask for the state) within 10s; an open one must answer within 2s.
+/// Otherwise reload it once, then build it again, at most twice in a row.
+async fn heal_popup(app: AppHandle, since: Option<u64>) {
+    let gen = POPUP_GEN.load(Ordering::SeqCst);
+    let current = || POPUP_GEN.load(Ordering::SeqCst) == gen;
+    let alive = match since {
+        Some(n) => answered_since("popup", n, Duration::from_secs(10)).await,
+        None => page_answers(&app, "popup", Duration::from_secs(2)).await,
+    };
+    if alive {
+        POPUP_REBUILDS.store(0, Ordering::SeqCst);
+        return;
+    }
+    if !current() {
+        return;
+    }
+    let Some(w) = app.get_webview_window("popup") else { return };
+    state::log(&app, "warn", "The window didn't respond; reloading it");
+    let n = pongs("popup");
+    let _ = w.reload();
+    if answered_since("popup", n, Duration::from_secs(10)).await {
+        POPUP_REBUILDS.store(0, Ordering::SeqCst);
+        return;
+    }
+    if !current() {
+        return;
+    }
+    let Some(w) = app.get_webview_window("popup") else { return };
+    if POPUP_REBUILDS.fetch_add(1, Ordering::SeqCst) >= 2 {
+        state::log(&app, "warn", "The window still didn't load after rebuilding it twice; quit and reopen the app");
+        return;
+    }
+    state::log(&app, "warn", "The window still didn't load; opening it again");
+    let _ = w.destroy();
+    wait_gone(&app, "popup").await;
+    show_popup(&app, None);
+}
+
+/// Check that the open window's page is still alive (on focus, or when it's
+/// brought back from the tray). At most every 20 seconds.
+fn check_popup(app: &AppHandle) {
+    let now = now_ms() as u64;
+    let last = POPUP_CHECKED.load(Ordering::SeqCst);
+    if now.saturating_sub(last) < 20_000 || POPUP_CHECKED.compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(heal_popup(app.clone(), None));
 }
 
 /// Tray, menu and single-instance callbacks are event handlers. On Windows,
@@ -336,18 +466,48 @@ fn show_popup_async(app: &AppHandle, anchor: Option<tauri::Rect>) {
 }
 
 fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
+    show_popup_try(app, anchor, 1);
+}
+
+/// A window that couldn't be built (the data folder still held by the
+/// previous copy right after an update) is tried again a few times.
+fn popup_build_failed(app: &AppHandle, anchor: Option<tauri::Rect>, attempt: u32, e: &tauri::Error) {
+    state::log(app, "warn", format!("Couldn't open the window: {e}"));
+    if attempt >= 4 {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+        if app.get_webview_window("popup").is_none() {
+            show_popup_try(&app, anchor, attempt + 1);
+        }
+    });
+}
+
+/// Starts the blank guard for a window that was just built.
+fn guard_new_popup(app: &AppHandle, since: u64) {
+    POPUP_GEN.fetch_add(1, Ordering::SeqCst);
+    POPUP_CHECKED.store(now_ms() as u64, Ordering::SeqCst);
+    tauri::async_runtime::spawn(heal_popup(app.clone(), Some(since)));
+}
+
+fn show_popup_try(app: &AppHandle, anchor: Option<tauri::Rect>, attempt: u32) {
     clear_reset_badge(app);
     if let Some(w) = app.get_webview_window("popup") {
         let _ = w.unminimize();
         let _ = w.set_focus();
+        check_popup(app);
         return;
     }
+    let since = pongs("popup");
     if window_mode(app) {
         // Regular app window: title bar, taskbar/dock entry, stays open.
         // Closing it keeps the app checking in from the tray.
         // The size and place it had last time, if that place is still on a screen.
         let saved = app.state::<AppState>().data.lock().unwrap().status.window;
         let mut b = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
+            .additional_browser_args(BROWSER_ARGS)
             .title("Wuxiaworld Check-In")
             .inner_size(1280.0, 820.0)
             .min_inner_size(360.0, 520.0)
@@ -356,36 +516,37 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         if let Some(g) = saved.filter(|g| g.width >= 360.0 && g.height >= 520.0) {
             b = b.inner_size(g.width, g.height).maximized(g.maximized);
         }
-        let built = b.build();
-        if let Err(e) = &built {
-            state::log(app, "warn", format!("Couldn't open the window: {e}"));
-        }
-        if let Ok(win) = built {
-            watch_popup(app);
-            match saved.filter(|g| on_screen(&win, g)) {
-                Some(g) => {
-                    let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
-                }
-                None => {
-                    let _ = win.center();
-                }
+        let win = match b.build() {
+            Ok(w) => w,
+            Err(e) => return popup_build_failed(app, anchor, attempt, &e),
+        };
+        guard_new_popup(app, since);
+        match saved.filter(|g| on_screen(&win, g)) {
+            Some(g) => {
+                let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
             }
-            let app2 = app.clone();
-            win.on_window_event(move |e| {
-                if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
-                    remember_window(&app2);
-                }
-                // Switching to the open window counts as seeing the new day.
-                if let WindowEvent::Focused(true) = e {
-                    clear_reset_badge(&app2);
-                }
-            });
-            let _ = win.show();
-            let _ = win.set_focus();
+            None => {
+                let _ = win.center();
+            }
         }
+        let app2 = app.clone();
+        win.on_window_event(move |e| {
+            if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                remember_window(&app2);
+            }
+            // Switching to the open window counts as seeing the new day,
+            // and is a good moment to check its page is still alive.
+            if let WindowEvent::Focused(true) = e {
+                clear_reset_badge(&app2);
+                check_popup(&app2);
+            }
+        });
+        let _ = win.show();
+        let _ = win.set_focus();
         return;
     }
-    let Ok(win) = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), false)
+    let built = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), false)
+        .additional_browser_args(BROWSER_ARGS)
         .title("Wuxiaworld Check-In")
         .inner_size(POPUP_W, POPUP_H)
         .resizable(false)
@@ -394,11 +555,12 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
         .always_on_top(true)
         .visible(false)
         .focused(true)
-        .build()
-    else {
-        return;
+        .build();
+    let win = match built {
+        Ok(w) => w,
+        Err(e) => return popup_build_failed(app, anchor, attempt, &e),
     };
-    watch_popup(app);
+    guard_new_popup(app, since);
 
     // Place it next to the tray icon, kept on screen.
     if let (Some(rect), Ok(Some(mon))) = (anchor, win.current_monitor()) {
@@ -869,15 +1031,14 @@ static LOGIN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 #[tauri::command]
 fn get_state(app: AppHandle, webview: tauri::Webview) -> serde_json::Value {
-    match webview.label() {
-        "popup" => {
-            POPUP_READY.store(true, Ordering::SeqCst);
-            POPUP_REBUILDS.store(0, Ordering::SeqCst);
-        }
-        "overlay" => OVERLAY_READY.store(true, Ordering::SeqCst),
-        _ => {}
-    }
+    note_pong(webview.label());
     state::snapshot(&app)
+}
+
+/// The popup or overlay page answering the blank-window check.
+#[tauri::command]
+fn ui_alive(webview: tauri::Webview) {
+    note_pong(webview.label());
 }
 
 #[tauri::command]
@@ -1369,6 +1530,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bridge::automation_report,
             get_state,
+            ui_alive,
             save_settings,
             add_story,
             set_story_start,
@@ -1415,6 +1577,26 @@ mod tests {
     /// with "not allowed by ACL" (v0.1.12's open_story).
     /// Every reader window must be allowed to report probe results, in the
     /// app and in the e2e config, or its probes time out.
+    /// Every webview window must start with the same browser flags: WebView2
+    /// refuses (an empty window) one whose flags differ from the others'.
+    #[test]
+    fn every_window_uses_the_shared_browser_args() {
+        for (name, src) in [("main.rs", include_str!("main.rs")), ("bridge.rs", include_str!("bridge.rs"))] {
+            let builds = src.matches("WebviewWindowBuilder::new(").count();
+            let args = src.matches(".additional_browser_args(").count();
+            assert_eq!(builds, args, "{name}: a window without BROWSER_ARGS");
+        }
+        assert!(super::BROWSER_ARGS.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion"));
+        assert_eq!(super::BROWSER_ARGS.matches("--disable-features").count(), 1, "only one --disable-features counts");
+    }
+
+    /// The update script waits for webview helpers by the app's identifier.
+    #[test]
+    fn webview_marker_matches_identifier() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], crate::updater::WEBVIEW_DIR_MARK);
+    }
+
     #[test]
     fn reader_windows_can_report() {
         let caps = include_str!("../capabilities/wuxiaworld.json");

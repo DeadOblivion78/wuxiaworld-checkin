@@ -70,6 +70,7 @@ pub fn build_site_window(
 ) -> tauri::Result<WebviewWindow> {
     let tx = load_sender(label);
     let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url.parse().expect("valid url")))
+        .additional_browser_args(crate::BROWSER_ARGS)
         .title(title)
         .inner_size(1180.0, 860.0);
     if guarded {
