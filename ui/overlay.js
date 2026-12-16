@@ -145,6 +145,14 @@ $('quitBtn').onclick = () => invoke('quit');
 document.addEventListener('keydown', (e) => e.key === 'Escape' && act('hide'));
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// Bringing the app to the front, or clicking or typing in it, counts as
+// seeing the new day: the tray's red dot goes away.
+const seen = () => {
+  if (S && S.status && S.status.resetBadge != null) invoke('app_seen').catch(() => {});
+};
+window.addEventListener('focus', seen);
+document.addEventListener('pointerdown', seen, true);
+document.addEventListener('keydown', seen, true);
 listen('state', (e) => apply(e.payload));
 invoke('get_state').then(apply);
 setInterval(tick, 1000);
