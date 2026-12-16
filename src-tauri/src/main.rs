@@ -84,6 +84,9 @@ fn build_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .ok()?;
     let app2 = app.clone();
     win.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            clear_reset_badge(&app2);
+        }
         if let WindowEvent::Focused(false) = e {
             let app3 = app2.clone();
             tauri::async_runtime::spawn(async move {
@@ -372,6 +375,10 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
                 if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
                     remember_window(&app2);
                 }
+                // Switching to the open window counts as seeing the new day.
+                if let WindowEvent::Focused(true) = e {
+                    clear_reset_badge(&app2);
+                }
             });
             let _ = win.show();
             let _ = win.set_focus();
@@ -415,6 +422,9 @@ fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
 
     let app2 = app.clone();
     win.on_window_event(move |e| {
+        if let WindowEvent::Focused(true) = e {
+            clear_reset_badge(&app2);
+        }
         if let WindowEvent::Focused(false) = e {
             if window_mode(&app2) {
                 return;
@@ -495,8 +505,13 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 
 // ------------------------------------------------------------- reset badge --
 
-/// Opening the app (popup, window or the right-click list) counts as seeing it.
+/// Opening the app (popup, window or the right-click list), switching to it,
+/// or clicking or typing in it counts as seeing it.
 fn clear_reset_badge(app: &AppHandle) {
+    // Focus and clicks call this often: no save unless there's a badge.
+    if app.state::<AppState>().data.lock().unwrap().status.reset_badge.is_none() {
+        return;
+    }
     let had = state::update(app, |d| match d.status.reset_badge.take() {
         Some(r) => {
             d.status.reset_seen = Some(r);
@@ -1246,6 +1261,14 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     updater::install(&app).await
 }
 
+/// The app's page saw the user click, type or bring it to the front. This
+/// covers a window that was already in front when the reset came, which
+/// gets no new focus event.
+#[tauri::command]
+fn app_seen(app: AppHandle) {
+    clear_reset_badge(&app);
+}
+
 #[tauri::command]
 fn hide_popup(app: AppHandle) {
     if let Some(w) = app.get_webview_window("popup") {
@@ -1366,6 +1389,7 @@ fn main() {
             clear_credentials,
             import_bookmarks,
             hide_popup,
+            app_seen,
             overlay_action,
             story_covers,
             chapter_map,

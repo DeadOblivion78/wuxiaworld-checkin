@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "clear_credentials",
     "import_bookmarks",
     "hide_popup",
+    "app_seen",
     "overlay_action",
     "story_covers",
     "chapter_map",

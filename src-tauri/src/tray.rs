@@ -7,7 +7,8 @@
 //! Redrawn only when what it shows changes.
 
 use crate::state::{now_ms, AppState, Persisted};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::Notify;
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -83,27 +84,52 @@ pub fn draw(base: &[u8], w: u32, h: u32, look: Look) -> Vec<u8> {
 }
 
 /// Bring the tray icon in line with the current state.
+///
+/// Called from many tasks at once (runs, the scheduler, the UI, window
+/// events on the main thread). All drawing happens in one background task,
+/// one look at a time, so an older look can never be drawn after a newer
+/// one and then stick: each mission dot shows as soon as it's done, red
+/// badge or not. Requests that come in while it draws fold into one more
+/// redraw. The caller never waits, so the main thread can't block on it.
 pub fn refresh(app: &AppHandle) {
+    static WAKE: OnceLock<Arc<Notify>> = OnceLock::new();
+    WAKE.get_or_init(|| {
+        let n = Arc::new(Notify::new());
+        let (n2, app) = (n.clone(), app.clone());
+        tauri::async_runtime::spawn(async move {
+            loop {
+                n2.notified().await;
+                redraw(&app);
+            }
+        });
+        n
+    })
+    .notify_one();
+}
+
+fn redraw(app: &AppHandle) {
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let lk = {
         let st = app.state::<AppState>();
         let d = st.data.lock().unwrap();
         look(&d, now_ms())
     };
-    {
-        let mut shown = SHOWN.lock().unwrap();
-        if *shown == Some(lk) {
-            return;
-        }
-        *shown = Some(lk);
+    if *shown == Some(lk) {
+        return;
     }
     let Some(tray) = app.tray_by_id("main") else {
         // Not built yet: draw it on the next change.
-        *SHOWN.lock().unwrap() = None;
+        *shown = None;
         return;
     };
+    *shown = Some(lk);
     let plain = lk == Look::default();
     let tip = match (lk.badge, lk.dots) {
-        (true, _) => "Wuxiaworld Check-In · new day: check-in and missions reset".to_string(),
+        (true, Some(d)) => format!(
+            "Wuxiaworld Check-In · new day · {}/3 missions done",
+            d.iter().filter(|x| **x).count()
+        ),
+        (true, None) => "Wuxiaworld Check-In · new day: check-in and missions reset".to_string(),
         (false, Some(d)) => format!("Wuxiaworld Check-In · {}/3 missions done", d.iter().filter(|x| **x).count()),
         _ => "Wuxiaworld Check-In".to_string(),
     };
@@ -147,6 +173,13 @@ mod tests {
         assert_eq!(look(&d, 2_000).dots, Some([false; 3]), "reset passed: all grey until the next run");
         d.status.reset_badge = Some(1_000);
         assert!(look(&d, 2_000).badge);
+        // The new day's missions get read while the red dot is still up:
+        // each one turns green right away, badge or not.
+        d.status.reset_at_ms = Some(90_000);
+        d.status.missions = vec![m(2, 2, false), m(5, 3, false), m(10, 3, false)];
+        assert_eq!(look(&d, 2_000), Look { badge: true, dots: Some([true, false, false]) });
+        d.status.missions = vec![m(2, 2, true), m(5, 5, false), m(10, 5, false)];
+        assert_eq!(look(&d, 2_000), Look { badge: true, dots: Some([true, true, false]) });
     }
 
     #[test]
