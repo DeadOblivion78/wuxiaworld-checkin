@@ -427,3 +427,52 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("PASS (shuffle)");
 }); });
 ' "$DATA/state.json"
+
+# Tenth run: fill the gaps when the site opens the gap itself (Overgeared on
+# 2026-12-15). Gaps are 4 and 5, 1 free chapter a period, and the novel page
+# keeps saying "ready". Opening 4 uses the free chapter: the app must count
+# it as read and as the period's free use, then wait for the countdown on 5,
+# never press an unlock on 5, and never stop gap filling.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA/chapters"
+NOW=$(date +%s000)
+node -e '
+const [dir, now] = [process.argv[1], +process.argv[2]];
+const fs = require("fs");
+fs.writeFileSync(`${dir}/chapters/gap-site.json`, JSON.stringify({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
+  chapters: Array.from({ length: 10 }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : [2, 3, 6].includes(i + 1) ? "o" : "l", p: `/novel/gap-site/ch-${i + 1}` })) }] }));
+fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
+  settings: { intervalValue: 20, intervalUnit: "seconds", dwellSeconds: 1, notifications: false, refreshOnStart: false },
+  stories: [{ slug: "gap-site", enabled: true, chapterMapAtMs: now, freeReady: true, freeAvailable: 1 }] }));
+' "$DATA" "$NOW"
+node e2e/mock-site.mjs > /tmp/ww-mock10.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app10.log 2>&1 & APP=$!
+for _ in $(seq 240); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+cat /tmp/ww-mock10.log
+node -e '
+const d = require(process.argv[1]);
+const fs = require("fs"), path = require("path"), dir = path.dirname(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (s.keys < 9414) fail.push("key balance dropped");
+  const st = d.stories[0];
+  if (st.gapPaused) fail.push(`gap filling stopped: ${st.gapPaused}`);
+  const msgs = d.status.log.map((l) => l.msg);
+  if (msgs.some((m) => /using the free chapter timer/.test(m))) fail.push("tried a free unlock after the free chapter was used");
+  if (!msgs.some((m) => /Filled a gap in (Gap Site Novel|gap-site): .*opened with the free chapter timer/.test(m))) fail.push("site-opened gap not counted");
+  if (!/^Next gap: (Chapter|Ch\.) 5, waiting/.test(st.note || "")) fail.push(`note: ${st.note}`);
+  const left = (st.freeAtMs || 0) - Date.now();
+  if (st.freeReady || st.freeAvailable !== 0 || !(left > 22.5 * 3600e3 && left <= 23 * 3600e3)) fail.push(`free timer: ready=${st.freeReady} avail=${st.freeAvailable} left=${left}`);
+  const map = JSON.parse(fs.readFileSync(path.join(dir, "chapters", "gap-site.json"), "utf8"));
+  const stOf = (n) => map.groups[0].chapters.find((c) => c.n === String(n)).s;
+  if (stOf(4) !== "o" || stOf(5) !== "l") fail.push(`map: 4=${stOf(4)} 5=${stOf(5)}`);
+  console.log("app (site opens a gap):", d.status.lastResult, "|", st.note);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (site opens a gap itself)");
+}); });
+' "$DATA/state.json"

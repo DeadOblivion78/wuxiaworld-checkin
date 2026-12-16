@@ -874,9 +874,24 @@ impl Run<'_> {
                 break;
             }
             if !ch.locked {
-                // The grid was behind: it's owned already. Not counted; the
-                // group is re-read so the grid catches up.
-                self.log(format!("{name}: {label} is already owned; updating the grid"));
+                // The grid had it locked and it opened anyway: the site used
+                // the novel's free chapter timer just by opening it (the same
+                // live behaviour the forward reader counts). It's a free use
+                // and a new chapter read, so count both; otherwise the next
+                // gap would be tried with a timer that's already spent.
+                tokio::time::sleep(self.dwell).await;
+                done += 1;
+                chapters::mark_owned(self.app, &slug, &url);
+                self.note_free_use(&slug);
+                self.log(format!(
+                    "Filled a gap in {name}: read {} (opened with the free chapter timer)",
+                    if ch.title.is_empty() { &label } else { &ch.title }
+                ));
+                self.set_story(&slug, |s| {
+                    s.read_today += 1;
+                    s.last_read_ms = Some(now_ms());
+                    s.note = None;
+                });
                 let fresh = self.reread_group(&slug, &group).await?;
                 if chapters::status_in(&fresh, &target.p).as_deref() == Some("l") {
                     self.pause_gaps(&slug, &name, &format!("{label} opens as owned but the chapter list still shows it locked"));
@@ -886,6 +901,13 @@ impl Run<'_> {
             }
             match self.try_free(story, &ch).await? {
                 Freed::NotReady => {
+                    self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
+                    break;
+                }
+                // A free chapter already opened this period and the page
+                // still said "ready": that was its default before your own
+                // timer loaded, not a broken unlock. Wait for the countdown.
+                Freed::Failed if self.story_now(&slug).is_some_and(|s| s.free_used_now(now_ms()).is_some()) => {
                     self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
                     break;
                 }
