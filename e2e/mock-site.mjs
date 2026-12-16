@@ -33,6 +33,9 @@ const S = {
     // chapter is ready simply opens it (the site uses the timer itself), and
     // the novel page keeps showing its default "2 Free Chapters" afterwards.
     'site-free': { title: 'Site Free Novel', owned: new Set([2, 3]), last: 10, cont: 3, free: 2, perPeriod: 2, autoUnlock: false, siteFree: true, staleTimer: true },
+    // Overgeared on 2026-12-15: gaps in the grid, 1 free chapter a period,
+    // and the site opens the oldest gap by itself when it's visited.
+    'gap-site': { title: 'Gap Site Novel', owned: new Set([2, 3, 6]), last: 10, cont: 6, free: 1, perPeriod: 1, autoUnlock: false, siteFree: true, staleTimer: true },
   },
 };
 // MOCK_DONE=1: today's missions were already read and redeemed.
