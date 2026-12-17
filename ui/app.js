@@ -349,6 +349,8 @@ function renderStories(stories) {
     const form = li.querySelector('.s-edit');
     const input = li.querySelector('.s-edit-input');
     const openEdit = () => {
+      // One editor at a time: close any other row's editor first.
+      for (const f of document.querySelectorAll('.s-edit')) if (f !== form) f.classList.add('hidden');
       editing = s.slug;
       form.classList.remove('hidden');
       input.value = s.pinnedStart && s.chapterUrl ? s.chapterUrl : '';
@@ -359,6 +361,7 @@ function renderStories(stories) {
     ch.onclick = openEdit;
     li.querySelector('.s-pencil').onclick = openEdit;
     li.querySelector('.s-cancel').onclick = closeEdit;
+    input.onkeydown = (e) => { if (e.key === 'Escape') closeEdit(); };
     li.querySelector('.s-follow').onclick = async () => {
       const msg = await call('set_story_start', { slug: s.slug, input: null });
       closeEdit();

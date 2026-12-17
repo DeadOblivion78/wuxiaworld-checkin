@@ -285,8 +285,8 @@ input:focus, select:focus { border-color: var(--accent); }
   .cols.wide-only, .story { display: grid !important; grid-template-columns: minmax(260px, 1.25fr) minmax(220px, 1.6fr) 74px 62px 200px 64px 70px; grid-template-areas: none; column-gap: 14px; align-items: center; }
   .story > * { grid-area: auto; grid-row: 1; }
   .cols { padding: 8px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); }
-  .stories { flex: 1; overflow-y: auto; gap: 0; align-content: stretch; grid-auto-rows: minmax(64px, 1fr); }
-  .story { border-radius: 0; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 7px 14px; }
+  .stories { flex: 1; overflow-y: auto; gap: 0; align-content: stretch; grid-auto-rows: minmax(min-content, auto); }
+  .story { grid-template-rows: minmax(49px, auto); border-radius: 0; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 7px 14px; }
   .story:hover { background: rgba(255, 255, 255, .03); }
   .s-cover { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 38px; height: 52px; }
   .s-novel { grid-column: 1; padding-left: 50px; display: grid; gap: 2px; }
