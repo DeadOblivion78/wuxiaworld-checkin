@@ -53,6 +53,10 @@ pub struct Settings {
     /// on) in a random order instead of top to bottom. Chapters within a
     /// novel are still read in order. Off by default.
     pub shuffle: bool,
+    /// Right after each daily reset, wake up once and check the daily
+    /// rewards page (check-in, missions) and show the red reset dot, even
+    /// when the "Check every" interval is long. On by default.
+    pub reset_check: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -79,6 +83,7 @@ impl Default for Settings {
             start_minimized: false,
             refresh_on_start: true,
             shuffle: false,
+            reset_check: true,
             extra: Default::default(),
         }
     }
@@ -290,6 +295,10 @@ pub struct Status {
     /// The last reset the user has seen (opened the app after it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_seen: Option<i64>,
+    /// The reset whose one post-reset rewards check has been done
+    /// (Settings::reset_check), so it never runs twice for one reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_check_for: Option<i64>,
     /// Keys awarded today, and per day for the last 7 days (oldest first).
     pub keys_today: Option<u64>,
     pub keys_week: Vec<u64>,
