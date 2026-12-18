@@ -521,3 +521,49 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("PASS (light rewards check)");
 }); });
 ' "$DATA/state.json"
+
+# Run 12: the one check right after the daily reset. "Check every" is an
+# hour, so only the reset can wake the app: it must open the rewards page
+# once, about 90 s after the reset, raise the red dot, and not check again.
+# The mock's reset is the next quarter hour at least 3 minutes away, so this
+# run can take up to 20 minutes.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":1,"intervalUnit":"hours","dwellSeconds":1,"notifications":false,"refreshOnStart":false},"stories":[]}
+JSON
+Q=900000
+RESET_AT=$(( ( ($(date +%s) * 1000 + 180000) / Q + 1) * Q ))
+node e2e/mock-site.mjs > /tmp/ww-mock12.log 2>&1 & MOCK=$!
+sleep 1
+curl -s "http://127.0.0.1:4599/__resetAt?ms=$RESET_AT" > /dev/null
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app12.log 2>&1 & APP=$!
+echo "run 12: reset at $(date -d @$((RESET_AT / 1000)))"
+while [ $(( $(date +%s) * 1000 )) -lt $(( RESET_AT + 150000 )) ]; do sleep 5; done
+for _ in $(seq 60); do
+  sleep 1
+  grep -q "\"resetCheckFor\": $RESET_AT" "$DATA/state.json" 2>/dev/null && ! grep -q '"running": true' "$DATA/state.json" && break
+done
+BEFORE=$(curl -s http://127.0.0.1:4599/__state | node -e 'let b="";process.stdin.on("data",c=>b+=c).on("end",()=>console.log(JSON.parse(b).rewardsHits||0))')
+sleep 40
+cat /tmp/ww-mock12.log
+node -e '
+const d = require(process.argv[1]); const reset = +process.argv[2]; const before = +process.argv[3];
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  const msgs = d.status.log.map((l) => l.msg);
+  const n = msgs.filter((m) => /^Daily reset: checking the daily rewards page/.test(m)).length;
+  if (n !== 1) fail.push(`post-reset check ran ${n} times`);
+  if (d.status.resetCheckFor !== reset) fail.push(`resetCheckFor ${d.status.resetCheckFor} != ${reset}`);
+  if (d.status.resetBadge !== reset) fail.push(`red dot: ${d.status.resetBadge}`);
+  if (!(d.status.resetAtMs > reset)) fail.push(`next reset not read: ${d.status.resetAtMs}`);
+  if (s.chapterHits || s.novelLoads) fail.push(`opened novel/chapter pages: ${s.chapterHits}/${s.novelLoads}`);
+  if ((s.rewardsHits || 0) !== before) fail.push(`checked again after the reset check: ${before} -> ${s.rewardsHits}`);
+  if (d.status.running) fail.push("still marked running");
+  console.log("app (reset check):", msgs.slice(-4).join(" | "), "| rewards loads", s.rewardsHits);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (one check right after the reset)");
+}); });
+' "$DATA/state.json" "$RESET_AT" "$BEFORE"

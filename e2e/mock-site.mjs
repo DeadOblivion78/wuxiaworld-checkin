@@ -58,6 +58,15 @@ const page = (title, body, script = '') => `<!doctype html><html><head><title>${
 <script>localStorage.setItem('user', JSON.stringify({ userName: 'tester' }));</script>
 <script>${script}</script></body></html>`;
 
+// "Resets in HH:MM": 23:40 unless a test set the next reset (/__resetAt).
+function resetsIn() {
+  if (!S.resetAt) return '23:40';
+  let ms = S.resetAt - Date.now();
+  while (ms <= 0) ms += 86400000;
+  const m = Math.floor(ms / 60000);
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
 function rewards() {
   const cards = [2, 5, 10].map((t) => {
     const p = Math.min(S.progress, t);
@@ -71,7 +80,7 @@ function rewards() {
     <section><h3>My Cultivation Keys</h3><b>${S.keys.toLocaleString('en-US')}</b><p>Keep going to get more free cultivation keys</p>
     <div><img src="/cover/_badge.png" width="48" height="48" alt=""><b>Immersed Reader</b><div>PROGRESS</div><div>7/28 DAYS</div></div>
     <div>STREAK REWARDS</div><div class="days">${[[7, 5, 'TODAY'], [8, 5, 'KEYS'], [9, 5, 'KEYS'], [10, 7, 'BONUS'], [11, 5, 'KEYS']].map(([d, k, l]) => `<div><div>Day ${d}</div><div>🔑 ${k}</div><div>${l}</div></div>`).join('')}</div></section>
-    <section><h3>Mission rewards</h3><span>Resets in 23:40 Hour(s)</span>${cards}</section>
+    <section><h3>Mission rewards</h3><span>Resets in ${resetsIn()} Hour(s)</span>${cards}</section>
     <label>Show awarded time in UTC <input type="checkbox"></label>
     <table>${rows}</table>`);
 }
@@ -210,6 +219,7 @@ http.createServer(async (req, res) => {
   if (p.startsWith('/cover/')) { S.coverHits = (S.coverHits || 0) + 1; res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG); }
   // Test hook: chapters read elsewhere (e.g. in the user's own browser).
   if (p === '/__progress') { S.progress = +u.searchParams.get('n'); log(`progress set to ${S.progress}`); return send(200, 'ok'); }
+  if (p === '/__resetAt') { S.resetAt = +u.searchParams.get('ms'); log(`reset at ${new Date(S.resetAt).toISOString()}`); return send(200, 'ok'); }
   if (p === '/__state') return send(200, JSON.stringify({ ...S, readSet: [...S.readSet], novels: undefined }), 'application/json');
   if (p === '/') {
     const today = new Date().toDateString();

@@ -732,11 +732,30 @@ fn chapters_due(d: &state::Persisted, now: i64) -> bool {
 /// nothing else is running, and not more often than once a minute however
 /// short the interval is, so the app stays light.
 fn light_due(d: &state::Persisted, now: i64, last: i64) -> bool {
+    light_allowed(d) && now - last >= LIGHT_MIN_MS
+}
+
+/// The rewards page may be opened: signed in, not paused or halted, and
+/// nothing else running.
+fn light_allowed(d: &state::Persisted) -> bool {
     let s = &d.status;
-    if d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true) {
-        return false;
-    }
-    now - last >= LIGHT_MIN_MS
+    !(d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true))
+}
+
+/// How long after the reset the post-reset check waits, so the site has
+/// surely moved on to the new day.
+const RESET_CHECK_DELAY_MS: i64 = 90_000;
+
+/// When the one post-reset rewards check is due (None: switched off, or
+/// already done for this reset).
+fn reset_check_at(d: &state::Persisted) -> Option<i64> {
+    let r = d.status.reset_at_ms?;
+    (d.settings.reset_check && d.status.reset_check_for != Some(r)).then_some(r + RESET_CHECK_DELAY_MS)
+}
+
+/// The reset whose check is due now, if any.
+fn reset_check_due(d: &state::Persisted, now: i64) -> Option<i64> {
+    reset_check_at(d).filter(|&t| now >= t).and(d.status.reset_at_ms)
 }
 const LIGHT_MIN_MS: i64 = if cfg!(debug_assertions) { 10_000 } else { 60_000 };
 static LAST_LIGHT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -882,10 +901,17 @@ async fn scheduler(app: AppHandle) {
     loop {
         let st = app.state::<AppState>();
         let interval = st.data.lock().unwrap().settings.interval();
+        // Woken early, at the daily reset, only for the post-reset rewards check.
+        let mut reset_tick = false;
         if !first {
             state::update(&app, |d| d.status.next_tick_ms = Some(now_ms() + interval.as_millis() as i64));
+            let until_reset = {
+                let d = st.data.lock().unwrap();
+                reset_check_at(&d).map(|t| Duration::from_millis((t - now_ms()).max(0) as u64))
+            };
+            let early = until_reset.filter(|&u| u < interval);
             tokio::select! {
-                _ = tokio::time::sleep(interval) => {}
+                _ = tokio::time::sleep(early.unwrap_or(interval)) => reset_tick = early.is_some(),
                 _ = st.wake.notified() => {}
             }
         }
@@ -912,6 +938,30 @@ async fn scheduler(app: AppHandle) {
             });
             if badge {
                 tray::refresh(&app);
+            }
+        }
+        // Once per reset (setting "Check rewards right after the reset"):
+        // the red dot is up (above), and the rewards page is read now. On
+        // a tick that runs a full run anyway, that run reads it instead.
+        let reset_due = {
+            let d = st.data.lock().unwrap();
+            reset_check_due(&d, now)
+        };
+        if let Some(r) = reset_due {
+            let can = state::update(&app, |d| {
+                d.status.reset_check_for = Some(r);
+                light_allowed(d)
+            });
+            if reset_tick || !(go || scan) {
+                if can {
+                    state::log(&app, "info", "Daily reset: checking the daily rewards page");
+                    do_light(&app).await;
+                }
+                // The reset wake does only this; reading follows on the
+                // regular schedule.
+                if reset_tick && !forced && !scan {
+                    continue;
+                }
             }
         }
         // A Refresh someone asked for goes first and only reads novel pages;
@@ -1732,6 +1782,7 @@ mod data_tests {
         assert_eq!(d.settings.app_mode, "tray"); // new field gets its default
         assert!(d.settings.fill_gaps, "fill the gaps is on by default for existing users");
         assert!(!d.settings.start_minimized && d.settings.refresh_on_start, "startup behaves as before until changed");
+        assert!(d.settings.reset_check, "the post-reset rewards check is on for existing users");
         assert!(st.force_scan.load(Ordering::SeqCst), "an update re-reads the stories by default");
         assert_eq!(d.stories[0].fill_gaps, None);
         assert_eq!(d.stories[0].slug, "overgeared");
@@ -1746,6 +1797,23 @@ mod data_tests {
         assert_eq!(st.data.lock().unwrap().stories.len(), 1);
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("state.unreadable-")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_reset_check_runs_once_per_reset() {
+        let mut d = state::Persisted::default();
+        assert!(d.settings.reset_check, "on by default");
+        assert_eq!(reset_check_at(&d), None, "no reset known yet");
+        d.status.reset_at_ms = Some(1_000_000);
+        assert_eq!(reset_check_at(&d), Some(1_000_000 + RESET_CHECK_DELAY_MS));
+        assert_eq!(reset_check_due(&d, 1_000_000), None, "waits a little past the reset");
+        assert_eq!(reset_check_due(&d, 1_000_000 + RESET_CHECK_DELAY_MS), Some(1_000_000));
+        d.status.reset_check_for = Some(1_000_000);
+        assert_eq!(reset_check_due(&d, 2_000_000), None, "only once for that reset");
+        d.status.reset_at_ms = Some(1_000_000 + 86_400_000);
+        assert_eq!(reset_check_at(&d), Some(1_000_000 + 86_400_000 + RESET_CHECK_DELAY_MS), "armed for the next one");
+        d.settings.reset_check = false;
+        assert_eq!(reset_check_at(&d), None, "switched off");
     }
 
     #[test]
