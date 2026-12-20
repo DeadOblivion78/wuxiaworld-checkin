@@ -4,6 +4,7 @@ mod automation;
 mod bridge;
 mod chapters;
 mod creds;
+mod direct;
 mod state;
 mod tray;
 mod updater;
@@ -1334,6 +1335,13 @@ fn deep_scan_stories(app: AppHandle) {
     st.request_run(true);
 }
 
+/// Direct mode test (v0.2.24): checks Wuxiaworld's own API with your login
+/// and reads at most one owned or free chapter through it. See direct.rs.
+#[tauri::command]
+async fn test_direct(app: AppHandle) -> Result<String, String> {
+    direct::run_test(&app).await
+}
+
 /// Open a story's listed chapter (or its novel page) in the default browser.
 #[tauri::command]
 fn open_story(app: AppHandle, slug: String) -> Result<(), String> {
@@ -1593,6 +1601,7 @@ fn main() {
             refresh_stories,
             full_scan_stories,
             deep_scan_stories,
+            test_direct,
             open_story,
             clear_halt,
             sign_in,

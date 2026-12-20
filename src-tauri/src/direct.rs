@@ -1,0 +1,688 @@
+//! Direct mode, test only (v0.2.24): talks to Wuxiaworld's own API
+//! (gRPC-web at api2.wuxiaworld.com) instead of loading pages in a window.
+//!
+//! The site is a single-page app and gets everything from this API. The
+//! request and field numbers below come from the site's own scripts. This
+//! test checks, on the real account:
+//!   1. that the login token can be taken from the signed-in reader window,
+//!   2. the read-only calls: account, check-in streak, missions, keys, karma,
+//!      a novel's free-chapter timer and its chapter list,
+//!   3. whether reading one owned or free chapter through the API counts
+//!      toward the daily "read chapters" missions.
+//!
+//! SAFETY (hard rule: never spend keys or karma):
+//!   - Only the requests in `ALLOWED` can be sent. Unlocks, purchases,
+//!     subscriptions, settings changes and mission redeems are not in it.
+//!   - Opening a locked chapter can make the server unlock it, and it picks
+//!     how (free timer, key or karma). So the one chapter read here must be
+//!     owned, unlocked or free in the chapter list, and the account's
+//!     auto-unlock setting must be off.
+//!   - Keys and karma are read before and after; any drop halts automation.
+//!   - The token stays in memory for this test only. It's never logged or saved.
+
+use crate::bridge::{self, open_site_window, Site};
+use crate::state::{self, now_ms};
+use std::time::Duration;
+use tauri::AppHandle;
+
+const API: &str = "https://api2.wuxiaworld.com";
+const SVC: &str = "wuxiaworld.api.v2";
+
+/// The only requests this module can send. All read-only except GetChapter,
+/// which is only used on a chapter the account already has (see above).
+const ALLOWED: &[&str] = &[
+    "Users/GetMyUser",
+    "UserStreaks/GetUserStreaks",
+    "Missions/GetMyMissionProgress",
+    "Vouchers/GetVoucherCounts",
+    "Karma/GetMyKarmaTotals",
+    "Novels/GetNovel",
+    "Chapters/GetChapterList",
+    "Chapters/GetChapter",
+];
+
+// Enum values from the site's scripts.
+const STREAK_CHECK_IN: u64 = 1;
+const STREAK_ACTIVE: u64 = 1;
+const MISSION_READ: u64 = 3;
+const VOUCHER_CHAPTERS: u64 = 3;
+const UNLOCK_WTU: u64 = 4;
+
+// ------------------------------------------------------------- protobuf --
+
+#[derive(Clone, Debug)]
+enum Val {
+    Varint(u64),
+    Bytes(Vec<u8>),
+    Fixed,
+}
+
+/// A decoded message: (field number, value) in wire order.
+#[derive(Clone, Debug, Default)]
+pub struct Msg(Vec<(u32, Val)>);
+
+fn read_varint(b: &[u8], i: &mut usize) -> Result<u64, String> {
+    let mut v = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *b.get(*i).ok_or("truncated varint")?;
+        *i += 1;
+        v |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(v);
+        }
+    }
+    Err("varint too long".into())
+}
+
+impl Msg {
+    pub fn parse(b: &[u8]) -> Result<Msg, String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            let key = read_varint(b, &mut i)?;
+            let (field, wire) = ((key >> 3) as u32, key & 7);
+            let v = match wire {
+                0 => Val::Varint(read_varint(b, &mut i)?),
+                1 => {
+                    let s = b.get(i..i + 8).ok_or("truncated fixed64")?;
+                    i += 8;
+                    let _ = s;
+                    Val::Fixed
+                }
+                2 => {
+                    let n = read_varint(b, &mut i)? as usize;
+                    let s = b.get(i..i.checked_add(n).ok_or("bad length")?).ok_or("truncated bytes")?;
+                    i += n;
+                    Val::Bytes(s.to_vec())
+                }
+                5 => {
+                    let s = b.get(i..i + 4).ok_or("truncated fixed32")?;
+                    i += 4;
+                    let _ = s;
+                    Val::Fixed
+                }
+                w => return Err(format!("unsupported wire type {w}")),
+            };
+            out.push((field, v));
+        }
+        Ok(Msg(out))
+    }
+    fn varint(&self, f: u32) -> Option<u64> {
+        self.0.iter().rev().find_map(|(n, v)| match v {
+            Val::Varint(x) if *n == f => Some(*x),
+            _ => None,
+        })
+    }
+    fn uint(&self, f: u32) -> u64 {
+        self.varint(f).unwrap_or(0)
+    }
+    fn bool(&self, f: u32) -> bool {
+        self.uint(f) != 0
+    }
+    fn bytes(&self, f: u32) -> Option<&[u8]> {
+        self.0.iter().rev().find_map(|(n, v)| match v {
+            Val::Bytes(x) if *n == f => Some(x.as_slice()),
+            _ => None,
+        })
+    }
+    fn str(&self, f: u32) -> String {
+        self.bytes(f).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
+    }
+    fn msg(&self, f: u32) -> Option<Msg> {
+        self.bytes(f).and_then(|b| Msg::parse(b).ok())
+    }
+    fn msgs(&self, f: u32) -> Vec<Msg> {
+        self.0
+            .iter()
+            .filter_map(|(n, v)| match v {
+                Val::Bytes(x) if *n == f => Msg::parse(x).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+    /// google.protobuf.BoolValue / Int32Value / StringValue wrappers.
+    fn wrapped_bool(&self, f: u32) -> Option<bool> {
+        self.msg(f).map(|m| m.bool(1))
+    }
+    fn wrapped_str(&self, f: u32) -> Option<String> {
+        self.msg(f).map(|m| m.str(1))
+    }
+    /// map<int32, int32> fields: entries are messages {1: key, 2: value}.
+    fn int_map(&self, f: u32) -> Vec<(u64, i64)> {
+        self.msgs(f).iter().map(|e| (e.uint(1), e.uint(2) as i64)).collect()
+    }
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+fn enc_varint(out: &mut Vec<u8>, field: u32, v: u64) {
+    put_varint(out, (field as u64) << 3);
+    put_varint(out, v);
+}
+fn enc_bytes(out: &mut Vec<u8>, field: u32, b: &[u8]) {
+    put_varint(out, ((field as u64) << 3) | 2);
+    put_varint(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+// ------------------------------------------------------------- gRPC-web --
+
+/// A gRPC-web request body: one uncompressed data frame.
+fn frame(req: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(req.len() + 5);
+    body.push(0);
+    body.extend_from_slice(&(req.len() as u32).to_be_bytes());
+    body.extend_from_slice(req);
+    body
+}
+
+/// Splits a gRPC-web response into its data and its grpc-status (from the
+/// trailer frame, if it has one).
+type Status = Option<(u32, String)>;
+
+fn unframe(b: &[u8]) -> Result<(Vec<u8>, Status), String> {
+    let (mut data, mut status) = (Vec::new(), None);
+    let mut i = 0;
+    while i + 5 <= b.len() {
+        let flag = b[i];
+        let n = u32::from_be_bytes(b[i + 1..i + 5].try_into().unwrap()) as usize;
+        let part = b.get(i + 5..i + 5 + n).ok_or("truncated gRPC frame")?;
+        i += 5 + n;
+        if flag & 0x80 != 0 {
+            let text = String::from_utf8_lossy(part);
+            let mut code = None;
+            let mut message = String::new();
+            for line in text.split("\r\n") {
+                if let Some((k, v)) = line.split_once(':') {
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "grpc-status" => code = v.trim().parse().ok(),
+                        "grpc-message" => message = v.trim().to_string(),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(c) = code {
+                status = Some((c, message));
+            }
+        } else if flag == 0 {
+            data.extend_from_slice(part);
+        } else {
+            return Err("compressed gRPC frame".into());
+        }
+    }
+    Ok((data, status))
+}
+
+pub struct Api {
+    token: String,
+    agent: ureq::Agent,
+}
+
+impl Api {
+    fn new(token: String) -> Self {
+        let agent = crate::updater::http_agent(
+            Duration::from_secs(30),
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        );
+        Api { token, agent }
+    }
+
+    fn call(&self, method: &str, req: &[u8]) -> Result<Msg, String> {
+        if !ALLOWED.contains(&method) {
+            return Err(format!("{method} is not an allowed request"));
+        }
+        let url = format!("{API}/{SVC}.{method}");
+        let site = bridge::SITE.as_str();
+        let mut req_b = self.agent.post(&url);
+        if !self.token.is_empty() {
+            req_b = req_b.header("authorization", format!("Bearer {}", self.token));
+        }
+        let mut res = req_b
+            .header("content-type", "application/grpc-web+proto")
+            .header("accept", "application/grpc-web+proto")
+            .header("x-grpc-web", "1")
+            .header("origin", site)
+            .header("referer", format!("{site}/"))
+            .send(&frame(req)[..])
+            .map_err(|e| format!("{method}: {e}"))?;
+        // A "trailers-only" answer puts the status in the headers.
+        let head = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let head_status: Option<(u32, String)> =
+            head("grpc-status").and_then(|s| s.parse().ok()).map(|c| (c, head("grpc-message").unwrap_or_default()));
+        let body = res.body_mut().with_config().limit(32 * 1024 * 1024).read_to_vec().map_err(|e| format!("{method}: {e}"))?;
+        let (data, trailer) = unframe(&body)?;
+        match trailer.or(head_status) {
+            Some((0, _)) | None => Msg::parse(&data).map_err(|e| format!("{method}: {e}")),
+            Some((16, _)) => Err(format!("{method}: not signed in (the token was refused)")),
+            Some((c, m)) => Err(format!("{method}: error {c} {}", url_decode(&m))),
+        }
+    }
+}
+
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ------------------------------------------------------------ the calls --
+
+#[derive(Debug, Clone)]
+pub struct MissionRow {
+    pub required: u64,
+    pub count: u64,
+    pub redeemed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChapterRow {
+    pub id: u64,
+    pub slug: String,
+    pub name: String,
+    pub free: bool,
+    pub owned: bool,
+    pub unlocked: bool,
+}
+
+impl ChapterRow {
+    /// Safe to open: the account already has it, or it's free for everyone.
+    pub fn safe(&self) -> bool {
+        self.free || self.owned || self.unlocked
+    }
+}
+
+pub struct FreeTimer {
+    pub unlocks_left: u64,
+    pub wait_completed: bool,
+    pub time_left_secs: Option<i64>,
+}
+
+impl Api {
+    /// (user name, account auto-unlock setting)
+    fn my_user(&self) -> Result<(String, bool), String> {
+        let r = self.call("Users/GetMyUser", &[])?;
+        let u = r.msg(1).ok_or("GetMyUser: no user (not signed in?)")?;
+        let auto = u.msg(9).map(|s| s.bool(1)).unwrap_or(false);
+        Ok((u.str(2), auto))
+    }
+
+    /// (streak count, checked in today)
+    fn check_in_streak(&self) -> Result<Option<(u64, bool)>, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, STREAK_CHECK_IN);
+        let r = self.call("UserStreaks/GetUserStreaks", &req)?;
+        Ok(r.msgs(1).into_iter().find(|s| s.uint(1) == STREAK_CHECK_IN).map(|s| (s.uint(2), s.uint(4) == STREAK_ACTIVE)))
+    }
+
+    fn read_missions(&self) -> Result<Vec<MissionRow>, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, MISSION_READ);
+        let r = self.call("Missions/GetMyMissionProgress", &req)?;
+        let mut rows: Vec<MissionRow> = r
+            .msgs(1)
+            .into_iter()
+            .filter_map(|p| {
+                let spec = p.msg(1)?;
+                (spec.uint(2) == MISSION_READ).then(|| MissionRow {
+                    required: spec.uint(4),
+                    count: p.uint(2),
+                    redeemed: p.bool(3),
+                })
+            })
+            .collect();
+        rows.sort_by_key(|m| m.required);
+        Ok(rows)
+    }
+
+    fn keys(&self) -> Result<i64, String> {
+        let r = self.call("Vouchers/GetVoucherCounts", &[])?;
+        Ok(r.int_map(1).into_iter().find(|(k, _)| *k == VOUCHER_CHAPTERS).map(|(_, v)| v).unwrap_or(0))
+    }
+
+    /// Every karma total the account has (golden, earned, ...).
+    fn karma(&self) -> Result<Vec<(u64, i64)>, String> {
+        let r = self.call("Karma/GetMyKarmaTotals", &[])?;
+        let mut t = r.int_map(1);
+        t.sort();
+        Ok(t)
+    }
+
+    /// (novel id, name, free-chapter timer)
+    fn novel(&self, slug: &str) -> Result<(u64, String, Option<FreeTimer>), String> {
+        let mut req = Vec::new();
+        enc_bytes(&mut req, 2, slug.as_bytes());
+        let r = self.call("Novels/GetNovel", &req)?;
+        let n = r.msg(1).ok_or("GetNovel: no novel")?;
+        // NovelItem.series -> SeriesItem.relatedUserInfo -> pricingInfo -> waitToUnlock
+        let wtu = n.msg(25).and_then(|s| s.msg(3)).and_then(|u| u.msg(1)).and_then(|p| p.msg(1));
+        let timer = wtu.map(|w| FreeTimer {
+            unlocks_left: w.uint(4),
+            wait_completed: w.bool(3),
+            time_left_secs: w.msg(2).map(|t| t.uint(1) as i64),
+        });
+        Ok((n.uint(1), n.str(2), timer))
+    }
+
+    fn chapter_list(&self, novel_id: u64) -> Result<Vec<ChapterRow>, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, novel_id);
+        let r = self.call("Chapters/GetChapterList", &req)?;
+        let mut groups = r.msgs(1);
+        groups.sort_by_key(|g| g.uint(3) as i64);
+        let mut out = Vec::new();
+        for g in groups {
+            for c in g.msgs(6) {
+                if !c.bool(7) {
+                    continue; // not visible
+                }
+                let user = c.msg(16).unwrap_or_default();
+                out.push(ChapterRow {
+                    id: c.uint(1),
+                    name: c.str(2),
+                    slug: c.str(3),
+                    free: c.msg(20).map(|p| p.bool(1)).unwrap_or(false),
+                    owned: user.wrapped_bool(5).unwrap_or(false),
+                    unlocked: user.wrapped_bool(1).unwrap_or(false),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Opens one chapter. Returns (has text, unlocked-now method if the server
+    /// unlocked it during this request).
+    fn open_chapter(&self, id: u64) -> Result<(bool, Option<u64>), String> {
+        let mut by = Vec::new();
+        enc_varint(&mut by, 1, id);
+        let mut req = Vec::new();
+        enc_bytes(&mut req, 1, &by);
+        let r = self.call("Chapters/GetChapter", &req)?;
+        let c = r.msg(1).ok_or("GetChapter: no chapter")?;
+        let text = c.wrapped_str(5).is_some_and(|t| t.len() > 200);
+        let unlock = c.msg(16).and_then(|u| u.msg(6)).filter(|i| i.bool(1)).map(|i| i.uint(2));
+        Ok((text, unlock))
+    }
+}
+
+// -------------------------------------------------------------- the test --
+
+/// Signs in through the reader window (off-screen, as usual) and takes the
+/// site's login token from it. The token never leaves memory.
+async fn take_token(app: &AppHandle) -> Result<String, String> {
+    let url = format!("{}/manage/subscriptions/daily-rewards", *bridge::SITE);
+    let win = open_site_window(app, "worker", &url, "Wuxiaworld reader", false, true, true)
+        .await
+        .map_err(|e| format!("Couldn't open the reader: {e}"))?;
+    let mut site = Site::new(win);
+    site.wait_load(Duration::from_secs(45)).await;
+    let js = r#"
+const want = 'oidc.user:https://identity.wuxiaworld.com:wuxiaworld_spa';
+for (let i = 0; i < 40; i++) {
+  const keys = [want, ...Object.keys(localStorage).filter(k => k.startsWith('oidc.user:'))];
+  for (const k of keys) {
+    try {
+      const u = JSON.parse(localStorage.getItem(k) || 'null');
+      if (u && u.access_token && (!u.expires_at || u.expires_at * 1000 > Date.now() + 120000)) return u.access_token;
+    } catch (_) {}
+  }
+  await new Promise(r => setTimeout(r, 500));
+}
+return null;"#;
+    let tok: Option<String> = site.call(js, Duration::from_secs(40)).await.unwrap_or(None);
+    site.close();
+    tok.filter(|t| !t.is_empty()).ok_or_else(|| "No login token found. Sign in first, then run the test again.".into())
+}
+
+/// The test. Writes each finding to the activity log and returns a summary.
+pub async fn run_test(app: &AppHandle) -> Result<String, String> {
+    let _guard = crate::automation::WORKER_LOCK.lock().await;
+    let log = |level: &str, m: String| state::log(app, level, format!("Direct test: {m}"));
+    log("info", "taking the login token from the reader window".into());
+    let token = take_token(app).await?;
+    let api = Api::new(token);
+    let stories: Vec<state::Story> = {
+        let s = state::snapshot(app);
+        serde_json::from_value(s["stories"].clone()).unwrap_or_default()
+    };
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || test_calls(&app2, &api, &stories))
+        .await
+        .map_err(|e| e.to_string())?;
+    match &result {
+        Ok(s) => log("info", format!("done. {s}")),
+        Err(e) => log("warn", format!("stopped: {e}")),
+    }
+    result
+}
+
+fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<String, String> {
+    let log = |level: &str, m: String| state::log(app, level, format!("Direct test: {m}"));
+
+    // 1. Read-only pass.
+    let (user, auto_unlock) = api.my_user()?;
+    log("info", format!("signed in as {user}; account auto-unlock is {}", if auto_unlock { "ON" } else { "off" }));
+    match api.check_in_streak()? {
+        Some((n, today)) => log("info", format!("check-in streak {n}, today's check-in {}", if today { "done" } else { "not done yet" })),
+        None => log("info", "no check-in streak yet".into()),
+    }
+    let missions = api.read_missions()?;
+    let show = |m: &[MissionRow]| {
+        m.iter()
+            .map(|r| format!("{}/{}{}", r.count.min(r.required), r.required, if r.redeemed { " redeemed" } else { "" }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    log("info", format!("read missions: {}", show(&missions)));
+    let keys0 = api.keys()?;
+    let karma0 = api.karma()?;
+    log("info", format!("keys {keys0}, karma {:?}", karma0.iter().map(|(_, v)| v).collect::<Vec<_>>()));
+
+    // 2. Each enabled novel: free timer and chapter list.
+    let enabled: Vec<&state::Story> = stories.iter().filter(|s| s.enabled).collect();
+    let mut pick: Option<(String, ChapterRow, Vec<ChapterRow>)> = None;
+    for s in &enabled {
+        let (id, name, timer) = match api.novel(&s.slug) {
+            Ok(n) => n,
+            Err(e) => {
+                log("warn", format!("{}: {e}", s.slug));
+                continue;
+            }
+        };
+        let timer_txt = match &timer {
+            Some(t) => format!(
+                "{} free left, wait {}{}",
+                t.unlocks_left,
+                if t.wait_completed { "done" } else { "running" },
+                t.time_left_secs.map(|x| format!(", time left field {x}")).unwrap_or_default()
+            ),
+            None => "no free timer in the answer".into(),
+        };
+        let list = match api.chapter_list(id) {
+            Ok(l) => l,
+            Err(e) => {
+                log("warn", format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let (free, owned) = (list.iter().filter(|c| c.free).count(), list.iter().filter(|c| !c.free && (c.owned || c.unlocked)).count());
+        log(
+            "info",
+            format!("{name}: {} chapters ({free} free, {owned} owned, {} locked); {timer_txt}", list.len(), list.len() - free - owned),
+        );
+        if pick.is_none() {
+            if let Some(c) = next_chapter(s, &list) {
+                pick = Some((s.slug.clone(), c, list));
+            }
+        }
+    }
+
+    // 3. One chapter read through the API, if it's safe and useful.
+    let open: Vec<&MissionRow> = missions.iter().filter(|m| !m.redeemed && m.count < m.required).collect();
+    if open.is_empty() {
+        return Ok("Read-only checks passed. The read missions are already done today, so the read test waits for the next reset.".into());
+    }
+    if auto_unlock {
+        return Ok("Read-only checks passed. Skipped the read test because your account's auto-unlock is on (it could spend keys).".into());
+    }
+    let Some((slug, ch, _)) = pick else {
+        return Ok("Read-only checks passed. No owned or free next chapter was found, so the read test was skipped.".into());
+    };
+    if !ch.safe() {
+        return Err("internal check: picked a chapter that isn't owned or free".into());
+    }
+    let before = missions.iter().map(|m| m.count).max().unwrap_or(0);
+    log("info", format!("opening {} through the API ({})", ch.name, if ch.free { "free" } else { "owned" }));
+    let (has_text, unlocked_now) = api.open_chapter(ch.id)?;
+    if let Some(m) = unlocked_now {
+        let how = if m == UNLOCK_WTU { "the free timer" } else { "a paid method" };
+        log("warn", format!("the server says it unlocked {} just now with {how} (method {m})", ch.name));
+    }
+    // Wait a little for the count, then check balances and the missions.
+    let mut after = before;
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_secs(4));
+        after = api.read_missions()?.iter().map(|m| m.count).max().unwrap_or(0);
+        if after > before {
+            break;
+        }
+    }
+    let keys1 = api.keys()?;
+    let karma1 = api.karma()?;
+    let dropped = keys1 < keys0 || karma1.iter().any(|(g, v)| karma0.iter().any(|(g0, v0)| g0 == g && v < v0));
+    if dropped {
+        let msg = format!("Keys or karma dropped during the direct test (keys {keys0} → {keys1}). Automation is halted so you can check.");
+        state::update(app, |d| d.status.halted = Some(msg.clone()));
+        return Err(msg);
+    }
+    let url = format!("{}/novel/{}/{}", *bridge::SITE, slug, ch.slug);
+    if has_text {
+        crate::chapters::mark_owned(app, &slug, &url);
+        state::update(app, |d| {
+            if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+                if after > before {
+                    s.read_today += 1;
+                }
+                s.last_read_ms = Some(now_ms());
+                s.chapter_label = Some(ch.name.clone());
+                s.chapter_url = Some(url.clone());
+                s.chapter_status = "owned".into();
+                s.parked = true;
+                s.next_locked = false;
+                s.note = None;
+            }
+        });
+    }
+    let counted = after > before;
+    log(
+        if counted { "info" } else { "warn" },
+        format!(
+            "read mission count {before} → {after}: {}",
+            if counted { "an API read COUNTS" } else { "the API read did NOT count" }
+        ),
+    );
+    Ok(format!(
+        "Read-only checks passed. Reading {} through the API {} toward the missions. Keys and karma unchanged.",
+        ch.name,
+        if counted { "counted" } else { "did not count" }
+    ))
+}
+
+/// The chapter the app would read next for this story, if it's owned or free.
+fn next_chapter(s: &state::Story, list: &[ChapterRow]) -> Option<ChapterRow> {
+    let cur = s.chapter_url.as_deref()?.split(['#', '?']).next()?.trim_end_matches('/').rsplit('/').next()?.to_string();
+    let i = list.iter().position(|c| c.slug == cur)?;
+    let j = if s.parked { i + 1 } else { i };
+    list.get(j).filter(|c| c.safe()).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protobuf_round_trip_and_wrappers() {
+        let mut inner = Vec::new();
+        enc_varint(&mut inner, 1, 1); // BoolValue { value: true }
+        let mut m = Vec::new();
+        enc_varint(&mut m, 1, 300);
+        enc_bytes(&mut m, 3, b"slug-1");
+        enc_bytes(&mut m, 5, &inner);
+        let p = Msg::parse(&m).unwrap();
+        assert_eq!(p.uint(1), 300);
+        assert_eq!(p.str(3), "slug-1");
+        assert_eq!(p.wrapped_bool(5), Some(true));
+        assert_eq!(p.wrapped_bool(6), None);
+    }
+
+    #[test]
+    fn grpc_web_frames() {
+        let mut b = frame(&[8, 1]);
+        let t = b"grpc-status:0\r\ngrpc-message:\r\n";
+        b.push(0x80);
+        b.extend_from_slice(&(t.len() as u32).to_be_bytes());
+        b.extend_from_slice(t);
+        let (data, st) = unframe(&b).unwrap();
+        assert_eq!(data, vec![8, 1]);
+        assert_eq!(st, Some((0, String::new())));
+    }
+
+    #[test]
+    fn only_allowed_requests_are_sent() {
+        let api = Api::new("x".into());
+        for m in ["Unlocks/UnlockItem", "Unlocks/BatchUnlockChapters", "Missions/CompleteMission", "Products/PurchaseProduct", "Users/UpdateUserSettings"] {
+            assert!(api.call(m, &[]).unwrap_err().contains("not an allowed request"), "{m}");
+        }
+        for m in ALLOWED {
+            assert!(!m.contains("Unlock") && !m.contains("Purchase") && !m.contains("Update"), "{m}");
+        }
+    }
+
+    fn row(slug: &str, free: bool, owned: bool) -> ChapterRow {
+        ChapterRow { id: 1, slug: slug.into(), name: slug.into(), free, owned, unlocked: false }
+    }
+
+    /// Live check against the real site, public calls only (no login):
+    /// cargo test live_public -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_public() {
+        let api = Api::new(String::new());
+        let (id, name, timer) = api.novel("overgeared").unwrap();
+        let list = api.chapter_list(id).unwrap();
+        let free = list.iter().filter(|c| c.free).count();
+        println!("{name} (id {id}): {} chapters, {free} free, timer present: {}", list.len(), timer.is_some());
+        println!("first: {:?}", list.first());
+        assert!(id > 0 && list.len() > 100 && free > 0);
+        assert!(api.keys().unwrap_err().contains("not signed in"));
+    }
+
+    #[test]
+    fn next_chapter_only_picks_owned_or_free() {
+        let list = vec![row("c-1", true, false), row("c-2", false, true), row("c-3", false, false)];
+        let mut s: state::Story = serde_json::from_value(serde_json::json!({"slug": "n"})).unwrap();
+        s.chapter_url = Some("https://www.wuxiaworld.com/novel/n/c-1".into());
+        s.parked = true;
+        assert_eq!(next_chapter(&s, &list).unwrap().slug, "c-2");
+        s.chapter_url = Some("https://www.wuxiaworld.com/novel/n/c-2".into());
+        assert!(next_chapter(&s, &list).is_none(), "c-3 is locked");
+        s.parked = false;
+        assert_eq!(next_chapter(&s, &list).unwrap().slug, "c-2");
+    }
+}
