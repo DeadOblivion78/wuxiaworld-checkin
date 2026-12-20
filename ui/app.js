@@ -627,6 +627,17 @@ $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S
 $('scanBtn').onclick = () => call('refresh_stories').then(() => flash('Refreshing stories in the background…', 'warn'));
 $('fullScanBtn').onclick = () => call('full_scan_stories').then(() => flash('Full scan: re-reading every chapter group in the background…', 'warn'));
 $('deepScanBtn').onclick = () => call('deep_scan_stories').then(() => flash('Deep scan: re-reading every chapter group of every novel in the background…', 'warn'));
+$('directBtn').onclick = async () => {
+  $('directBtn').disabled = true;
+  $('directText').textContent = 'Testing…';
+  try {
+    $('directText').textContent = await invoke('test_direct');
+  } catch (e) {
+    $('directText').textContent = String(e);
+  } finally {
+    $('directBtn').disabled = false;
+  }
+};
 $('shuffleBtn').onclick = () => {
   const on = !S.settings.shuffle;
   saveSettings({ shuffle: on }).then(() => flash(on ? 'Shuffle on: novels are picked in a random order each run' : 'Shuffle off: novels are read top to bottom', 'warn'));
