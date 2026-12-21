@@ -1,5 +1,7 @@
-//! Direct mode, test only (v0.2.24): talks to Wuxiaworld's own API
+//! Direct mode: talks to Wuxiaworld's own API
 //! (gRPC-web at api2.wuxiaworld.com) instead of loading pages in a window.
+//! Since v0.2.28 the rewards check and since v0.2.29 the full reading run
+//! use it (see `light` and `full`); the test below came first (v0.2.24).
 //!
 //! The site is a single-page app and gets everything from this API. The
 //! request and field numbers below come from the site's own scripts. This
@@ -24,7 +26,9 @@
 //!   - The token stays in memory for this test only. It's never logged or saved.
 
 use crate::bridge::{self, open_site_window, Site};
+use crate::automation::TitleOr;
 use crate::state::{self, now_ms};
+use tauri::Manager;
 use std::time::Duration;
 use tauri::AppHandle;
 
@@ -657,6 +661,553 @@ fn light_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
     Ok(LightResult::Done(if parts.is_empty() { String::new() } else { format!("Rewards check: {}", parts.join(" · ")) }))
 }
 
+// ---------------------------------------------- reading without a window --
+//
+// v0.2.29: the Full run (check in, read chapters for the missions, redeem)
+// through the API. It follows the same rules as the reader window:
+//   - stories are read in order from the app's own place; a chapter is
+//     opened only if it's owned or free, or it's the locked chapter right
+//     after the story's place and the API says the novel's free chapter is
+//     ready right now (the site then opens it with the free timer);
+//   - fill-the-gaps stories open their oldest locked chapter the same way;
+//   - nothing is read once every mission is redeemed;
+//   - keys and karma are read after every free-timer unlock and at the end,
+//     and any drop halts automation; an unlock by anything but the free
+//     timer halts too. Account auto-unlock on means no locked chapter is
+//     ever opened.
+// A chapter counts when the reader's "mark as read" (AddBookmark) moves the
+// bookmark to it; the mission count is read back from the API after each
+// novel, so the run never reads past what the missions need.
+
+enum Stop {
+    Halt(String),
+    Fail(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Self {
+        Stop::Fail(e)
+    }
+}
+
+/// The last part of a chapter address: its slug.
+fn chapter_slug(url: &str) -> Option<String> {
+    let s = url.split(['#', '?']).next()?.trim_end_matches('/').rsplit('/').next()?;
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The oldest locked chapter with an owned one after it. When the user
+/// switched gap filling on for this novel, the oldest locked chapter even
+/// without an owned one after it.
+fn oldest_gap(list: &[ChapterRow], explicit: bool) -> Option<usize> {
+    let k = list.iter().position(|c| !c.safe())?;
+    let last_owned = list.iter().rposition(|c| !c.free && (c.owned || c.unlocked));
+    (explicit || last_owned.is_some_and(|o| o > k)).then_some(k)
+}
+
+/// Whether the API says the novel's free chapter can be used right now.
+fn timer_ready(t: Option<&FreeTimer>) -> bool {
+    t.is_some_and(|t| t.wait_completed && t.unlocks_left > 0)
+}
+
+/// The full run without a window. Errors send the caller back to the window,
+/// which carries on from the stories' updated places.
+pub async fn full(app: &AppHandle) -> Result<LightResult, String> {
+    let res = async {
+        let token = access_token(app).await?;
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let dwell = state::snapshot(&app2)["settings"]["dwellSeconds"].as_u64().unwrap_or(6).clamp(1, 120);
+            let mut r = Reader { app: &app2, api: Api::new(token), dwell: Duration::from_secs(dwell), auto_unlock: true, freed: 0 };
+            match r.run() {
+                Ok(m) => Ok(LightResult::Done(m)),
+                Err(Stop::Halt(m)) => Ok(LightResult::Halted(m)),
+                Err(Stop::Fail(e)) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    .await;
+    if let Err(e) = &res {
+        if e.contains("not signed in") {
+            forget_login();
+        }
+        PAUSED_UNTIL.store(now_ms() + 30 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    }
+    res
+}
+
+struct Reader<'a> {
+    app: &'a AppHandle,
+    api: Api,
+    dwell: Duration,
+    /// The account's auto-unlock setting (on: no locked chapter is opened).
+    auto_unlock: bool,
+    /// Chapters the free timer opened this run.
+    freed: u32,
+}
+
+impl Reader<'_> {
+    fn log(&self, m: impl Into<String>) {
+        state::log(self.app, "info", m);
+    }
+    fn warn(&self, m: impl Into<String>) {
+        state::log(self.app, "warn", m);
+    }
+
+    fn set_story(&self, slug: &str, f: impl FnOnce(&mut state::Story)) {
+        state::update(self.app, |d| {
+            if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+                f(s);
+                s.checked_at_ms = Some(now_ms());
+            }
+        });
+    }
+
+    fn url(slug: &str, c: &ChapterRow) -> String {
+        format!("{}/novel/{}/{}", *bridge::SITE, slug, c.slug)
+    }
+
+    /// Keys and karma may only go up.
+    fn guard(&self, keys0: i64, karma0: &[(u64, i64)], context: &str) -> Result<i64, Stop> {
+        let keys = self.api.keys()?;
+        let karma = self.api.karma()?;
+        if keys < keys0 || karma.iter().any(|(g, v)| karma0.iter().any(|(g0, v0)| g0 == g && v < v0)) {
+            return Err(Stop::Halt(format!(
+                "Key balance went from {keys0} to {keys} (or karma dropped) after {context}. Automation is halted so you can check."
+            )));
+        }
+        Ok(keys)
+    }
+
+    /// Show the API's free timer on the story's row.
+    fn apply_timer(&self, slug: &str, title: &str, t: Option<&FreeTimer>) {
+        let Some(t) = t else { return };
+        let now = now_ms();
+        let ready = timer_ready(Some(t));
+        let at = t.time_left_secs.map(|s| s * 1000).filter(|&ms| ms > now);
+        let (left, title) = (t.unlocks_left as u32, title.to_string());
+        self.set_story(slug, |s| {
+            if !title.is_empty() {
+                s.title = title;
+            }
+            s.free_ready = ready;
+            s.free_available = Some(if ready { left } else { 0 });
+            if ready {
+                // The API's own count is the truth: forget the app's tally.
+                s.free_at_ms = None;
+                s.free_used = None;
+                s.free_used_at_ms = None;
+            } else if at.is_some() {
+                s.free_at_ms = at;
+                if s.note.as_deref().is_some_and(|n| n.starts_with("Free chapter didn't unlock")) {
+                    s.note = None;
+                }
+            }
+        });
+    }
+
+    /// A fresh look at the novel's free timer, right before opening a locked
+    /// chapter with it.
+    fn free_ready(&self, slug: &str) -> Result<bool, Stop> {
+        if self.auto_unlock {
+            return Ok(false);
+        }
+        let (_, title, timer) = self.api.novel(slug)?;
+        self.apply_timer(slug, &title, timer.as_ref());
+        Ok(timer_ready(timer.as_ref()))
+    }
+
+    /// Redeem every finished read mission. Returns the fresh missions and how
+    /// many were redeemed.
+    fn redeem_ready(&self) -> Result<(Vec<MissionRow>, u32), Stop> {
+        let mut missions = self.api.read_missions()?;
+        let mut n = 0;
+        for m in missions.iter().filter(|m| !m.redeemed && m.count >= m.required) {
+            if self.api.redeem(m)? {
+                n += 1;
+                self.log(format!("Redeemed the {}-chapter mission", m.required));
+            }
+        }
+        if n > 0 {
+            missions = self.api.read_missions()?;
+        }
+        Ok((missions, n))
+    }
+
+    /// Open one chapter and mark it read. `by_timer`: it's locked and the
+    /// novel's free chapter was just confirmed ready. None when it came back
+    /// without its text (still locked).
+    fn read_one(&mut self, name: &str, c: &ChapterRow, by_timer: bool, keys0: i64, karma0: &[(u64, i64)]) -> Result<Option<Marked>, Stop> {
+        if !c.safe() && !by_timer {
+            return Err(Stop::Fail(format!("internal check: {} isn't owned, free or free-timer ready", c.name)));
+        }
+        let (has_text, unlocked_now) = self.api.open_chapter(c.id)?;
+        if let Some(m) = unlocked_now {
+            if m != UNLOCK_WTU {
+                return Err(Stop::Halt(format!(
+                    "{name}: {} was unlocked with something other than the free chapter timer (method {m}). Automation is halted so you can check.",
+                    c.name
+                )));
+            }
+        }
+        if unlocked_now.is_some() || (by_timer && has_text) {
+            self.freed += 1;
+            self.guard(keys0, karma0, &format!("opening a free chapter of {name}"))?;
+        }
+        if !has_text {
+            return Ok(None);
+        }
+        // Give the chapter a moment, as a reader would, then mark it read.
+        std::thread::sleep(self.dwell);
+        Ok(Some(self.api.mark_read(c.id)?))
+    }
+
+    fn run(&mut self) -> Result<String, Stop> {
+        let app = self.app;
+        let now = now_ms();
+        state::set_phase(app, Some("Checking in"));
+        let (user, auto) = self.api.my_user()?;
+        self.auto_unlock = auto;
+        let keys0 = self.api.keys()?;
+        let karma0 = self.api.karma()?;
+        let (_, mut today, mut at) = self.api.streak()?.unwrap_or((0, false, None));
+        if !today {
+            if self.api.check_in()? {
+                today = true;
+                at = Some(now_ms());
+            } else if let Some((_, t, a)) = self.api.streak()? {
+                today = t;
+                at = a.or(at);
+            }
+        }
+        state::update(app, |d| {
+            let s = &mut d.status;
+            s.logged_in = Some(true);
+            s.user_name = Some(user.clone());
+            let reset = s.reset_at_ms.filter(|&r| r > now).unwrap_or_else(|| next_reset(now));
+            s.reset_at_ms = Some(reset);
+            if today {
+                s.checkin_for_reset = Some(reset);
+                if let Some(a) = at {
+                    s.checkin_at_ms = Some(a);
+                }
+            }
+        });
+        if auto {
+            self.warn("Your account's Auto Unlock is on, so locked chapters are skipped to protect your keys");
+        }
+
+        state::set_phase(app, Some("Redeeming rewards"));
+        let (mut missions, mut redeemed) = self.redeem_ready()?;
+        if missions.is_empty() {
+            return Err(Stop::Fail("the API returned no read missions".into()));
+        }
+        show_missions(app, &missions, keys0);
+        let goal = missions.iter().map(|m| m.required).max().unwrap_or(10).max(1) as u32;
+        let progress = |m: &[MissionRow]| m.iter().map(|m| m.count).max().unwrap_or(0) as u32;
+        let all_redeemed = |m: &[MissionRow]| !m.is_empty() && m.iter().all(|m| m.redeemed);
+
+        let snap = state::snapshot(app);
+        let mut stories: Vec<state::Story> = serde_json::from_value::<Vec<state::Story>>(snap["stories"].clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.enabled)
+            .collect();
+        let fill_gaps = snap["settings"]["fillGaps"] != false;
+        if snap["settings"]["shuffle"] == true && stories.len() > 1 {
+            crate::automation::shuffle(&mut stories, crate::automation::random_seed());
+            let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
+            self.log(format!("Shuffle on: this run's order is {}", order.join(", ")));
+        }
+        let sweep = {
+            let st = app.state::<state::AppState>();
+            let d = st.data.lock().unwrap();
+            d.sweep_due(now_ms())
+        };
+        if sweep {
+            state::update(app, |d| d.status.last_sweep_ms = Some(state::now_ms()));
+        }
+
+        let mut total_read = 0;
+        let mut touched: Vec<String> = Vec::new();
+        if all_redeemed(&missions) {
+            self.log("Missions already redeemed for today; no chapters read and free chapters saved until the reset");
+        } else {
+            for _round in 0..3 {
+                let p = progress(&missions);
+                if p >= goal || stories.is_empty() {
+                    break;
+                }
+                let mut need = goal - p;
+                let mut read_round = 0;
+                for st in stories.iter() {
+                    if need == 0 {
+                        break;
+                    }
+                    let fresh: Option<state::Story> = {
+                        let s = app.state::<state::AppState>();
+                        let d = s.data.lock().unwrap();
+                        d.stories.iter().find(|f| f.slug == st.slug).cloned()
+                    };
+                    let Some(st) = fresh else { continue };
+                    if !st.enabled {
+                        continue;
+                    }
+                    let map = crate::chapters::load(app, &st.slug);
+                    if map.as_ref().is_some_and(|m| crate::chapters::gaps(m).complete) {
+                        if !st.complete {
+                            self.log(format!("{} is complete: every chapter is owned. Replace or remove it in the list.", st.title_or_slug()));
+                            self.set_story(&st.slug, |s| s.complete = true);
+                        }
+                        continue;
+                    }
+                    if fill_gaps && st.gap_paused.is_some() && st.fill_gaps != Some(false) {
+                        continue;
+                    }
+                    let gaps = crate::automation::gap_mode(fill_gaps, &st, map.as_ref());
+                    let n = if gaps {
+                        state::set_phase(app, Some(&format!("Filling gaps in {}", st.title_or_slug())));
+                        self.fill_gaps(&st, need, keys0, &karma0)?
+                    } else {
+                        state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
+                        self.read_story(&st, need, keys0, &karma0)?
+                    };
+                    if n == 0 {
+                        continue;
+                    }
+                    touched.push(st.slug.clone());
+                    read_round += n;
+                    need = need.saturating_sub(n);
+                    // Check the missions right away and redeem what's done.
+                    state::set_phase(app, Some("Checking missions"));
+                    let before = progress(&missions);
+                    let (m, k) = self.redeem_ready()?;
+                    missions = m;
+                    redeemed += k;
+                    let after = progress(&missions);
+                    if after <= before {
+                        self.warn(format!(
+                            "{}: read {n} chapter(s) but the mission count stayed at {after}",
+                            st.title_or_slug()
+                        ));
+                    }
+                    need = need.min(goal.saturating_sub(after));
+                    if all_redeemed(&missions) {
+                        self.log("All missions redeemed; the rest of the free chapters are saved for after the reset");
+                        need = 0;
+                    }
+                }
+                total_read += read_round;
+                if read_round == 0 {
+                    break;
+                }
+            }
+        }
+
+        let keys1 = self.guard(keys0, &karma0, "this run")?;
+        show_missions(app, &missions, keys1);
+        for slug in &touched {
+            crate::chapters::resummarize(app, slug);
+        }
+        let total = missions.iter().map(|m| m.required).max().unwrap_or(goal as u64);
+        Ok(format!(
+            "{} · {}/{total} chapters{}{}{}{} · without a window",
+            if today { "Checked in" } else { "Check-in not confirmed yet" },
+            progress(&missions).min(total as u32),
+            if total_read > 0 { format!(" (read {total_read})") } else { String::new() },
+            if self.freed > 0 { format!(" · {} free unlocked", self.freed) } else { String::new() },
+            if redeemed > 0 { format!(" · redeemed {redeemed}") } else { String::new() },
+            if keys1 > keys0 { format!(" · +{} keys", keys1 - keys0) } else { String::new() },
+        ))
+    }
+
+    /// Read up to `need` chapters of one story in order from its place. At a
+    /// locked chapter with no free chapter ready, it waits on the owned
+    /// chapter just before it, as the reader window does.
+    fn read_story(&mut self, st: &state::Story, need: u32, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
+        let (slug, name) = (st.slug.clone(), st.title_or_slug());
+        let (id, title, timer) = self.api.novel(&slug)?;
+        self.apply_timer(&slug, &title, timer.as_ref());
+        let mut list = self.api.chapter_list(id)?;
+        let Some(cur) = st.chapter_url.as_deref().and_then(chapter_slug) else {
+            self.warn(format!("{name}: no current chapter yet; Refresh finds where to continue"));
+            return Ok(0);
+        };
+        let Some(i) = list.iter().position(|c| c.slug == cur) else {
+            self.warn(format!("{name}: couldn't find {} in the chapter list; Refresh finds where to continue", st.chapter_label.as_deref().unwrap_or(&cur)));
+            return Ok(0);
+        };
+        let mut j = if st.parked { i + 1 } else { i };
+        let mut last_owned = if st.parked { Some(i) } else { i.checked_sub(1).filter(|&k| list[k].safe()) };
+        let mut read = 0u32;
+        let mut used_timer = false;
+        while read < need {
+            let Some(c) = list.get(j).cloned() else {
+                self.set_story(&slug, |s| s.note = Some("Caught up: no next chapter yet".into()));
+                break;
+            };
+            let by_timer = !c.safe();
+            let ready = by_timer && !st.auto_unlock_on && self.free_ready(&slug)?;
+            if by_timer && !ready {
+                self.park(&slug, &name, &list, last_owned, &c, false);
+                break;
+            }
+            let marked = match self.read_one(&name, &c, by_timer, keys0, karma0)? {
+                Some(m) => m,
+                None if by_timer => {
+                    self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+                    self.park(&slug, &name, &list, last_owned, &c, true);
+                    break;
+                }
+                None => {
+                    self.warn(format!("{name}: {} came back without its text", c.name));
+                    break;
+                }
+            };
+            used_timer |= by_timer;
+            list[j].owned = true;
+            let url = Self::url(&slug, &c);
+            crate::chapters::mark_owned(self.app, &slug, &url);
+            if by_timer {
+                self.set_story(&slug, |s| s.note_free_use(now_ms()));
+            }
+            let counted = matches!(marked, Marked::Read | Marked::Already);
+            let label = c.name.clone();
+            self.set_story(&slug, |s| {
+                if counted {
+                    s.read_today += 1;
+                    s.last_read_ms = Some(now_ms());
+                }
+                s.chapter_label = Some(label);
+                s.chapter_url = Some(url);
+                s.chapter_status = "owned".into();
+                s.parked = true;
+                s.next_locked = false;
+                s.note = None;
+            });
+            if !counted {
+                let why = if marked == Marked::Pinned { "this novel's bookmark is pinned to another chapter" } else { "the site's bookmark is already past it" };
+                self.warn(format!("{name}: {} wasn't marked as read because {why}. Refresh picks up the site's place.", c.name));
+                break;
+            }
+            read += 1;
+            self.log(format!(
+                "Read {name} · {}{}",
+                c.name,
+                if by_timer { " (opened with the free chapter timer)" } else { "" }
+            ));
+            last_owned = Some(j);
+            j += 1;
+        }
+        if used_timer {
+            let _ = self.free_ready(&slug);
+        }
+        Ok(read)
+    }
+
+    /// Wait on the owned chapter just before the locked one `c`.
+    fn park(&self, slug: &str, name: &str, list: &[ChapterRow], last_owned: Option<usize>, c: &ChapterRow, tried: bool) {
+        match last_owned.and_then(|k| list.get(k)) {
+            Some(p) => {
+                let used = !tried && self.story_used_up(slug);
+                self.log(format!(
+                    "{name}: {} is locked{}; waiting on {} for the free chapter countdown",
+                    c.name,
+                    if used { " and today's free chapters are used" } else { "" },
+                    p.name
+                ));
+                let (label, url) = (p.name.clone(), Self::url(slug, p));
+                self.set_story(slug, |s| {
+                    s.chapter_label = Some(label);
+                    s.chapter_url = Some(url);
+                    s.chapter_status = "owned".into();
+                    s.parked = true;
+                    s.next_locked = true;
+                });
+            }
+            None => {
+                let (label, url) = (c.name.clone(), Self::url(slug, c));
+                self.set_story(slug, |s| {
+                    s.chapter_label = Some(label);
+                    s.chapter_url = Some(url);
+                    s.chapter_status = "locked".into();
+                    s.parked = false;
+                    s.next_locked = false;
+                });
+            }
+        }
+    }
+
+    fn story_used_up(&self, slug: &str) -> bool {
+        let st = self.app.state::<state::AppState>();
+        let d = st.data.lock().unwrap();
+        d.stories.iter().find(|s| s.slug == slug).is_some_and(|s| !s.free_ready && s.free_available == Some(0))
+    }
+
+    /// Fill the gaps: open the novel's oldest locked chapter with its free
+    /// chapter, while the API says one is ready, and confirm in a fresh
+    /// chapter list that it's now owned. The story's own place stays.
+    fn fill_gaps(&mut self, st: &state::Story, need: u32, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
+        let (slug, name) = (st.slug.clone(), st.title_or_slug());
+        if self.auto_unlock || st.auto_unlock_on {
+            return Ok(0);
+        }
+        let (id, title, timer) = self.api.novel(&slug)?;
+        self.apply_timer(&slug, &title, timer.as_ref());
+        let mut list = self.api.chapter_list(id)?;
+        let mut done = 0u32;
+        let mut ready = timer_ready(timer.as_ref());
+        for _ in 0..(need.min(4) + 2) {
+            if done >= need {
+                break;
+            }
+            let Some(k) = oldest_gap(&list, st.fill_gaps == Some(true)) else { break };
+            let c = list[k].clone();
+            if done > 0 {
+                ready = self.free_ready(&slug)?;
+            }
+            if !ready {
+                let label = c.name.clone();
+                self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
+                break;
+            }
+            if self.read_one(&name, &c, true, keys0, karma0)?.is_none() {
+                self.pause_gaps(&slug, &name, &format!("the free unlock on {} didn't go through", c.name));
+                break;
+            }
+            done += 1;
+            crate::chapters::mark_owned(self.app, &slug, &Self::url(&slug, &c));
+            self.log(format!("Filled a gap in {name}: unlocked and read {}", c.name));
+            self.set_story(&slug, |s| {
+                s.note_free_use(now_ms());
+                s.read_today += 1;
+                s.last_read_ms = Some(now_ms());
+                s.note = None;
+            });
+            list = self.api.chapter_list(id)?;
+            if !list.iter().find(|x| x.id == c.id).is_some_and(|x| x.safe()) {
+                self.pause_gaps(&slug, &name, &format!("{} was unlocked but the chapter list doesn't show it as owned", c.name));
+                break;
+            }
+        }
+        if done > 0 {
+            let _ = self.free_ready(&slug);
+        }
+        Ok(done)
+    }
+
+    fn pause_gaps(&self, slug: &str, name: &str, why: &str) {
+        self.warn(format!("{name}: gap filling stopped because {why}. Turn Fill gaps back on for this novel to try again."));
+        let why = why.to_string();
+        self.set_story(slug, |s| {
+            s.gap_paused = Some(why);
+            s.note = None;
+        });
+    }
+}
+
 // -------------------------------------------------------------- the test --
 
 const IDENTITY: &str = "https://identity.wuxiaworld.com";
@@ -1043,7 +1594,7 @@ fn next_chapter(s: &state::Story, list: &[ChapterRow], free_ready: bool) -> Opti
     if s.auto_unlock_on {
         return None;
     }
-    let cur = s.chapter_url.as_deref()?.split(['#', '?']).next()?.trim_end_matches('/').rsplit('/').next()?.to_string();
+    let cur = chapter_slug(s.chapter_url.as_deref()?)?;
     let i = list.iter().position(|c| c.slug == cur)?;
     let j = if s.parked { i + 1 } else { i };
     let c = list.get(j)?;
@@ -1137,6 +1688,27 @@ mod tests {
         let e = renew("not-a-real-token").err().unwrap();
         println!("renew with a bad token: {e}");
         assert!(e.contains("400"), "the identity server refuses a bad refresh token");
+    }
+
+    #[test]
+    fn gaps_and_timer_and_slugs() {
+        // owned, locked, owned, locked: the gap is index 1.
+        let l = vec![row("a", false, true), row("b", false, false), row("c", false, true), row("d", false, false)];
+        assert_eq!(oldest_gap(&l, false), Some(1));
+        // No owned chapter after the first locked one: no gap unless asked.
+        let l = vec![row("a", true, false), row("b", false, true), row("c", false, false), row("d", false, false)];
+        assert_eq!(oldest_gap(&l, false), None);
+        assert_eq!(oldest_gap(&l, true), Some(2));
+        // Free chapters don't make a gap behind them.
+        let l = vec![row("a", false, false), row("b", true, false)];
+        assert_eq!(oldest_gap(&l, false), None);
+        let t = |done, left| FreeTimer { unlocks_left: left, wait_completed: done, time_left_secs: None };
+        assert!(timer_ready(Some(&t(true, 1))));
+        assert!(!timer_ready(Some(&t(true, 0))));
+        assert!(!timer_ready(Some(&t(false, 2))));
+        assert!(!timer_ready(None));
+        assert_eq!(chapter_slug("https://www.wuxiaworld.com/novel/x/x-chapter-5/#top").as_deref(), Some("x-chapter-5"));
+        assert_eq!(chapter_slug("/novel/x/c-1?a=1").as_deref(), Some("c-1"));
     }
 
     #[test]
