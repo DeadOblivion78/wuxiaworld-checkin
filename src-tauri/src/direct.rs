@@ -46,10 +46,16 @@ const ALLOWED: &[&str] = &[
     // marked as read!"). Moves your reading bookmark forward. Always sent
     // with ReverseAction=Fail, so it never moves the bookmark backward.
     "Bookmarks/AddBookmark",
+    // Claims a reward: the daily check-in, or a finished mission's keys
+    // (the Redeem button). Only sent for the check-in or for a mission the
+    // API itself reports as finished and not yet redeemed. Can't spend.
+    "Missions/CompleteMission",
 ];
 
 // Enum values from the site's scripts.
 const STREAK_CHECK_IN: u64 = 1;
+const MISSION_CHECK_IN: u64 = 1;
+const REWARD_KARMA: u64 = 1;
 const STREAK_ACTIVE: u64 = 1;
 const MISSION_READ: u64 = 3;
 const VOUCHER_CHAPTERS: u64 = 3;
@@ -301,6 +307,8 @@ fn url_decode(s: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct MissionRow {
+    pub spec_id: String,
+    pub reward_type: u64,
     pub reward: u64,
     pub required: u64,
     pub count: u64,
@@ -341,10 +349,42 @@ impl Api {
 
     /// (streak count, checked in today)
     fn check_in_streak(&self) -> Result<Option<(u64, bool)>, String> {
+        Ok(self.streak()?.map(|(n, today, _)| (n, today)))
+    }
+
+    /// (streak count, checked in today, last check-in time in unix ms)
+    fn streak(&self) -> Result<Option<(u64, bool, Option<i64>)>, String> {
         let mut req = Vec::new();
         enc_varint(&mut req, 1, STREAK_CHECK_IN);
         let r = self.call("UserStreaks/GetUserStreaks", &req)?;
-        Ok(r.msgs(1).into_iter().find(|s| s.uint(1) == STREAK_CHECK_IN).map(|s| (s.uint(2), s.uint(4) == STREAK_ACTIVE)))
+        Ok(r.msgs(1).into_iter().find(|s| s.uint(1) == STREAK_CHECK_IN).map(|s| {
+            let at = s.msg(7).map(|t| t.uint(1) as i64 * 1000).filter(|&t| t > 0);
+            (s.uint(2), s.uint(4) == STREAK_ACTIVE, at)
+        }))
+    }
+
+    /// The daily check-in, exactly as the site sends it on any page load.
+    fn check_in(&self) -> Result<bool, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, MISSION_CHECK_IN);
+        enc_varint(&mut req, 2, REWARD_KARMA);
+        let r = self.call("Missions/CompleteMission", &req)?;
+        Ok(r.msg(1).is_some_and(|m| m.bool(1)))
+    }
+
+    /// The Redeem button for one finished read mission.
+    fn redeem(&self, m: &MissionRow) -> Result<bool, String> {
+        if m.redeemed || m.count < m.required || m.spec_id.is_empty() {
+            return Err("internal check: that mission isn't ready to redeem".into());
+        }
+        let mut id = Vec::new();
+        enc_bytes(&mut id, 1, m.spec_id.as_bytes());
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, MISSION_READ);
+        enc_varint(&mut req, 2, m.reward_type);
+        enc_bytes(&mut req, 3, &id);
+        let r = self.call("Missions/CompleteMission", &req)?;
+        Ok(r.msg(1).is_some_and(|m| m.bool(1)))
     }
 
     fn read_missions(&self) -> Result<Vec<MissionRow>, String> {
@@ -357,6 +397,8 @@ impl Api {
             .filter_map(|p| {
                 let spec = p.msg(1)?;
                 (spec.uint(2) == MISSION_READ).then(|| MissionRow {
+                    spec_id: spec.str(1),
+                    reward_type: spec.uint(3),
                     reward: spec.uint(5),
                     required: spec.uint(4),
                     count: p.uint(2),
@@ -468,6 +510,151 @@ impl Api {
         let prev = r.msg(2).and_then(|b| b.msg(2)).map(|c| c.uint(1));
         Ok(if prev == Some(chapter_id) { Marked::Already } else { Marked::Read })
     }
+}
+
+// ------------------------------------------------------- window-free mode --
+
+/// The login for window-free runs: an access token in memory, renewed from
+/// the refresh token in the keychain. Only when neither works is the reader
+/// window opened (off-screen) to take the login from the site once.
+static TOKEN: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
+
+/// Callers hold the reader lock (WORKER_LOCK): the hand-off opens the window.
+async fn access_token(app: &AppHandle) -> Result<String, String> {
+    let now = now_ms();
+    if let Some((t, exp)) = TOKEN.lock().unwrap().clone() {
+        if exp > now + 10 * 60_000 {
+            return Ok(t);
+        }
+    }
+    if let Some(rt) = crate::creds::get_session() {
+        let res = tauri::async_runtime::spawn_blocking(move || renew(&rt).map(|a| (a, rt))).await.map_err(|e| e.to_string())?;
+        match res {
+            Ok((a, rt)) => {
+                if let Some(new) = a.refresh_token.as_deref().filter(|n| *n != rt) {
+                    let _ = crate::creds::set_session(new);
+                }
+                let exp = now + a.expires_in.unwrap_or(3600) as i64 * 1000;
+                *TOKEN.lock().unwrap() = Some((a.access_token.clone(), exp));
+                return Ok(a.access_token);
+            }
+            // Refused (expired or revoked): take a fresh login below.
+            Err(e) if e.contains("400") || e.contains("401") => crate::creds::clear_session(),
+            Err(e) => return Err(e),
+        }
+    }
+    state::log(app, "info", "Taking your login from the reader window once, for runs without a window");
+    let (t, r) = take_token(app).await?;
+    let lasts = if r.renewed { r.lasts_secs.max(600) } else { 600 };
+    *TOKEN.lock().unwrap() = Some((t.clone(), now + lasts as i64 * 1000));
+    Ok(t)
+}
+
+/// Forget the in-memory login (Sign out).
+pub fn forget_login() {
+    *TOKEN.lock().unwrap() = None;
+}
+
+/// After a failed try, window-free runs wait this long (unix ms) before
+/// trying again, so a signed-out app doesn't open the window twice per check.
+static PAUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Window-free mode is on (Settings, on by default). Off against the e2e
+/// mock site, which has no API.
+pub fn enabled(app: &AppHandle) -> bool {
+    bridge::SITE.as_str() == "https://www.wuxiaworld.com"
+        && state::snapshot(app)["settings"]["directMode"] != false
+        && PAUSED_UNTIL.load(std::sync::atomic::Ordering::SeqCst) <= now_ms()
+}
+
+pub enum LightResult {
+    Done(String),
+    Halted(String),
+}
+
+/// The rewards check without a window: the daily check-in, then every
+/// finished read mission is redeemed. Errors send the caller back to the
+/// window.
+pub async fn light(app: &AppHandle) -> Result<LightResult, String> {
+    let res = async {
+        let token = access_token(app).await?;
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || light_calls(&app2, &Api::new(token)))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    .await;
+    if let Err(e) = &res {
+        if e.contains("not signed in") {
+            // The token was refused: take a fresh one next time.
+            forget_login();
+        }
+        PAUSED_UNTIL.store(now_ms() + 30 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    }
+    res
+}
+
+fn next_reset(now: i64) -> i64 {
+    let day = 86_400_000;
+    (now / day + 1) * day
+}
+
+fn light_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
+    let now = now_ms();
+    let (user, _) = api.my_user()?;
+    let keys0 = api.keys()?;
+    let karma0 = api.karma()?;
+    let mut parts = Vec::new();
+    // Check-in.
+    let (_, mut today, mut at) = api.streak()?.unwrap_or((0, false, None));
+    if !today {
+        if api.check_in()? {
+            parts.push("Checked in".to_string());
+            today = true;
+            at = Some(now_ms());
+        } else if let Some((_, t, a)) = api.streak()? {
+            today = t;
+            at = a.or(at);
+        }
+    }
+    // Redeem finished read missions.
+    let mut missions = api.read_missions()?;
+    let mut redeemed = 0;
+    for m in missions.iter().filter(|m| !m.redeemed && m.count >= m.required) {
+        if api.redeem(m)? {
+            redeemed += 1;
+        }
+    }
+    if redeemed > 0 {
+        missions = api.read_missions()?;
+    }
+    let keys1 = api.keys()?;
+    let karma1 = api.karma()?;
+    if keys1 < keys0 || karma1.iter().any(|(g, v)| karma0.iter().any(|(g0, v0)| g0 == g && v < v0)) {
+        return Ok(LightResult::Halted(format!(
+            "Key balance went from {keys0} to {keys1} (or karma dropped) during a rewards check. Automation is halted so you can check."
+        )));
+    }
+    show_missions(app, &missions, keys1);
+    state::update(app, |d| {
+        let s = &mut d.status;
+        s.logged_in = Some(true);
+        s.user_name = Some(user.clone());
+        let reset = s.reset_at_ms.filter(|&r| r > now).unwrap_or_else(|| next_reset(now));
+        s.reset_at_ms = Some(reset);
+        if today {
+            s.checkin_for_reset = Some(reset);
+            if let Some(a) = at {
+                s.checkin_at_ms = Some(a);
+            }
+        }
+    });
+    if redeemed > 0 {
+        let progress = missions.iter().map(|m| m.count).max().unwrap_or(0);
+        let total = missions.iter().map(|m| m.required).max().unwrap_or(10);
+        parts.push(format!("redeemed {redeemed} · {progress}/{total} chapters"));
+    }
+    Ok(LightResult::Done(if parts.is_empty() { String::new() } else { format!("Rewards check: {}", parts.join(" · ")) }))
 }
 
 // -------------------------------------------------------------- the test --
@@ -910,12 +1097,24 @@ mod tests {
     #[test]
     fn only_allowed_requests_are_sent() {
         let api = Api::new("x".into());
-        for m in ["Unlocks/UnlockItem", "Unlocks/BatchUnlockChapters", "Missions/CompleteMission", "Products/PurchaseProduct", "Users/UpdateUserSettings"] {
+        for m in ["Unlocks/UnlockItem", "Unlocks/BatchUnlockChapters", "Unlocks/UnlockNovelChapters", "Products/PurchaseProduct", "Users/UpdateUserSettings", "Subscriptions/CreateSubscription"] {
             assert!(api.call(m, &[]).unwrap_err().contains("not an allowed request"), "{m}");
         }
         for m in ALLOWED {
-            assert!(!m.contains("Unlock") && !m.contains("Purchase") && !m.contains("Update") && !m.contains("Complete"), "{m}");
+            assert!(!m.contains("Unlock") && !m.contains("Purchase") && !m.contains("Update"), "{m}");
         }
+    }
+
+    #[test]
+    fn redeem_only_finished_missions_and_reset_time() {
+        let api = Api::new("x".into());
+        let m = MissionRow { spec_id: "abc".into(), reward_type: 2, reward: 2, required: 2, count: 1, redeemed: false };
+        assert!(api.redeem(&m).unwrap_err().contains("isn't ready"));
+        let done = MissionRow { redeemed: true, count: 2, ..m.clone() };
+        assert!(api.redeem(&done).unwrap_err().contains("isn't ready"));
+        // 2026-12-20 23:59 UTC -> next reset 2026-12-21 00:00 UTC
+        assert_eq!(next_reset(1_797_811_140_000), 1_797_811_200_000);
+        assert_eq!(next_reset(1_797_811_200_000), 1_797_897_600_000);
     }
 
     fn row(slug: &str, free: bool, owned: bool) -> ChapterRow {

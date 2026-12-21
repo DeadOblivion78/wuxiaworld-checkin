@@ -548,6 +548,7 @@ function renderSettings() {
   $('startMinimizedRow').classList.toggle('hidden', se.appMode !== 'window');
   $('refreshOnStart').checked = se.refreshOnStart !== false;
   $('resetCheck').checked = se.resetCheck !== false;
+  $('directMode').checked = se.directMode !== false;
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
   $('freeSweep').checked = se.freeSweep !== false;
@@ -700,13 +701,14 @@ function readSettingsForm() {
     startMinimized: $('startMinimized').checked,
     refreshOnStart: $('refreshOnStart').checked,
     resetCheck: $('resetCheck').checked,
+    directMode: $('directMode').checked,
     notifications: $('notifications').checked,
     showReader: $('showReader').checked,
     freeSweep: $('freeSweep').checked,
     fillGaps: $('fillGaps').checked,
   };
 }
-for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'startMinimized', 'refreshOnStart', 'resetCheck', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
+for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'startMinimized', 'refreshOnStart', 'resetCheck', 'directMode', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
   const el = $(id);
   el.addEventListener('focus', () => (editingSettings = true));
   el.addEventListener('blur', () => (editingSettings = false));
