@@ -14,9 +14,12 @@
 //!   - Only the requests in `ALLOWED` can be sent. Unlocks, purchases,
 //!     subscriptions, settings changes and mission redeems are not in it.
 //!   - Opening a locked chapter can make the server unlock it, and it picks
-//!     how (free timer, key or karma). So the one chapter read here must be
-//!     owned, unlocked or free in the chapter list, and the account's
-//!     auto-unlock setting must be off.
+//!     how (free timer, key or karma). So the chapter read here must be
+//!     owned, unlocked or free in the chapter list, or (v0.2.26) the locked
+//!     chapter right after the story's position when the API says that
+//!     novel's free chapter is ready, the same thing the reader window does.
+//!     The account's auto-unlock setting must be off, and an unlock by
+//!     anything but the free timer halts automation.
 //!   - Keys and karma are read before and after; any drop halts automation.
 //!   - The token stays in memory for this test only. It's never logged or saved.
 
@@ -454,7 +457,7 @@ impl Api {
         enc_varint(&mut req, 3, REVERSE_FAIL);
         let r = match self.call("Bookmarks/AddBookmark", &req) {
             Ok(r) => r,
-            Err(e) if e.contains("reverse_action") => return Ok(Marked::Behind),
+            Err(e) if e.contains("reverse_action") || e.contains("older than the latest bookmarked") => return Ok(Marked::Behind),
             Err(e) => return Err(e),
         };
         if !r.bool(1) {
@@ -543,7 +546,8 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
     let global_gaps = state::snapshot(app)["settings"]["fillGaps"] == true;
     // Candidates for the read test: stories that read in order first, then
     // ones filling gaps (their site bookmark is often past the next chapter).
-    let mut picks: Vec<(bool, String, ChapterRow)> = Vec::new();
+    // Candidates: (order, story, chapter, uses the free timer).
+    let mut picks: Vec<(u8, String, ChapterRow, bool)> = Vec::new();
     for s in &enabled {
         let (id, name, timer) = match api.novel(&s.slug) {
             Ok(n) => n,
@@ -573,9 +577,11 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
             "info",
             format!("{name}: {} chapters ({free} free, {owned} owned, {} locked); {timer_txt}", list.len(), list.len() - free - owned),
         );
-        if let Some(c) = next_chapter(s, &list) {
+        let free_ready = timer.as_ref().is_some_and(|t| t.wait_completed && t.unlocks_left > 0);
+        if let Some((c, by_timer)) = next_chapter(s, &list, free_ready) {
             let gaps = crate::automation::gap_mode(global_gaps, s, crate::chapters::load(app, &s.slug).as_ref());
-            picks.push((gaps, s.slug.clone(), c));
+            let order = if gaps { 2 } else if by_timer { 1 } else { 0 };
+            picks.push((order, s.slug.clone(), c, by_timer));
         }
     }
 
@@ -592,18 +598,24 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
         return Ok("Read-only checks passed. No owned or free next chapter was found, so the read test was skipped.".into());
     }
     let before = missions.iter().map(|m| m.count).max().unwrap_or(0);
-    let mut done: Option<(String, ChapterRow, Marked)> = None;
+    let mut done: Option<(String, ChapterRow, bool)> = None;
     // At most 3 tries: a story whose site bookmark is already past its next
     // chapter can't move it, so the next story is tried.
-    for (_, slug, ch) in picks.into_iter().take(3) {
-        if !ch.safe() {
-            return Err("internal check: picked a chapter that isn't owned or free".into());
+    for (_, slug, ch, by_timer) in picks.into_iter().take(3) {
+        if !ch.safe() && !by_timer {
+            return Err("internal check: picked a chapter that isn't owned, free or free-timer ready".into());
         }
-        log("info", format!("opening {} through the API ({})", ch.name, if ch.free { "free" } else { "owned" }));
+        let how = if by_timer { "locked, novel's free chapter is ready" } else if ch.free { "free" } else { "owned" };
+        log("info", format!("opening {} through the API ({how})", ch.name));
         let (has_text, unlocked_now) = api.open_chapter(ch.id)?;
         if let Some(m) = unlocked_now {
             let how = if m == UNLOCK_WTU { "the free timer" } else { "a paid method" };
-            log("warn", format!("the server says it unlocked {} just now with {how} (method {m})", ch.name));
+            log(if m == UNLOCK_WTU { "info" } else { "warn" }, format!("the server unlocked {} just now with {how} (method {m})", ch.name));
+            if m != UNLOCK_WTU {
+                let msg = format!("{} was unlocked with something other than the free timer during the direct test. Automation is halted so you can check.", ch.name);
+                state::update(app, |d| d.status.halted = Some(msg.clone()));
+                return Err(msg);
+            }
         }
         if !has_text {
             log("warn", format!("{}: the chapter came back without its text, so it wasn't marked read", ch.name));
@@ -618,7 +630,7 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
         };
         log("info", format!("{}: {what}", ch.name));
         if matches!(marked, Marked::Read | Marked::Already) {
-            done = Some((slug, ch, marked));
+            done = Some((slug, ch, by_timer));
             break;
         }
     }
@@ -639,7 +651,7 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
         state::update(app, |d| d.status.halted = Some(msg.clone()));
         return Err(msg);
     }
-    let Some((slug, ch, _)) = done else {
+    let Some((slug, ch, by_timer)) = done else {
         return Ok(format!(
             "Read-only checks passed. No chapter could be marked as read (see Activity), so read counting is still untested. Mission count {before} → {after}."
         ));
@@ -653,6 +665,9 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
                 s.read_today += 1;
             }
             s.last_read_ms = Some(now_ms());
+            if by_timer {
+                s.note_free_use(now_ms());
+            }
             s.chapter_label = Some(ch.name.clone());
             s.chapter_url = Some(url.clone());
             s.chapter_status = "owned".into();
@@ -675,12 +690,24 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
     ))
 }
 
-/// The chapter the app would read next for this story, if it's owned or free.
-fn next_chapter(s: &state::Story, list: &[ChapterRow]) -> Option<ChapterRow> {
+/// The chapter the app would read next for this story: owned or free, or
+/// (when `free_ready`) the locked chapter right after it, which the site
+/// opens with the novel's free chapter timer. Returns (chapter, uses timer).
+fn next_chapter(s: &state::Story, list: &[ChapterRow], free_ready: bool) -> Option<(ChapterRow, bool)> {
+    if s.auto_unlock_on {
+        return None;
+    }
     let cur = s.chapter_url.as_deref()?.split(['#', '?']).next()?.trim_end_matches('/').rsplit('/').next()?.to_string();
     let i = list.iter().position(|c| c.slug == cur)?;
     let j = if s.parked { i + 1 } else { i };
-    list.get(j).filter(|c| c.safe()).cloned()
+    let c = list.get(j)?;
+    if c.safe() {
+        Some((c.clone(), false))
+    } else if free_ready {
+        Some((c.clone(), true))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -757,10 +784,14 @@ mod tests {
         let mut s: state::Story = serde_json::from_value(serde_json::json!({"slug": "n"})).unwrap();
         s.chapter_url = Some("https://www.wuxiaworld.com/novel/n/c-1".into());
         s.parked = true;
-        assert_eq!(next_chapter(&s, &list).unwrap().slug, "c-2");
+        assert_eq!(next_chapter(&s, &list, false).map(|(c, t)| (c.slug, t)), Some(("c-2".into(), false)));
         s.chapter_url = Some("https://www.wuxiaworld.com/novel/n/c-2".into());
-        assert!(next_chapter(&s, &list).is_none(), "c-3 is locked");
+        assert!(next_chapter(&s, &list, false).is_none(), "c-3 is locked and no free chapter is ready");
+        assert_eq!(next_chapter(&s, &list, true).map(|(c, t)| (c.slug, t)), Some(("c-3".into(), true)));
+        s.auto_unlock_on = true;
+        assert!(next_chapter(&s, &list, true).is_none(), "never with auto-unlock on");
+        s.auto_unlock_on = false;
         s.parked = false;
-        assert_eq!(next_chapter(&s, &list).unwrap().slug, "c-2");
+        assert_eq!(next_chapter(&s, &list, false).map(|(c, t)| (c.slug, t)), Some(("c-2".into(), false)));
     }
 }
