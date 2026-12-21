@@ -573,8 +573,8 @@ pub fn log(app: &AppHandle, level: &str, msg: impl Into<String>) {
     update(app, |d| {
         d.status.log.push(LogEntry { at: now_ms(), level: level.into(), msg });
         let n = d.status.log.len();
-        if n > 80 {
-            d.status.log.drain(0..n - 80);
+        if n > 300 {
+            d.status.log.drain(0..n - 300);
         }
     });
 }
