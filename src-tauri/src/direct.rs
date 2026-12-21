@@ -301,6 +301,7 @@ fn url_decode(s: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct MissionRow {
+    pub reward: u64,
     pub required: u64,
     pub count: u64,
     pub redeemed: bool,
@@ -356,6 +357,7 @@ impl Api {
             .filter_map(|p| {
                 let spec = p.msg(1)?;
                 (spec.uint(2) == MISSION_READ).then(|| MissionRow {
+                    reward: spec.uint(5),
                     required: spec.uint(4),
                     count: p.uint(2),
                     redeemed: p.bool(3),
@@ -470,39 +472,169 @@ impl Api {
 
 // -------------------------------------------------------------- the test --
 
+const IDENTITY: &str = "https://identity.wuxiaworld.com";
+const CLIENT_ID: &str = "wuxiaworld_spa";
+const USER_KEY: &str = "oidc.user:https://identity.wuxiaworld.com:wuxiaworld_spa";
+
+/// What renewing the login showed (v0.2.27 test).
+#[derive(Debug, Default)]
+pub struct Renewal {
+    /// The identity server gave a new access token for the saved refresh token.
+    pub renewed: bool,
+    /// It also gave a different refresh token (the old one is then spent).
+    pub rotated: bool,
+    /// Seconds the new access token lasts.
+    pub lasts_secs: u64,
+    /// After the new tokens were written back, the reader window still
+    /// showed you signed in.
+    pub window_still_signed_in: bool,
+    pub error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct TokenAnswer {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    id_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+}
+
+/// Renews the login with a refresh token, the way the site does
+/// (oidc-client-ts: grant_type=refresh_token for the public SPA client).
+fn renew(refresh_token: &str) -> Result<TokenAnswer, String> {
+    let agent = crate::updater::http_agent(Duration::from_secs(30), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36");
+    let site = bridge::SITE.as_str();
+    let mut res = agent
+        .post(&format!("{IDENTITY}/connect/token"))
+        .header("origin", site)
+        .header("referer", format!("{site}/"))
+        .send_form([("grant_type", "refresh_token"), ("client_id", CLIENT_ID), ("refresh_token", refresh_token)])
+        .map_err(|e| format!("renewing the login: {e}"))?;
+    res.body_mut().read_json::<TokenAnswer>().map_err(|e| format!("renewing the login: {e}"))
+}
+
 /// Signs in through the reader window (off-screen, as usual) and takes the
-/// site's login token from it. The token never leaves memory.
-async fn take_token(app: &AppHandle) -> Result<String, String> {
+/// site's login from it. Then it renews that login once without the window
+/// and writes the new tokens back into the window, so the window and the app
+/// keep the same login (a renewed refresh token can retire the old one). The
+/// tokens never leave memory and are never logged.
+async fn take_token(app: &AppHandle) -> Result<(String, Renewal), String> {
     let url = format!("{}/manage/subscriptions/daily-rewards", *bridge::SITE);
     let win = open_site_window(app, "worker", &url, "Wuxiaworld reader", false, true, true)
         .await
         .map_err(|e| format!("Couldn't open the reader: {e}"))?;
     let mut site = Site::new(win);
     site.wait_load(Duration::from_secs(45)).await;
-    let js = r#"
-const want = 'oidc.user:https://identity.wuxiaworld.com:wuxiaworld_spa';
-for (let i = 0; i < 40; i++) {
+    let read_js = format!(
+        r#"
+const want = {key};
+for (let i = 0; i < 40; i++) {{
   const keys = [want, ...Object.keys(localStorage).filter(k => k.startsWith('oidc.user:'))];
-  for (const k of keys) {
-    try {
-      const u = JSON.parse(localStorage.getItem(k) || 'null');
-      if (u && u.access_token && (!u.expires_at || u.expires_at * 1000 > Date.now() + 120000)) return u.access_token;
-    } catch (_) {}
-  }
+  for (const k of keys) {{
+    try {{
+      const raw = localStorage.getItem(k);
+      const u = JSON.parse(raw || 'null');
+      if (u && u.access_token && (!u.expires_at || u.expires_at * 1000 > Date.now() + 120000)) return {{ key: k, raw }};
+    }} catch (_) {{}}
+  }}
   await new Promise(r => setTimeout(r, 500));
-}
-return null;"#;
-    let tok: Option<String> = site.call(js, Duration::from_secs(40)).await.unwrap_or(None);
+}}
+return null;"#,
+        key = bridge::js_str(USER_KEY)
+    );
+    #[derive(serde::Deserialize)]
+    struct Stored {
+        key: String,
+        raw: String,
+    }
+    let stored: Option<Stored> = site.call(&read_js, Duration::from_secs(40)).await.unwrap_or(None);
+    let Some(stored) = stored else {
+        site.close();
+        return Err("No login token found. Sign in first, then run the test again.".into());
+    };
+    let mut user: serde_json::Value = serde_json::from_str(&stored.raw).map_err(|e| {
+        format!("the saved login isn't readable ({e})")
+    })?;
+    let access = user["access_token"].as_str().unwrap_or_default().to_string();
+    let mut out = Renewal::default();
+    let Some(rt0) = user["refresh_token"].as_str().map(str::to_string) else {
+        out.error = Some("the site keeps no refresh token, so the login can't be renewed without the window".into());
+        site.close();
+        return Ok((access, out));
+    };
+    let answer = tauri::async_runtime::spawn_blocking(move || renew(&rt0).map(|a| (a, rt0)))
+        .await
+        .map_err(|e| e.to_string())?;
+    let (a, rt0) = match answer {
+        Ok(x) => x,
+        Err(e) => {
+            out.error = Some(e);
+            site.close();
+            return Ok((access, out));
+        }
+    };
+    out.renewed = true;
+    out.lasts_secs = a.expires_in.unwrap_or(0);
+    out.rotated = a.refresh_token.as_deref().is_some_and(|r| r != rt0);
+    // Write the new tokens back where the site keeps them, then reload and
+    // check the window is still signed in.
+    user["access_token"] = a.access_token.clone().into();
+    if let Some(r) = &a.refresh_token {
+        user["refresh_token"] = r.clone().into();
+    }
+    if let Some(i) = &a.id_token {
+        user["id_token"] = i.clone().into();
+    }
+    if let Some(e) = a.expires_in {
+        user["expires_at"] = ((now_ms() / 1000) as u64 + e).into();
+    }
+    let write_js = format!(
+        "localStorage.setItem({}, {}); return true;",
+        bridge::js_str(&stored.key),
+        bridge::js_str(&user.to_string())
+    );
+    let wrote: bool = site.call(&write_js, Duration::from_secs(10)).await.unwrap_or(false);
+    if wrote {
+        let _ = site.goto(&url).await;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Login {
+            logged_in: bool,
+        }
+        let st: Option<Login> = site.call("return await __ww.waitLogin(10000)", Duration::from_secs(25)).await.ok();
+        out.window_still_signed_in = st.is_some_and(|l| l.logged_in);
+    } else {
+        out.error = Some("couldn't write the renewed login back to the window".into());
+    }
+    if let Some(r) = &a.refresh_token {
+        // Kept for the window-free mode. Only in the system keychain.
+        let _ = crate::creds::set_session(r);
+    }
     site.close();
-    tok.filter(|t| !t.is_empty()).ok_or_else(|| "No login token found. Sign in first, then run the test again.".into())
+    Ok((a.access_token, out))
 }
 
 /// The test. Writes each finding to the activity log and returns a summary.
 pub async fn run_test(app: &AppHandle) -> Result<String, String> {
     let _guard = crate::automation::WORKER_LOCK.lock().await;
     let log = |level: &str, m: String| state::log(app, level, format!("Direct test: {m}"));
-    log("info", "taking the login token from the reader window".into());
-    let token = take_token(app).await?;
+    log("info", "taking the login from the reader window and renewing it once without the window".into());
+    let (token, r) = take_token(app).await?;
+    match &r.error {
+        Some(e) => log("warn", format!("login renewal: {e}")),
+        None => log(
+            if r.window_still_signed_in { "info" } else { "warn" },
+            format!(
+                "login renewal WORKS (new login lasts {} min); refresh token {}; the reader window {} after the renewed login was written back",
+                r.lasts_secs / 60,
+                if r.rotated { "changes on each renewal" } else { "stays the same" },
+                if r.window_still_signed_in { "is still signed in" } else { "was SIGNED OUT" }
+            ),
+        ),
+    }
     let api = Api::new(token);
     let stories: Vec<state::Story> = {
         let s = state::snapshot(app);
@@ -540,6 +672,7 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
     let keys0 = api.keys()?;
     let karma0 = api.karma()?;
     log("info", format!("keys {keys0}, karma {:?}", karma0.iter().map(|(_, v)| v).collect::<Vec<_>>()));
+    show_missions(app, &missions, keys0);
 
     // 2. Each enabled novel: free timer and chapter list.
     let enabled: Vec<&state::Story> = stories.iter().filter(|s| s.enabled).collect();
@@ -645,6 +778,10 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
     }
     let keys1 = api.keys()?;
     let karma1 = api.karma()?;
+    // Show the fresh mission counts and keys on the dashboard.
+    if let Ok(now) = api.read_missions() {
+        show_missions(app, &now, keys1);
+    }
     let dropped = keys1 < keys0 || karma1.iter().any(|(g, v)| karma0.iter().any(|(g0, v0)| g0 == g && v < v0));
     if dropped {
         let msg = format!("Keys or karma dropped during the direct test (keys {keys0} → {keys1}). Automation is halted so you can check.");
@@ -688,6 +825,28 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
         ch.name,
         if counted { "counted" } else { "did not count" }
     ))
+}
+
+fn show_missions(app: &AppHandle, rows: &[MissionRow], keys: i64) {
+    if rows.is_empty() {
+        return;
+    }
+    state::update(app, |d| {
+        d.status.missions = rows
+            .iter()
+            .map(|m| state::Mission {
+                target: m.required as u32,
+                progress: m.count.min(m.required) as u32,
+                total: m.required as u32,
+                redeemed: m.redeemed,
+                can_redeem: !m.redeemed && m.count >= m.required,
+                reward: m.reward as u32,
+            })
+            .collect();
+        if keys >= 0 {
+            d.status.keys = Some(keys as u64);
+        }
+    });
 }
 
 /// The chapter the app would read next for this story: owned or free, or
@@ -776,6 +935,9 @@ mod tests {
         println!("first: {:?}", list.first());
         assert!(id > 0 && list.len() > 100 && free > 0);
         assert!(api.keys().unwrap_err().contains("not signed in"));
+        let e = renew("not-a-real-token").err().unwrap();
+        println!("renew with a bad token: {e}");
+        assert!(e.contains("400"), "the identity server refuses a bad refresh token");
     }
 
     #[test]

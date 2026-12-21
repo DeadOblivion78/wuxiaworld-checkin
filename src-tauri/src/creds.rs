@@ -43,3 +43,26 @@ pub fn clear() {
     }
     *HAS.lock().unwrap() = Some(false);
 }
+
+/// The site login's refresh token, for runs without a window (v0.2.27).
+/// Only in the keychain, never on disk or in logs.
+const SESSION: &str = "wuxiaworld-session";
+
+fn session_entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(SERVICE, SESSION).ok()
+}
+
+pub fn set_session(refresh_token: &str) -> Result<(), String> {
+    session_entry().ok_or("Keychain unavailable")?.set_password(refresh_token).map_err(|e| e.to_string())
+}
+
+#[allow(dead_code)]
+pub fn get_session() -> Option<String> {
+    session_entry()?.get_password().ok()
+}
+
+pub fn clear_session() {
+    if let Some(e) = session_entry() {
+        let _ = e.delete_credential();
+    }
+}

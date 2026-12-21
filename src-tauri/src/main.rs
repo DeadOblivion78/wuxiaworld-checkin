@@ -1407,6 +1407,7 @@ async fn sign_out(app: AppHandle) -> Result<(), String> {
     let res = win.clear_all_browsing_data().map_err(|e| e.to_string());
     let _ = win.destroy();
     creds::clear();
+    creds::clear_session();
     state::update(&app, |d| {
         d.status.logged_in = Some(false);
         d.status.user_name = None;
