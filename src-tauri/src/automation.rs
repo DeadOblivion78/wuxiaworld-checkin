@@ -137,7 +137,7 @@ enum Freed {
 }
 
 /// A seed for the shuffle that differs on every run.
-fn random_seed() -> u64 {
+pub(crate) fn random_seed() -> u64 {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -146,7 +146,7 @@ fn random_seed() -> u64 {
 }
 
 /// Fisher-Yates shuffle with a small xorshift generator; no extra crate.
-fn shuffle<T>(v: &mut [T], seed: u64) {
+pub(crate) fn shuffle<T>(v: &mut [T], seed: u64) {
     let mut x = seed | 1;
     for i in (1..v.len()).rev() {
         x ^= x << 13;
@@ -976,7 +976,7 @@ fn state_word(s: &str) -> &'static str {
     }
 }
 
-trait TitleOr {
+pub(crate) trait TitleOr {
     fn title_or_slug(&self) -> String;
 }
 impl TitleOr for Story {
@@ -1045,6 +1045,17 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
             Ok(crate::direct::LightResult::Done(m)) => return Outcome::Done(m),
             Ok(crate::direct::LightResult::Halted(m)) => return Outcome::Halted(m),
             Err(e) => state::log(app, "warn", format!("Rewards check without a window failed ({e}); using the window")),
+        }
+    }
+    // v0.2.29: the full run (check in, read for the missions, redeem) also
+    // goes through the API. A failure hands over to the window, which
+    // carries on from the stories' updated places.
+    if mode == Mode::Full && crate::direct::enabled(app) {
+        state::set_phase(app, Some("Checking in"));
+        match crate::direct::full(app).await {
+            Ok(crate::direct::LightResult::Done(m)) => return Outcome::Done(m),
+            Ok(crate::direct::LightResult::Halted(m)) => return Outcome::Halted(m),
+            Err(e) => state::log(app, "warn", format!("Reading without a window failed ({e}); using the window")),
         }
     }
     let (show, dwell, goal) = {
