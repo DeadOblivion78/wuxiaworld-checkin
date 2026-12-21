@@ -1037,6 +1037,16 @@ pub static WORKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 
 pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     let _guard = WORKER_LOCK.lock().await;
+    // Window-free mode (v0.2.28): the rewards check goes straight to the
+    // site's API. If that fails, the window below does it as before.
+    if mode == Mode::Light && crate::direct::enabled(app) {
+        state::set_phase(app, Some("Checking daily rewards"));
+        match crate::direct::light(app).await {
+            Ok(crate::direct::LightResult::Done(m)) => return Outcome::Done(m),
+            Ok(crate::direct::LightResult::Halted(m)) => return Outcome::Halted(m),
+            Err(e) => state::log(app, "warn", format!("Rewards check without a window failed ({e}); using the window")),
+        }
+    }
     let (show, dwell, goal) = {
         let s = state::snapshot(app);
         (

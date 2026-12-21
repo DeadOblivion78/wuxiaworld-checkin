@@ -57,6 +57,10 @@ pub struct Settings {
     /// rewards page (check-in, missions) and show the red reset dot, even
     /// when the "Check every" interval is long. On by default.
     pub reset_check: bool,
+    /// Window-free mode: do what can be done through the site's own API
+    /// instead of the off-screen reader window (v0.2.28: the rewards check,
+    /// check-in and mission redeems). On by default.
+    pub direct_mode: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -84,6 +88,7 @@ impl Default for Settings {
             refresh_on_start: true,
             shuffle: false,
             reset_check: true,
+            direct_mode: true,
             extra: Default::default(),
         }
     }
