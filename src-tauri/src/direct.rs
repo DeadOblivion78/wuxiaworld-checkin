@@ -39,6 +39,10 @@ const ALLOWED: &[&str] = &[
     "Novels/GetNovel",
     "Chapters/GetChapterList",
     "Chapters/GetChapter",
+    // What the site's reader sends when a chapter has been read ("Chapter
+    // marked as read!"). Moves your reading bookmark forward. Always sent
+    // with ReverseAction=Fail, so it never moves the bookmark backward.
+    "Bookmarks/AddBookmark",
 ];
 
 // Enum values from the site's scripts.
@@ -47,6 +51,8 @@ const STREAK_ACTIVE: u64 = 1;
 const MISSION_READ: u64 = 3;
 const VOUCHER_CHAPTERS: u64 = 3;
 const UNLOCK_WTU: u64 = 4;
+const LIST_CURRENT: u64 = 0;
+const REVERSE_FAIL: u64 = 1;
 
 // ------------------------------------------------------------- protobuf --
 
@@ -197,14 +203,18 @@ fn unframe(b: &[u8]) -> Result<(Vec<u8>, Status), String> {
             let text = String::from_utf8_lossy(part);
             let mut code = None;
             let mut message = String::new();
+            let mut extra = Vec::new();
             for line in text.split("\r\n") {
                 if let Some((k, v)) = line.split_once(':') {
                     match k.trim().to_ascii_lowercase().as_str() {
                         "grpc-status" => code = v.trim().parse().ok(),
                         "grpc-message" => message = v.trim().to_string(),
-                        _ => {}
+                        k => extra.push(format!("{k}={}", v.trim())),
                     }
                 }
+            }
+            if !extra.is_empty() {
+                message = format!("{message} [{}]", extra.join(", "));
             }
             if let Some(c) = code {
                 status = Some((c, message));
@@ -252,8 +262,10 @@ impl Api {
             .map_err(|e| format!("{method}: {e}"))?;
         // A "trailers-only" answer puts the status in the headers.
         let head = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let head_status: Option<(u32, String)> =
-            head("grpc-status").and_then(|s| s.parse().ok()).map(|c| (c, head("grpc-message").unwrap_or_default()));
+        let head_status: Option<(u32, String)> = head("grpc-status").and_then(|s| s.parse().ok()).map(|c| {
+            let reason = head("reason").map(|r| format!(" [reason={r}]")).unwrap_or_default();
+            (c, format!("{}{reason}", head("grpc-message").unwrap_or_default()))
+        });
         let body = res.body_mut().with_config().limit(32 * 1024 * 1024).read_to_vec().map_err(|e| format!("{method}: {e}"))?;
         let (data, trailer) = unframe(&body)?;
         match trailer.or(head_status) {
@@ -421,6 +433,38 @@ impl Api {
     }
 }
 
+/// What the reader's "mark as read" answered.
+#[derive(Debug, PartialEq)]
+pub enum Marked {
+    /// The bookmark moved to this chapter.
+    Read,
+    /// The bookmark was already on this chapter.
+    Already,
+    /// The novel's bookmark is pinned to another chapter.
+    Pinned,
+    /// The bookmark is past this chapter (reading an older one).
+    Behind,
+}
+
+impl Api {
+    fn mark_read(&self, chapter_id: u64) -> Result<Marked, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, chapter_id);
+        enc_varint(&mut req, 2, LIST_CURRENT);
+        enc_varint(&mut req, 3, REVERSE_FAIL);
+        let r = match self.call("Bookmarks/AddBookmark", &req) {
+            Ok(r) => r,
+            Err(e) if e.contains("reverse_action") => return Ok(Marked::Behind),
+            Err(e) => return Err(e),
+        };
+        if !r.bool(1) {
+            return Ok(Marked::Pinned);
+        }
+        let prev = r.msg(2).and_then(|b| b.msg(2)).map(|c| c.uint(1));
+        Ok(if prev == Some(chapter_id) { Marked::Already } else { Marked::Read })
+    }
+}
+
 // -------------------------------------------------------------- the test --
 
 /// Signs in through the reader window (off-screen, as usual) and takes the
@@ -496,7 +540,10 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
 
     // 2. Each enabled novel: free timer and chapter list.
     let enabled: Vec<&state::Story> = stories.iter().filter(|s| s.enabled).collect();
-    let mut pick: Option<(String, ChapterRow, Vec<ChapterRow>)> = None;
+    let global_gaps = state::snapshot(app)["settings"]["fillGaps"] == true;
+    // Candidates for the read test: stories that read in order first, then
+    // ones filling gaps (their site bookmark is often past the next chapter).
+    let mut picks: Vec<(bool, String, ChapterRow)> = Vec::new();
     for s in &enabled {
         let (id, name, timer) = match api.novel(&s.slug) {
             Ok(n) => n,
@@ -526,10 +573,9 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
             "info",
             format!("{name}: {} chapters ({free} free, {owned} owned, {} locked); {timer_txt}", list.len(), list.len() - free - owned),
         );
-        if pick.is_none() {
-            if let Some(c) = next_chapter(s, &list) {
-                pick = Some((s.slug.clone(), c, list));
-            }
+        if let Some(c) = next_chapter(s, &list) {
+            let gaps = crate::automation::gap_mode(global_gaps, s, crate::chapters::load(app, &s.slug).as_ref());
+            picks.push((gaps, s.slug.clone(), c));
         }
     }
 
@@ -541,18 +587,40 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
     if auto_unlock {
         return Ok("Read-only checks passed. Skipped the read test because your account's auto-unlock is on (it could spend keys).".into());
     }
-    let Some((slug, ch, _)) = pick else {
+    picks.sort_by_key(|p| p.0);
+    if picks.is_empty() {
         return Ok("Read-only checks passed. No owned or free next chapter was found, so the read test was skipped.".into());
-    };
-    if !ch.safe() {
-        return Err("internal check: picked a chapter that isn't owned or free".into());
     }
     let before = missions.iter().map(|m| m.count).max().unwrap_or(0);
-    log("info", format!("opening {} through the API ({})", ch.name, if ch.free { "free" } else { "owned" }));
-    let (has_text, unlocked_now) = api.open_chapter(ch.id)?;
-    if let Some(m) = unlocked_now {
-        let how = if m == UNLOCK_WTU { "the free timer" } else { "a paid method" };
-        log("warn", format!("the server says it unlocked {} just now with {how} (method {m})", ch.name));
+    let mut done: Option<(String, ChapterRow, Marked)> = None;
+    // At most 3 tries: a story whose site bookmark is already past its next
+    // chapter can't move it, so the next story is tried.
+    for (_, slug, ch) in picks.into_iter().take(3) {
+        if !ch.safe() {
+            return Err("internal check: picked a chapter that isn't owned or free".into());
+        }
+        log("info", format!("opening {} through the API ({})", ch.name, if ch.free { "free" } else { "owned" }));
+        let (has_text, unlocked_now) = api.open_chapter(ch.id)?;
+        if let Some(m) = unlocked_now {
+            let how = if m == UNLOCK_WTU { "the free timer" } else { "a paid method" };
+            log("warn", format!("the server says it unlocked {} just now with {how} (method {m})", ch.name));
+        }
+        if !has_text {
+            log("warn", format!("{}: the chapter came back without its text, so it wasn't marked read", ch.name));
+            continue;
+        }
+        let marked = api.mark_read(ch.id)?;
+        let what = match marked {
+            Marked::Read => "marked as read (bookmark moved to it)",
+            Marked::Already => "was already the bookmarked chapter",
+            Marked::Pinned => "not marked: this novel's bookmark is pinned to another chapter",
+            Marked::Behind => "not marked: the site's bookmark is already past this chapter",
+        };
+        log("info", format!("{}: {what}", ch.name));
+        if matches!(marked, Marked::Read | Marked::Already) {
+            done = Some((slug, ch, marked));
+            break;
+        }
     }
     // Wait a little for the count, then check balances and the missions.
     let mut after = before;
@@ -571,25 +639,28 @@ fn test_calls(app: &AppHandle, api: &Api, stories: &[state::Story]) -> Result<St
         state::update(app, |d| d.status.halted = Some(msg.clone()));
         return Err(msg);
     }
-    let url = format!("{}/novel/{}/{}", *bridge::SITE, slug, ch.slug);
-    if has_text {
-        crate::chapters::mark_owned(app, &slug, &url);
-        state::update(app, |d| {
-            if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
-                if after > before {
-                    s.read_today += 1;
-                }
-                s.last_read_ms = Some(now_ms());
-                s.chapter_label = Some(ch.name.clone());
-                s.chapter_url = Some(url.clone());
-                s.chapter_status = "owned".into();
-                s.parked = true;
-                s.next_locked = false;
-                s.note = None;
-            }
-        });
-    }
+    let Some((slug, ch, _)) = done else {
+        return Ok(format!(
+            "Read-only checks passed. No chapter could be marked as read (see Activity), so read counting is still untested. Mission count {before} → {after}."
+        ));
+    };
     let counted = after > before;
+    let url = format!("{}/novel/{}/{}", *bridge::SITE, slug, ch.slug);
+    crate::chapters::mark_owned(app, &slug, &url);
+    state::update(app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            if counted {
+                s.read_today += 1;
+            }
+            s.last_read_ms = Some(now_ms());
+            s.chapter_label = Some(ch.name.clone());
+            s.chapter_url = Some(url.clone());
+            s.chapter_status = "owned".into();
+            s.parked = true;
+            s.next_locked = false;
+            s.note = None;
+        }
+    });
     log(
         if counted { "info" } else { "warn" },
         format!(
@@ -641,6 +712,13 @@ mod tests {
         let (data, st) = unframe(&b).unwrap();
         assert_eq!(data, vec![8, 1]);
         assert_eq!(st, Some((0, String::new())));
+        let mut b = Vec::new();
+        let t = b"grpc-status:9\r\ngrpc-message:x\r\nreason:reverse_action\r\n";
+        b.push(0x80);
+        b.extend_from_slice(&(t.len() as u32).to_be_bytes());
+        b.extend_from_slice(t);
+        let (_, st) = unframe(&b).unwrap();
+        assert!(st.unwrap().1.contains("reason=reverse_action"));
     }
 
     #[test]
@@ -650,7 +728,7 @@ mod tests {
             assert!(api.call(m, &[]).unwrap_err().contains("not an allowed request"), "{m}");
         }
         for m in ALLOWED {
-            assert!(!m.contains("Unlock") && !m.contains("Purchase") && !m.contains("Update"), "{m}");
+            assert!(!m.contains("Unlock") && !m.contains("Purchase") && !m.contains("Update") && !m.contains("Complete"), "{m}");
         }
     }
 

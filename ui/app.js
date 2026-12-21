@@ -568,13 +568,38 @@ function renderSettings() {
   $('updateText').textContent = S.status.updateAvailable ? `v${S.status.updateAvailable} available` : `You have v${S.version}`;
 }
 
+// One heading per day ("Today", "Yesterday", or the date), then each entry
+// with its date and time.
+function dayLabel(ms) {
+  const d = new Date(ms);
+  const key = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  const today = new Date();
+  const yest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const date = d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  if (key(d) === key(today)) return `Today · ${date}`;
+  if (key(d) === key(yest)) return `Yesterday · ${date}`;
+  return date;
+}
+function fmtStamp(ms) {
+  const d = new Date(ms);
+  return `${d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+}
 function renderLog(log) {
   const ul = $('log');
   ul.innerHTML = '';
+  let day = null;
   for (const e of [...log].reverse()) {
+    const label = dayLabel(e.at);
+    if (label !== day) {
+      day = label;
+      const h = document.createElement('li');
+      h.className = 'day';
+      h.textContent = label;
+      ul.append(h);
+    }
     const li = document.createElement('li');
     const t = document.createElement('time');
-    t.textContent = fmtTime(e.at);
+    t.textContent = fmtStamp(e.at);
     t.title = new Date(e.at).toLocaleString();
     const m = document.createElement('span');
     m.className = e.level;
