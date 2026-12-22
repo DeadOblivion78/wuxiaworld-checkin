@@ -712,6 +712,17 @@ fn should_run(d: &state::Persisted, now: i64) -> bool {
     now >= s.next_attempt_ms.unwrap_or(0)
 }
 
+/// When the scheduler should wake for the next try at today's missions, so a
+/// free chapter is used soon after its countdown ends even when the "Check
+/// every" interval is long. Only a time still ahead and before the reset:
+/// one that has passed waits for the regular tick (so a run that keeps
+/// failing can't loop), and the new day keeps to its own schedule.
+fn attempt_wake_at(d: &state::Persisted, now: i64) -> Option<i64> {
+    let t = d.status.next_attempt_ms?;
+    let reset = d.status.reset_at_ms?;
+    (t > now && t < reset && should_run(d, t)).then_some(t)
+}
+
 /// Once a day, re-read every story's chapter list (free / owned / locked)
 /// in the background. At most every 6 hours, so a page that can't be read
 /// doesn't cause a loop.
@@ -910,17 +921,21 @@ async fn scheduler(app: AppHandle) {
     loop {
         let st = app.state::<AppState>();
         let interval = st.data.lock().unwrap().settings.interval();
-        // Woken early, at the daily reset, only for the post-reset rewards check.
+        // Woken early, at the daily reset, only for the post-reset rewards
+        // check, or when a free chapter the missions still need is due.
         let mut reset_tick = false;
         if !first {
             state::update(&app, |d| d.status.next_tick_ms = Some(now_ms() + interval.as_millis() as i64));
-            let until_reset = {
+            let (until_reset, until_attempt) = {
                 let d = st.data.lock().unwrap();
-                reset_check_at(&d).map(|t| Duration::from_millis((t - now_ms()).max(0) as u64))
+                let now = now_ms();
+                let until = |t: i64| Duration::from_millis((t - now).max(0) as u64);
+                (reset_check_at(&d).map(until), attempt_wake_at(&d, now).map(until))
             };
-            let early = until_reset.filter(|&u| u < interval);
+            let regular = until_attempt.map_or(interval, |u| u.min(interval));
+            let early = until_reset.filter(|&u| u < regular);
             tokio::select! {
-                _ = tokio::time::sleep(early.unwrap_or(interval)) => reset_tick = early.is_some(),
+                _ = tokio::time::sleep(early.unwrap_or(regular)) => reset_tick = early.is_some(),
                 _ = st.wake.notified() => {}
             }
         }
@@ -1661,6 +1676,34 @@ mod tests {
     /// app and in the e2e config, or its probes time out.
     /// Every webview window must start with the same browser flags: WebView2
     /// refuses (an empty window) one whose flags differ from the others'.
+    #[test]
+    fn wakes_for_the_next_free_chapter() {
+        let (min, now) = (60_000, 100 * 86_400_000);
+        let mut d = state::Persisted {
+            stories: vec![Story { slug: "a".into(), enabled: true, free_at_ms: Some(now + 7 * min), ..Default::default() }],
+            ..Default::default()
+        };
+        d.status.logged_in = Some(true);
+        d.status.reset_at_ms = Some(now + 600 * min);
+        d.status.checkin_for_reset = d.status.reset_at_ms;
+        d.status.missions = vec![Default::default()];
+        // 90 s after the countdown, however long "Check every" is.
+        d.status.next_attempt_ms = next_attempt(&d, now);
+        let t = now + 7 * min + 90_000;
+        assert_eq!(attempt_wake_at(&d, now), Some(t));
+        // A time that has passed waits for the regular tick: no loop.
+        assert_eq!(attempt_wake_at(&d, t), None);
+        // Not while paused.
+        d.settings.paused = true;
+        assert_eq!(attempt_wake_at(&d, now), None);
+        d.settings.paused = false;
+        // Nothing to wake for once every mission is redeemed.
+        d.status.missions[0].redeemed = true;
+        assert_eq!(attempt_wake_at(&d, now), None);
+        d.status.next_attempt_ms = next_attempt(&d, now);
+        assert_eq!(attempt_wake_at(&d, now), None);
+    }
+
     #[test]
     fn daily_read_takes_only_the_novels_that_are_due() {
         let (h, now) = (3_600_000, 100 * 86_400_000);
