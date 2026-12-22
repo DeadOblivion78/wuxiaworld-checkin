@@ -15,6 +15,7 @@ WAIT="${WAIT:-300}"
 node e2e/parse-items.mjs
 node e2e/story-view.mjs
 node e2e/run-plan.mjs
+node e2e/log-view.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
@@ -399,14 +400,15 @@ console.log("PASS (deep scan skips nothing)");
 ' "$DATA/state.json"
 
 # Ninth run: Shuffle on. Same novels as run 1; the order is random, but the
-# rules hold: check in, 10 chapters, every mission redeemed, nothing spent.
+# rules hold: check in, 10 chapters, every mission redeemed, nothing spent. The
+# last novel is a favorite, so it's read first. Activity ties the run together.
 kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false,"shuffle":true},
  "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},
   {"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3","freeReady":true,"freeAvailable":2},
-  {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
+  {"slug":"immortality-simulator","enabled":true,"favorite":true,"freeReady":true,"freeAvailable":2}]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock9.log 2>&1 & MOCK=$!
 WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
@@ -425,8 +427,12 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   if (s.progress < 10) fail.push(`only ${s.progress} chapters read`);
   if (!(s.redeemed[2] && s.redeemed[5] && s.redeemed[10])) fail.push("missions not all redeemed");
   if (!d.status.lastResult || !d.status.lastResult.startsWith("Checked in")) fail.push(`app result: ${d.status.lastResult}`);
-  const note = d.status.log.find((l) => /Shuffle on: this run.s order is/.test(l.msg));
-  if (!note) fail.push("no shuffle note");
+  const note = d.status.log.find((l) => /Shuffle on, favorites first: this run.s order is Immortality Simulator, /.test(l.msg));
+  if (!note) fail.push("no shuffle note with the favorite first");
+  const firstRead = s.events.find((e) => /^read /.test(e));
+  if (!/immortality-simulator/.test(firstRead || "")) fail.push(`first read: ${firstRead}`);
+  const end = d.status.log.find((l) => l.end && l.kind === "Run");
+  if (!end || !note || note.run !== end.run || !d.status.log.some((l) => /^Read /.test(l.msg) && l.run === end.run)) fail.push("the run is not one group in Activity");
   if (d.settings.shuffle !== true) fail.push("shuffle setting not kept");
   console.log("app (shuffle):", d.status.lastResult, "|", note && note.msg);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }

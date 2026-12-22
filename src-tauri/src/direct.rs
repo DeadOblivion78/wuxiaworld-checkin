@@ -968,10 +968,10 @@ impl Reader<'_> {
             .filter(|s| s.enabled)
             .collect();
         let fill_gaps = snap["settings"]["fillGaps"] != false;
-        if snap["settings"]["shuffle"] == true && stories.len() > 1 {
-            crate::automation::shuffle(&mut stories, crate::automation::random_seed());
-            let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
-            self.log(format!("Shuffle on: this run's order is {}", order.join(", ")));
+        if snap["settings"]["shuffle"] == true {
+            if let Some(note) = crate::automation::shuffle_stories(&mut stories) {
+                self.log(note);
+            }
         }
         let mut total_read = 0;
         let mut touched: Vec<String> = Vec::new();

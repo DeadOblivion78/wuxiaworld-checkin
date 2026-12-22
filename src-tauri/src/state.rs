@@ -171,6 +171,9 @@ pub struct Story {
     /// Ten are enough: a run never reads more than that from one novel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upcoming: Option<String>,
+    /// A favorite: read before the other novels, also with Shuffle on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     /// Ticked for Refresh, Full scan and Deep scan (Settings::scan_selected).
     pub scan_pick: bool,
     /// Fill the gaps for this novel: None follows the default (on when the
@@ -260,6 +263,16 @@ pub struct LogEntry {
     pub at: i64,
     pub level: String,
     pub msg: String,
+    /// The run, scan or rewards check that wrote this line: when it started
+    /// (unix ms), which also tells them apart. Activity shows each as one line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<i64>,
+    /// What it was: "Run", "Refresh", "Deep scan", ...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Its closing line, with the result.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub end: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -402,6 +415,24 @@ impl Story {
 }
 
 impl Persisted {
+    /// The novels in the order they're read: favorites first, each part in
+    /// the saved list order.
+    pub fn reading_order(&self) -> Vec<&Story> {
+        let mut v: Vec<&Story> = self.stories.iter().collect();
+        v.sort_by_key(|s| !s.favorite);
+        v
+    }
+    /// Move a novel one place up or down among the favorites, or among the
+    /// rest, so what's shown moves by one row.
+    pub fn move_story(&mut self, slug: &str, up: bool) {
+        let Some(i) = self.stories.iter().position(|s| s.slug == slug) else { return };
+        let fav = self.stories[i].favorite;
+        let same = |j: &usize| self.stories[*j].favorite == fav;
+        let j = if up { (0..i).rev().find(same) } else { (i + 1..self.stories.len()).find(same) };
+        if let Some(j) = j {
+            self.stories.swap(i, j);
+        }
+    }
     /// Today's count is at the 2 / 5 / 10 picked beside Run now.
     pub fn pick_reached(&self) -> bool {
         let m = &self.status.missions;
@@ -635,12 +666,13 @@ pub fn update<R>(app: &AppHandle, f: impl FnOnce(&mut Persisted) -> R) -> R {
     r
 }
 
+/// What the UI and the runs see. The stories come in reading order.
 pub fn snapshot(app: &AppHandle) -> serde_json::Value {
     let st = app.state::<AppState>();
     let d = st.data.lock().unwrap();
     serde_json::json!({
         "settings": d.settings,
-        "stories": d.stories,
+        "stories": d.reading_order(),
         "status": d.status,
         "now": now_ms(),
         "freeTotal": d.free_total(now_ms()),
@@ -663,10 +695,39 @@ pub fn emit(app: &AppHandle) {
     }
 }
 
+/// The run whose lines are being written now (start, kind).
+static LOG_RUN: Mutex<Option<(i64, String)>> = Mutex::new(None);
+
+/// While this lives, Activity lines belong to one run. Only the scheduler
+/// starts runs, one at a time.
+pub struct LogRun;
+
+impl LogRun {
+    pub fn start(kind: &str) -> Self {
+        *LOG_RUN.lock().unwrap() = Some((now_ms(), kind.into()));
+        LogRun
+    }
+}
+
+impl Drop for LogRun {
+    fn drop(&mut self) {
+        *LOG_RUN.lock().unwrap() = None;
+    }
+}
+
 pub fn log(app: &AppHandle, level: &str, msg: impl Into<String>) {
-    let msg = msg.into();
+    push_log(app, level, msg.into(), false);
+}
+
+/// The closing line of the current run: Activity shows it for the whole run.
+pub fn log_end(app: &AppHandle, level: &str, msg: impl Into<String>) {
+    push_log(app, level, msg.into(), true);
+}
+
+fn push_log(app: &AppHandle, level: &str, msg: String, end: bool) {
+    let (run, kind) = LOG_RUN.lock().unwrap().clone().unzip();
     update(app, |d| {
-        d.status.log.push(LogEntry { at: now_ms(), level: level.into(), msg });
+        d.status.log.push(LogEntry { at: now_ms(), level: level.into(), msg, end: end && run.is_some(), run, kind });
         let n = d.status.log.len();
         if n > 300 {
             d.status.log.drain(0..n - 300);
@@ -726,6 +787,27 @@ mod tests {
         assert_eq!(Settings::default().read_up_to, 10);
         // A file saved before the picker existed reads all 10.
         assert_eq!(serde_json::from_str::<Settings>(r#"{"chapterGoal":3}"#).unwrap().read_up_to, 10);
+    }
+
+    #[test]
+    fn favorites_are_read_first_and_move_among_themselves() {
+        let story = |slug: &str, favorite| Story { slug: slug.into(), favorite, ..Default::default() };
+        let mut d = Persisted { stories: vec![story("a", false), story("F", true), story("b", false), story("G", true)], ..Default::default() };
+        let order = |d: &Persisted| d.reading_order().iter().map(|s| s.slug.as_str()).collect::<String>();
+        assert_eq!(order(&d), "FGab");
+        d.move_story("G", true);
+        assert_eq!(order(&d), "GFab");
+        d.move_story("b", true);
+        assert_eq!(order(&d), "GFba");
+        // Already first of its part: nothing moves.
+        d.move_story("b", true);
+        d.move_story("G", true);
+        assert_eq!(order(&d), "GFba");
+        d.move_story("G", false);
+        assert_eq!(order(&d), "FGba");
+        // Unstarred, a novel goes back to its place in the list.
+        d.stories.iter_mut().for_each(|s| s.favorite = false);
+        assert_eq!(order(&d).len(), 4);
     }
 
     #[test]

@@ -68,7 +68,11 @@ function runPlan(snap, now) {
   p.none = !on.length;
   p.unknown = on.filter((s) => s.upcoming == null && !s.complete).length;
   const fill = se.fillGaps !== false;
-  const all = on.map((s) => novelPlan(s, need, now, fill)).reduce((n, x) => n + x.owned + x.unlocked, 0);
+  const each = on.map((s) => { const x = novelPlan(s, need, now, fill); return x.owned + x.unlocked; });
+  const all = each.reduce((a, b) => a + b, 0);
+  // The snapshot lists favorites first. Shuffle leaves them there.
+  const favs = on.filter((s) => s.favorite).length;
+  p.fromFavorites = each.slice(0, favs).reduce((a, b) => a + b, 0);
   let left = need;
   for (const s of on) {
     const x = novelPlan(s, left, now, fill);
@@ -81,7 +85,7 @@ function runPlan(snap, now) {
   p.can = need - left;
   p.reach = progress + p.can;
   // Shuffled, and more to read than needed: which novels it takes is chance.
-  p.exact = !(se.shuffle && on.length > 1 && all > need);
+  p.exact = !(se.shuffle && on.length - favs > 1 && all > need && p.fromFavorites < need);
   if (left > 0) {
     const t = on
       .filter((s) => !s.complete && !s.autoUnlockOn && !freeNowCount(s, now) && s.freeAtMs > now && !(fill && s.fillGaps !== false && s.gapPaused))
@@ -103,7 +107,7 @@ function planText(snap, now, fmtTime) {
   if (p.done) return { text: 'All missions done. Nothing to read until the reset.', title: '', kind: 'done' };
   if (p.progress >= p.goal) return { text: p.goal < Math.max(...missionTargets(st)) ? `Already at ${p.progress} today. Pick a higher number to read more.` : 'All chapters read for today. The rewards are redeemed on the next check.', title: '', kind: 'done' };
   if (p.none) return { text: 'No novels are switched on.', title: '', kind: 'short' };
-  const bits = [p.progress && `${p.progress} read`, ...(p.exact ? parts(p) : ['novels picked by Shuffle'])].filter(Boolean);
+  const bits = [p.progress && `${p.progress} read`, ...(p.exact ? parts(p) : [p.fromFavorites ? `${p.fromFavorites} from favorites, the rest picked by Shuffle` : 'novels picked by Shuffle'])].filter(Boolean);
   let text = `${p.reach} of ${p.goal} possible${bits.length ? `: ${bits.join(', ')}` : ''}`;
   if (p.reach < p.goal && p.next != null) text += ` · next free ${p.nextToday ? fmtTime(p.next) : 'after the reset'}`;
   if (p.reach < p.goal && p.unknown) text += ` · ${plural(p.unknown, 'novel')} not read yet, click Refresh`;

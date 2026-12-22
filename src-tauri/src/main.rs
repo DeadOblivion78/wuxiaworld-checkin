@@ -749,7 +749,11 @@ static LAST_LIGHT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::
 
 /// Runs the light check. It writes to Activity only when it did something
 /// (a check-in confirmed, a mission redeemed) or the tripwire fired.
-async fn do_light(app: &AppHandle) {
+async fn do_light(app: &AppHandle, reset: bool) {
+    let _lines = state::LogRun::start(if reset { "Daily reset" } else { "Rewards check" });
+    if reset {
+        state::log(app, "info", "Daily reset: checking the daily rewards page");
+    }
     LAST_LIGHT.store(now_ms(), Ordering::SeqCst);
     state::update(app, |d| {
         d.status.running = true;
@@ -771,13 +775,13 @@ async fn do_light(app: &AppHandle) {
         }
     });
     match outcome {
-        Outcome::Done(m) if !m.is_empty() => state::log(app, "info", m),
+        Outcome::Done(m) if !m.is_empty() => state::log_end(app, "info", m),
         Outcome::Halted(m) => {
-            state::log(app, "error", m.clone());
+            state::log_end(app, "error", m.clone());
             notify(app, "Automation halted", &m);
         }
         Outcome::NeedsLogin => {
-            state::log(app, "warn", SIGN_IN_NEEDED);
+            state::log_end(app, "warn", SIGN_IN_NEEDED);
             notify(app, "Sign in needed", SIGN_IN_NEEDED);
         }
         _ => {}
@@ -788,7 +792,8 @@ const SIGN_IN_NEEDED: &str = "Open the tray popup and sign in to Wuxiaworld so t
 
 /// A run in its own task: if anything in it fails badly, the run ends with
 /// a note in Activity and the app carries on.
-async fn do_run_guarded(app: &AppHandle, mode: Mode) {
+async fn do_run_guarded(app: &AppHandle, mode: Mode, kind: &str) {
+    let _lines = state::LogRun::start(kind);
     let app2 = app.clone();
     let res = tauri::async_runtime::spawn(async move { do_run(&app2, mode).await }).await;
     if res.is_err() {
@@ -801,7 +806,7 @@ async fn do_run_guarded(app: &AppHandle, mode: Mode) {
             d.status.running = false;
             d.status.phase = None;
         });
-        state::log(app, "error", "A run stopped because of an internal error.");
+        state::log_end(app, "error", "A run stopped because of an internal error.");
     }
 }
 
@@ -822,7 +827,7 @@ async fn do_run(app: &AppHandle, mode: Mode) {
         ),
         Outcome::Halted(m) => ("Automation halted", m.clone(), "error"),
     };
-    state::log(app, level, body.clone());
+    state::log_end(app, level, body.clone());
     let notify_it = state::update(app, |d| {
         d.status.running = false;
         d.status.phase = None;
@@ -919,8 +924,7 @@ async fn scheduler(app: AppHandle) {
             });
             if reset_tick || !(go || scan) {
                 if can {
-                    state::log(&app, "info", "Daily reset: checking the daily rewards page");
-                    do_light(&app).await;
+                    do_light(&app, true).await;
                 }
                 // The reset wake does only this.
                 if reset_tick && !go && !scan {
@@ -931,13 +935,18 @@ async fn scheduler(app: AppHandle) {
         // A Refresh someone asked for goes first and only reads novel pages;
         // a run the user started follows right after.
         if scan {
-            do_run_guarded(&app, Mode::Scan).await;
+            let kind = match (st.deep_scan.load(Ordering::SeqCst), st.full_scan.load(Ordering::SeqCst)) {
+                (true, _) => "Deep scan",
+                (_, true) => "Full scan",
+                _ => "Refresh",
+            };
+            do_run_guarded(&app, Mode::Scan, kind).await;
             *st.scan_now.lock().unwrap() = None;
             st.full_scan.store(false, Ordering::SeqCst);
             st.deep_scan.store(false, Ordering::SeqCst);
         }
         if go {
-            do_run_guarded(&app, Mode::Full).await;
+            do_run_guarded(&app, Mode::Full, "Run").await;
         }
         // Right after launch the chapter-list check waits for the next tick
         // when the user chose not to refresh on start.
@@ -949,7 +958,7 @@ async fn scheduler(app: AppHandle) {
         if daily {
             *st.scan_now.lock().unwrap() = Some(due);
             state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
-            do_run_guarded(&app, Mode::Scan).await;
+            do_run_guarded(&app, Mode::Scan, "Daily refresh").await;
             *st.scan_now.lock().unwrap() = None;
         }
         // Nothing heavier ran on this tick: the light check reads only the
@@ -960,7 +969,7 @@ async fn scheduler(app: AppHandle) {
             light_due(&d, now_ms(), LAST_LIGHT.load(Ordering::SeqCst))
         };
         if light {
-            do_light(&app).await;
+            do_light(&app, false).await;
         }
     }
 }
@@ -1267,14 +1276,7 @@ fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, 
 
 #[tauri::command]
 fn move_story(app: AppHandle, slug: String, up: bool) {
-    state::update(&app, |d| {
-        if let Some(i) = d.stories.iter().position(|s| s.slug == slug) {
-            let j = if up { i.checked_sub(1) } else { (i + 1 < d.stories.len()).then_some(i + 1) };
-            if let Some(j) = j {
-                d.stories.swap(i, j);
-            }
-        }
-    });
+    state::update(&app, |d| d.move_story(&slug, up));
 }
 
 #[tauri::command]
@@ -1298,6 +1300,16 @@ fn full_scan_stories(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn deep_scan_stories(app: AppHandle) -> Result<(), String> {
     app.state::<AppState>().request_scan(true, true)
+}
+
+/// Star or unstar a novel: favorites are read first.
+#[tauri::command]
+fn set_story_favorite(app: AppHandle, slug: String, on: bool) {
+    state::update(&app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            s.favorite = on;
+        }
+    });
 }
 
 /// Tick or untick a novel for Refresh, Full scan and Deep scan.
@@ -1581,6 +1593,7 @@ fn main() {
             full_scan_stories,
             deep_scan_stories,
             set_story_scan,
+            set_story_favorite,
             test_direct,
             open_story,
             clear_halt,
@@ -1766,7 +1779,7 @@ mod data_tests {
         // A full run is the only thing that reads, and only the user's click
         // asks for one.
         let src = include_str!("main.rs").split("mod tests").next().unwrap();
-        assert_eq!(src.matches("Mode::Full).await").count(), 1);
+        assert_eq!(src.matches("do_run_guarded(&app, Mode::Full").count(), 1);
         assert_eq!(src.matches(".request_run()").count(), 1);
         assert!(src.contains("fn run_now(app: AppHandle) {\n    app.state::<AppState>().request_run();"));
     }

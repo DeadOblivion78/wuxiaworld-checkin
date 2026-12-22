@@ -53,6 +53,10 @@ const cases = [
   // Shuffle: the novels are only known when everything gets read anyway.
   [[[owned(6), { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: novels picked by Shuffle'],
   [[[owned(6), { ...owned(0), ...free(2) }], { se: { shuffle: true } }], '8 of 10 possible: 6 owned chapters, 2 free unlocks'],
+  // Favorites come first and aren't shuffled.
+  [[[{ favorite: true, ...owned(6) }, owned(6), owned(6)], { se: { shuffle: true } }], '10 of 10 possible: 6 from favorites, the rest picked by Shuffle'],
+  [[[{ favorite: true, ...owned(10) }, owned(6), owned(6)], { se: { shuffle: true } }], '10 of 10 possible: 10 owned chapters'],
+  [[[{ favorite: true, ...owned(6) }, owned(6)], { se: { shuffle: true } }], '10 of 10 possible: 10 owned chapters'],
   // Nothing while running or signed out.
   [[[owned(6)], { st: { running: true } }], ''],
   [[[owned(6)], { st: { loggedIn: false } }], ''],

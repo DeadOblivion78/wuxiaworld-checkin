@@ -379,6 +379,11 @@ function renderStories(stories) {
     tt.textContent = s.title || s.slug;
     tt.title = `Open ${s.chapterLabel || s.title || s.slug} in your browser`;
     tt.onclick = () => call('open_story', { slug: s.slug });
+    const fav = li.querySelector('.s-fav');
+    fav.classList.toggle('on', !!s.favorite);
+    fav.setAttribute('aria-pressed', !!s.favorite);
+    fav.title = s.favorite ? 'Favorite: read before the other novels, also with Shuffle on. Click to remove' : 'Make this a favorite: read before the other novels, also with Shuffle on';
+    fav.onclick = () => call('set_story_favorite', { slug: s.slug, on: !s.favorite });
     // Chapter counts and where you are in the novel.
     const sh = shares(s);
     const total = s.totalChapters;
@@ -463,8 +468,9 @@ function renderStories(stories) {
     en.checked = !!s.enabled;
     en.onchange = () => call('set_story_enabled', { slug: s.slug, enabled: en.checked });
     const up = li.querySelector('.s-up');
-    up.disabled = !inOrder || i === 0;
-    up.title = inOrder ? 'Move up' : 'To move novels, sort by Reading order and clear the search and filter';
+    const top = i === 0 || !!shown[i - 1].favorite !== !!s.favorite;
+    up.disabled = !inOrder || top;
+    up.title = inOrder ? (top && i ? 'Already first after the favorites' : 'Move up') : 'To move novels, sort by Reading order and clear the search and filter';
     up.onclick = () => call('move_story', { slug: s.slug, up: true });
     li.querySelector('.s-remove').onclick = () => call('remove_story', { slug: s.slug });
     ul.append(li);
@@ -672,28 +678,57 @@ function fmtStamp(ms) {
   const d = new Date(ms);
   return `${d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })} ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
+const openRuns = new Set(); // runs opened in Activity
+let logKey = '';
 function renderLog(log) {
+  const last = log[log.length - 1];
+  // Redrawn only when something changed, so a hover or focus isn't lost.
+  const key = [log.length, last && last.at, last && last.msg, S.status.running, dayLabel(now()), [...openRuns]].join('|');
+  if (key === logKey) return;
+  logKey = key;
   const ul = $('log');
+  const focused = document.activeElement && document.activeElement.dataset.run;
   ul.innerHTML = '';
+  const make = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
+  const stamp = (at) => Object.assign(make('time', '', fmtStamp(at)), { title: new Date(at).toLocaleString() });
   let day = null;
-  for (const e of [...log].reverse()) {
-    const label = dayLabel(e.at);
+  for (const it of logItems(log, S.status)) {
+    const label = dayLabel(it.at);
     if (label !== day) {
       day = label;
-      const h = document.createElement('li');
-      h.className = 'day';
-      h.textContent = label;
-      ul.append(h);
+      ul.append(make('li', 'day', label));
     }
-    const li = document.createElement('li');
-    const t = document.createElement('time');
-    t.textContent = fmtStamp(e.at);
-    t.title = new Date(e.at).toLocaleString();
-    const m = document.createElement('span');
-    m.className = e.level;
-    m.textContent = e.msg;
-    li.append(t, m);
+    const li = make('li', it.kind ? 'run' : '');
+    const head = make(it.lines.length ? 'button' : 'span', `head ${it.level}`);
+    if (it.title) head.title = it.title;
+    if (it.kind) head.append(make('b', '', it.kind), ' · ');
+    head.append(it.text);
+    const box = make('div', 'entry');
+    box.append(head);
+    const open = openRuns.has(it.run);
+    if (it.lines.length) {
+      head.type = 'button';
+      head.dataset.run = it.run;
+      head.setAttribute('aria-expanded', open);
+      head.onclick = () => {
+        if (!openRuns.delete(it.run)) openRuns.add(it.run);
+        renderLog(S.status.log || []);
+      };
+    }
+    const lines = open ? it.lines : it.alerts || [];
+    if (lines.length) {
+      const sub = make('ul', 'sub');
+      if (!open && it.more) sub.append(make('li', 'warn', `${it.more} earlier warning${it.more === 1 ? '' : 's'}`));
+      for (const e of lines) {
+        const l = make('li', e.level, e.msg);
+        l.title = new Date(e.at).toLocaleTimeString();
+        sub.append(l);
+      }
+      box.append(sub);
+    }
+    li.append(stamp(it.at), box);
     ul.append(li);
+    if (focused && focused === String(it.run)) head.focus({ preventScroll: true });
   }
   if (!log.length) ul.innerHTML = '<li><span></span><span class="muted">Nothing yet.</span></li>';
 }
@@ -781,7 +816,7 @@ $('searchInput').onkeydown = (e) => {
 };
 $('shuffleBtn').onclick = () => {
   const on = !S.settings.shuffle;
-  saveSettings({ shuffle: on }).then(() => flash(on ? 'Shuffle on: novels are picked in a random order each run' : 'Shuffle off: novels are read top to bottom', 'warn'));
+  saveSettings({ shuffle: on }).then(() => flash(on ? (S.stories.some((s) => s.favorite) ? 'Shuffle on: favorites are read first, then the other novels in a random order' : 'Shuffle on: novels are picked in a random order each run') : 'Shuffle off: novels are read top to bottom', 'warn'));
 };
 $('importBtn').onclick = async () => {
   $('importBtn').disabled = true;

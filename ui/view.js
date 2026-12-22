@@ -16,6 +16,7 @@ const SORTS = {
 // Filter choices: key -> [label, test, group].
 const FILTERS = {
   all: ['All novels', () => true, ''],
+  fav: ['Favorites', (s) => !!s.favorite, 'Status'],
   ready: ['Free chapter ready', (s, now) => freeNow(s, now), 'Status'],
   waiting: ['Waiting for free chapter', (s, now) => !freeNow(s, now) && !!s.freeAtMs, 'Status'],
   gaps: ['Has gaps', (s) => (s.gaps || 0) > 0, 'Status'],
