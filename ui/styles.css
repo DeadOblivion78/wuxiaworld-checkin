@@ -284,12 +284,17 @@ input:focus, select:focus { border-color: var(--accent); }
   .links { padding: 6px 14px 0; }
   .cols.wide-only, .story { display: grid !important; grid-template-columns: minmax(260px, 1.25fr) minmax(220px, 1.6fr) 74px 62px 200px 64px 70px; grid-template-areas: none; column-gap: 14px; align-items: center; }
   .story > * { grid-area: auto; grid-row: 1; }
-  .cols { padding: 8px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); }
-  .stories { flex: 1; overflow-y: auto; gap: 0; align-content: stretch; grid-auto-rows: minmax(min-content, auto); }
-  .story { grid-template-rows: minmax(49px, auto); border-radius: 0; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 7px 14px; }
+  .cols { padding: 8px 22px 8px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line); }
+  /* About 10 novels fit, then the list scrolls: a row is a tenth of the
+     list's height, within limits. The minimum is on .story's own row, not on
+     .stories, so an open editor still makes its row taller. */
+  .stories { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; container: stories / size; gap: 0; align-content: start; grid-auto-rows: minmax(min-content, auto); }
+  .stories::-webkit-scrollbar { width: 8px; }
+  .stories::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .16); border-radius: 8px; }
+  .story { --row: clamp(72px, 10cqh, 120px); --cover: calc(var(--row) - 16px); grid-template-rows: minmax(calc(var(--row) - 15px), auto); border-radius: 0; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 7px 14px; }
   .story:hover { background: rgba(255, 255, 255, .03); }
-  .s-cover { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 38px; height: 52px; }
-  .s-novel { grid-column: 1; padding-left: 50px; display: grid; gap: 2px; }
+  .s-cover { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: calc(var(--cover) * .72); height: var(--cover); }
+  .s-novel { grid-column: 1; padding-left: calc(var(--cover) * .72 + 14px); display: grid; gap: 2px; }
   .s-title { font-size: 13px; }
   .s-novel .s-per { display: none; }
   .s-counts { display: block; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -439,4 +444,28 @@ section.today .streak-box { padding: 8px 10px; border-radius: 10px; background: 
   .picking .story, .picking .cols { padding-left: 42px; }
   .picking .s-pick { left: 14px; }
   .picking .s-cover { left: 42px; }
+}
+
+/* v0.2.35: search, filter and sort for the Stories list. */
+.stories-head { flex-wrap: wrap; }
+.search { position: relative; flex: 1 1 100%; display: flex; align-items: center; }
+.search svg { position: absolute; left: 10px; width: 14px; height: 14px; color: var(--muted); pointer-events: none; }
+.search input { width: 100%; padding-left: 30px !important; padding-right: 30px !important; }
+.search .icon { position: absolute; right: 4px; }
+.view { display: none; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--muted); }
+.view select { color: var(--text); padding: 4px 6px; border-radius: 7px; margin-left: 4px; max-width: 200px; }
+.view .dir { padding: 3px 9px; margin-left: -4px; }
+@media (min-width: 1000px) {
+  .stories-head { flex-wrap: nowrap; }
+  .search { flex: 0 1 360px; }
+  .view { display: flex; padding: 8px 14px 0; }
+  .view-info { margin-left: 4px; }
+  .empty { margin: 0 auto auto; }
+}
+/* Bigger rows get bigger text to match. */
+@container stories (min-height: 880px) {
+  .story .s-title { font-size: 14.5px; }
+  .story .s-chapter { font-size: 13.5px; }
+  .story :is(.s-counts, .s-next, .s-free, .s-today, .s-gaps) { font-size: 12.5px; }
+  .story .s-novel, .story .s-main { gap: 4px; }
 }

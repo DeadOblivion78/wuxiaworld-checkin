@@ -43,6 +43,11 @@ Download the latest installer from
      `https://www.wuxiaworld.com/novel/overgeared/og-chapter-21`) into the add
      box, or click the story's chapter (or ✎) and paste one there. **Use
      Continue Reading** switches back.
+   - With many novels, the big window shows about 10 at a time and scrolls.
+     **Search your novels** (Ctrl+F) finds one by title, **Show** filters the
+     list (free chapter ready, has gaps, chapter count and more) and **Sort
+     by** orders it. These only change what you see: runs keep the reading
+     order, and ↑ works while the list is sorted by Reading order.
 3. That's it. It checks on the interval you set (seconds, minutes or hours)
    and only does real work when something is left for the day.
 
