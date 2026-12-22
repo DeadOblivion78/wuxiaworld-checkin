@@ -138,12 +138,15 @@ fn repaint(win: &tauri::WebviewWindow) {
 }
 
 // ---------------------------------------------------------------- overlay --
-// Right-click on the tray shows a compact list of the tracked stories. The
+// Right-click on the tray shows the popup's page (index.html) with an Open and
+// Quit bar; window.__trayMenu tells the page which one it is. The
 // window is built ahead of time (when the pointer reaches the tray icon) and
 // only hidden between uses, so it appears instantly. After a few idle minutes
 // it's dropped again to keep the app light.
 
-const OVERLAY_W: f64 = 320.0;
+const OVERLAY_W: f64 = 400.0;
+const OVERLAY_H: f64 = 960.0;
+const OVERLAY_MIN_H: f64 = 420.0;
 const OVERLAY_IDLE: Duration = Duration::from_secs(5 * 60);
 static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Building, showing, dropping and rebuilding the overlay take turns.
@@ -151,9 +154,9 @@ static OVERLAY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Each opening gets a number, so an older check leaves a newer opening alone.
 static OVERLAY_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn overlay_height(app: &AppHandle) -> f64 {
-    let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
-    (312.0 + n * 62.0).clamp(370.0, 700.0)
+/// As tall as the design, or as much as fits in `room` (both logical px).
+fn overlay_height(room: f64) -> f64 {
+    room.clamp(OVERLAY_MIN_H, OVERLAY_H)
 }
 
 /// Builds the hidden overlay window, or returns the one there is. Must not
@@ -168,11 +171,12 @@ fn build_overlay(app: &AppHandle) -> Option<(tauri::WebviewWindow, Option<u64>)>
     // Solid, not frosted glass: a hidden, unfocused window can come back
     // without its Acrylic backdrop on Windows, which left a blank white box
     // (the page's light text on white) in v0.2.x.
-    let built = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let built = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("index.html".into()))
+        .initialization_script("window.__trayMenu = true;")
         .additional_browser_args(BROWSER_ARGS)
         .background_color(tauri::window::Color(11, 14, 21, 255))
         .title("Wuxiaworld stories")
-        .inner_size(OVERLAY_W, overlay_height(app))
+        .inner_size(OVERLAY_W, OVERLAY_H)
         .resizable(false)
         .decorations(false)
         .skip_taskbar(true)
@@ -239,14 +243,14 @@ fn schedule_overlay_drop(app: &AppHandle) {
 fn hide_overlay(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("overlay") {
         let _ = w.hide();
+        // Next time it opens on the stories again, not where it was left.
+        let _ = w.eval("window.__menuReset && window.__menuReset()");
         schedule_overlay_drop(app);
     }
 }
 
 fn place_and_show_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
     clear_reset_badge(app);
-    let h = overlay_height(app);
-    let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, h));
     let mon = anchor
         .and_then(|r| {
             let p: PhysicalPosition<f64> = r.position.to_physical(1.0);
@@ -257,15 +261,21 @@ fn place_and_show_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: O
         let scale = mon.scale_factor();
         let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
         let size: tauri::PhysicalSize<f64> = rect.size.to_physical(scale);
-        let (w, h) = (OVERLAY_W * scale, h * scale);
         let (mx, my) = (mon.position().x as f64, mon.position().y as f64);
         let (mw, mh) = (mon.size().width as f64, mon.size().height as f64);
+        // Tray at the top of the screen: open below it; otherwise above.
+        let below = pos.y < my + mh / 2.0;
+        let room = if below { my + mh - pos.y - size.height } else { pos.y - my } - 14.0;
+        let height = overlay_height(room / scale);
+        let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, height));
+        let (w, h) = (OVERLAY_W * scale, height * scale);
         let mut x = pos.x + size.width / 2.0 - w / 2.0;
-        let mut y = if pos.y < my + mh / 2.0 { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
+        let mut y = if below { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
         x = x.clamp(mx + 8.0, mx + mw - w - 8.0);
         y = y.clamp(my + 8.0, my + mh - h - 8.0);
         let _ = win.set_position(PhysicalPosition::new(x, y));
     } else {
+        let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, overlay_height(OVERLAY_H)));
         let _ = win.center();
     }
     OVERLAY_GEN.fetch_add(1, Ordering::SeqCst); // cancel a pending drop
