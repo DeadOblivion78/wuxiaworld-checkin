@@ -715,18 +715,24 @@ fn should_run(d: &state::Persisted, now: i64) -> bool {
 /// Once a day, re-read every story's chapter list (free / owned / locked)
 /// in the background. At most every 6 hours, so a page that can't be read
 /// doesn't cause a loop.
-fn chapters_due(d: &state::Persisted, now: i64) -> bool {
+///
+/// Returns the novels to read: never-read ones, and when any is due for its
+/// daily read, all that are close to due, so they stay on one schedule. A
+/// novel that was just switched on doesn't bring the others along.
+fn chapters_due(d: &state::Persisted, now: i64) -> Vec<String> {
     let s = &d.status;
     if d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true) {
-        return false;
+        return Vec::new();
     }
     if s.last_chapter_scan_ms.is_some_and(|t| now - t < 6 * 3_600_000) {
-        return false;
+        return Vec::new();
     }
-    d.stories
-        .iter()
-        .filter(|st| st.enabled)
-        .any(|st| st.chapter_map_at_ms.is_none_or(|t| now - t >= chapters::FULL_EVERY_MS))
+    let older = |st: &Story, ms: i64| st.chapter_map_at_ms.is_some_and(|t| now - t >= ms);
+    let on = || d.stories.iter().filter(|st| st.enabled);
+    let daily = on().any(|st| older(st, chapters::FULL_EVERY_MS));
+    on().filter(|st| st.chapter_map_at_ms.is_none() || (daily && older(st, chapters::FULL_EVERY_MS - 6 * 3_600_000)))
+        .map(|st| st.slug.clone())
+        .collect()
 }
 
 /// The light rewards check on the "Check every" timer: only when signed in,
@@ -879,9 +885,11 @@ async fn do_run(app: &AppHandle, mode: Mode) {
     if matches!(outcome, Outcome::Retry(_)) {
         if RETRIES.fetch_add(1, Ordering::SeqCst) < MAX_RETRIES {
             let app = app.clone();
+            let only = app.state::<AppState>().scan_now.lock().unwrap().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(RETRY_MS)).await;
-                app.state::<AppState>().request_run(mode == Mode::Scan);
+                let st = app.state::<AppState>();
+                if mode == Mode::Scan { st.queue_scan(only) } else { st.request_run() }
             });
         }
     } else {
@@ -918,7 +926,7 @@ async fn scheduler(app: AppHandle) {
         }
         let boot = std::mem::replace(&mut first, false);
         let forced = st.force_run.swap(false, Ordering::SeqCst);
-        let scan = st.force_scan.swap(false, Ordering::SeqCst);
+        let scan = st.take_scan();
         let now = now_ms();
         let (go, new_period) = {
             let d = st.data.lock().unwrap();
@@ -968,8 +976,6 @@ async fn scheduler(app: AppHandle) {
         // A Refresh someone asked for goes first and only reads novel pages;
         // a full run that's due follows right after.
         if scan {
-            let only = st.scan_next.lock().unwrap().take();
-            *st.scan_now.lock().unwrap() = only;
             do_run_guarded(&app, Mode::Scan).await;
             *st.scan_now.lock().unwrap() = None;
             st.full_scan.store(false, Ordering::SeqCst);
@@ -980,13 +986,16 @@ async fn scheduler(app: AppHandle) {
         }
         // Right after launch the chapter-list check waits for the next tick
         // when the user chose not to refresh on start.
-        let daily = !scan && {
+        let due = {
             let d = st.data.lock().unwrap();
-            !(boot && !d.settings.refresh_on_start) && chapters_due(&d, now_ms())
+            if scan || (boot && !d.settings.refresh_on_start) { Vec::new() } else { chapters_due(&d, now_ms()) }
         };
+        let daily = !due.is_empty();
         if daily {
+            *st.scan_now.lock().unwrap() = Some(due);
             state::update(&app, |d| d.status.last_chapter_scan_ms = Some(now_ms()));
             do_run_guarded(&app, Mode::Scan).await;
+            *st.scan_now.lock().unwrap() = None;
         }
         // Nothing heavier ran on this tick: the light check reads only the
         // daily rewards page (check-in, mission progress, redeem if due).
@@ -1068,7 +1077,7 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
                     state::log(&app, "info", format!("Signed in as {}", l.user_name.unwrap_or_default()));
                     tokio::time::sleep(Duration::from_millis(1200)).await;
                     site.close();
-                    app.state::<AppState>().request_run(false);
+                    app.state::<AppState>().request_run();
                     return;
                 }
             }
@@ -1185,7 +1194,8 @@ fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<Str
             None => "Added, starting from Continue Reading".into(),
         })
     })?;
-    app.state::<AppState>().request_run(true);
+    // Only this novel is read; the others are left as they are.
+    app.state::<AppState>().queue_scan(Some(vec![slug]));
     Ok(msg)
 }
 
@@ -1223,7 +1233,8 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
             }
         })
     })?;
-    app.state::<AppState>().request_run(true);
+    // Only this novel is read; the others are left as they are.
+    app.state::<AppState>().queue_scan(Some(vec![slug]));
     Ok(msg)
 }
 
@@ -1293,7 +1304,8 @@ fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, 
         Ok(format!("Replaced {old} with {new_slug}"))
     })?;
     chapters::remove(&app, &slug);
-    app.state::<AppState>().request_run(true);
+    // Only this novel is read; the others are left as they are.
+    app.state::<AppState>().queue_scan(Some(vec![new_slug]));
     Ok(msg)
 }
 
@@ -1312,7 +1324,7 @@ fn move_story(app: AppHandle, slug: String, up: bool) {
 #[tauri::command]
 fn run_now(app: AppHandle) {
     state::update(&app, |d| d.status.next_attempt_ms = None);
-    app.state::<AppState>().request_run(false);
+    app.state::<AppState>().request_run();
 }
 
 #[tauri::command]
@@ -1649,6 +1661,26 @@ mod tests {
     /// app and in the e2e config, or its probes time out.
     /// Every webview window must start with the same browser flags: WebView2
     /// refuses (an empty window) one whose flags differ from the others'.
+    #[test]
+    fn daily_read_takes_only_the_novels_that_are_due() {
+        let (h, now) = (3_600_000, 100 * 86_400_000);
+        let story = |slug: &str, age: Option<i64>| Story {
+            slug: slug.into(),
+            enabled: true,
+            chapter_map_at_ms: age.map(|a| now - a * h),
+            ..Default::default()
+        };
+        let mut d = state::Persisted { stories: vec![story("a", Some(2)), story("new", None)], ..Default::default() };
+        d.status.logged_in = Some(true);
+        // A novel that was never read doesn't bring the others along.
+        assert_eq!(chapters_due(&d, now), ["new"]);
+        // Once one is a day old, the ones close to it are read too.
+        d.stories = vec![story("a", Some(2)), story("b", Some(25)), story("c", Some(20))];
+        assert_eq!(chapters_due(&d, now), ["b", "c"]);
+        d.stories.remove(1);
+        assert!(chapters_due(&d, now).is_empty());
+    }
+
     #[test]
     fn every_window_uses_the_shared_browser_args() {
         for (name, src) in [("main.rs", include_str!("main.rs")), ("bridge.rs", include_str!("bridge.rs"))] {
