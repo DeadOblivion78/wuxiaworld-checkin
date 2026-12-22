@@ -1,7 +1,8 @@
 //! Direct mode: talks to Wuxiaworld's own API
 //! (gRPC-web at api2.wuxiaworld.com) instead of loading pages in a window.
 //! Since v0.2.28 the rewards check and since v0.2.29 the full reading run
-//! use it (see `light` and `full`); the test below came first (v0.2.24).
+//! use it, and since v0.2.30 the three refresh options (see `light`, `full`
+//! and `scan`); the test below came first (v0.2.24).
 //!
 //! The site is a single-page app and gets everything from this API. The
 //! request and field numbers below come from the site's own scripts. This
@@ -42,10 +43,14 @@ const ALLOWED: &[&str] = &[
     "UserStreaks/GetUserStreaks",
     "Missions/GetMyMissionProgress",
     "Vouchers/GetVoucherCounts",
+    // The rewards page's list of awarded keys.
+    "Vouchers/GetVoucherHistory",
     "Karma/GetMyKarmaTotals",
     "Novels/GetNovel",
     "Chapters/GetChapterList",
     "Chapters/GetChapter",
+    // Where Continue Reading goes.
+    "Bookmarks/GetBookmarks",
     // What the site's reader sends when a chapter has been read ("Chapter
     // marked as read!"). Moves your reading bookmark forward. Always sent
     // with ReverseAction=Fail, so it never moves the bookmark backward.
@@ -327,6 +332,25 @@ pub struct ChapterRow {
     pub free: bool,
     pub owned: bool,
     pub unlocked: bool,
+    /// The site hides this title; `name` is only "Chapter N" then.
+    pub spoiler: bool,
+}
+
+fn chapter_row(c: &Msg) -> ChapterRow {
+    let user = c.msg(16).unwrap_or_default();
+    let (name, spoiler) = (c.str(2), c.bool(10));
+    ChapterRow {
+        id: c.uint(1),
+        slug: c.str(3),
+        name: match crate::chapters::split_head(&name).0.filter(|_| spoiler) {
+            Some(n) => format!("Chapter {n}"),
+            None => name,
+        },
+        free: c.msg(20).is_some_and(|p| p.bool(1)),
+        owned: user.wrapped_bool(5).unwrap_or(false),
+        unlocked: user.wrapped_bool(1).unwrap_or(false),
+        spoiler,
+    }
 }
 
 impl ChapterRow {
@@ -358,10 +382,7 @@ impl Api {
 
     /// (streak count, checked in today, last check-in time in unix ms)
     fn streak(&self) -> Result<Option<(u64, bool, Option<i64>)>, String> {
-        let mut req = Vec::new();
-        enc_varint(&mut req, 1, STREAK_CHECK_IN);
-        let r = self.call("UserStreaks/GetUserStreaks", &req)?;
-        Ok(r.msgs(1).into_iter().find(|s| s.uint(1) == STREAK_CHECK_IN).map(|s| {
+        Ok(self.streak_item()?.map(|s| {
             let at = s.msg(7).map(|t| t.uint(1) as i64 * 1000).filter(|&t| t > 0);
             (s.uint(2), s.uint(4) == STREAK_ACTIVE, at)
         }))
@@ -429,44 +450,31 @@ impl Api {
 
     /// (novel id, name, free-chapter timer)
     fn novel(&self, slug: &str) -> Result<(u64, String, Option<FreeTimer>), String> {
-        let mut req = Vec::new();
-        enc_bytes(&mut req, 2, slug.as_bytes());
-        let r = self.call("Novels/GetNovel", &req)?;
-        let n = r.msg(1).ok_or("GetNovel: no novel")?;
-        // NovelItem.series -> SeriesItem.relatedUserInfo -> pricingInfo -> waitToUnlock
-        let wtu = n.msg(25).and_then(|s| s.msg(3)).and_then(|u| u.msg(1)).and_then(|p| p.msg(1));
-        let timer = wtu.map(|w| FreeTimer {
-            unlocks_left: w.uint(4),
-            wait_completed: w.bool(3),
-            time_left_secs: w.msg(2).map(|t| t.uint(1) as i64),
-        });
-        Ok((n.uint(1), n.str(2), timer))
+        self.novel_info(slug).map(|n| (n.id, n.name, n.timer))
     }
 
+    /// Every chapter in reading order, without early-access ones.
     fn chapter_list(&self, novel_id: u64) -> Result<Vec<ChapterRow>, String> {
+        Ok(self.chapter_groups(novel_id)?.into_iter().flat_map(|g| g.chapters).collect())
+    }
+
+    fn chapter_groups(&self, novel_id: u64) -> Result<Vec<ChapterGroup>, String> {
         let mut req = Vec::new();
         enc_varint(&mut req, 1, novel_id);
         let r = self.call("Chapters/GetChapterList", &req)?;
         let mut groups = r.msgs(1);
         groups.sort_by_key(|g| g.uint(3) as i64);
-        let mut out = Vec::new();
-        for g in groups {
-            for c in g.msgs(6) {
-                if !c.bool(7) {
-                    continue; // not visible
-                }
-                let user = c.msg(16).unwrap_or_default();
-                out.push(ChapterRow {
-                    id: c.uint(1),
-                    name: c.str(2),
-                    slug: c.str(3),
-                    free: c.msg(20).map(|p| p.bool(1)).unwrap_or(false),
-                    owned: user.wrapped_bool(5).unwrap_or(false),
-                    unlocked: user.wrapped_bool(1).unwrap_or(false),
-                });
-            }
-        }
-        Ok(out)
+        Ok(groups
+            .iter()
+            .map(|g| {
+                // Visible, and not early access (sponsorInfo.advanceChapter):
+                // free chapters can't open those.
+                let mut ch: Vec<Msg> = g.msgs(6).into_iter().filter(|c| c.bool(7) && !c.msg(15).is_some_and(|s| s.bool(1))).collect();
+                ch.sort_by_key(|c| c.uint(17));
+                ChapterGroup { title: g.str(2), chapters: ch.iter().map(chapter_row).collect() }
+            })
+            .filter(|g| !g.chapters.is_empty())
+            .collect())
     }
 
     /// Opens one chapter. Returns (has text, unlocked-now method if the server
@@ -589,13 +597,18 @@ pub async fn light(app: &AppHandle) -> Result<LightResult, String> {
     }
     .await;
     if let Err(e) = &res {
-        if e.contains("not signed in") {
-            // The token was refused: take a fresh one next time.
-            forget_login();
-        }
-        PAUSED_UNTIL.store(now_ms() + 30 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        pause_after(e);
     }
     res
+}
+
+/// The API failed: leave it alone for half an hour and use the window.
+fn pause_after(e: &str) {
+    if e.contains("not signed in") {
+        // The token was refused: take a fresh one next time.
+        forget_login();
+    }
+    PAUSED_UNTIL.store(now_ms() + 30 * 60_000, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn next_reset(now: i64) -> i64 {
@@ -639,6 +652,7 @@ fn light_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
             "Key balance went from {keys0} to {keys1} (or karma dropped) during a rewards check. Automation is halted so you can check."
         )));
     }
+    let keys_before = state::snapshot(app)["status"]["keys"].as_u64();
     show_missions(app, &missions, keys1);
     state::update(app, |d| {
         let s = &mut d.status;
@@ -653,6 +667,9 @@ fn light_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
             }
         }
     });
+    if !parts.is_empty() || redeemed > 0 || keys_before != Some(keys1 as u64) {
+        show_rewards(app, api);
+    }
     if redeemed > 0 {
         let progress = missions.iter().map(|m| m.count).max().unwrap_or(0);
         let total = missions.iter().map(|m| m.required).max().unwrap_or(10);
@@ -718,7 +735,7 @@ pub async fn full(app: &AppHandle) -> Result<LightResult, String> {
         let app2 = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let dwell = state::snapshot(&app2)["settings"]["dwellSeconds"].as_u64().unwrap_or(6).clamp(1, 120);
-            let mut r = Reader { app: &app2, api: Api::new(token), dwell: Duration::from_secs(dwell), auto_unlock: true, freed: 0 };
+            let mut r = Reader { app: &app2, api: Api::new(token), dwell: Duration::from_secs(dwell), auto_unlock: true, freed: 0, parked: Default::default() };
             match r.run() {
                 Ok(m) => Ok(LightResult::Done(m)),
                 Err(Stop::Halt(m)) => Ok(LightResult::Halted(m)),
@@ -730,12 +747,36 @@ pub async fn full(app: &AppHandle) -> Result<LightResult, String> {
     }
     .await;
     if let Err(e) = &res {
-        if e.contains("not signed in") {
-            forget_login();
-        }
-        PAUSED_UNTIL.store(now_ms() + 30 * 60_000, std::sync::atomic::Ordering::SeqCst);
+        pause_after(e);
     }
     res
+}
+
+/// Show the API's free timer on the story's row.
+fn apply_timer(app: &AppHandle, slug: &str, title: &str, t: Option<&FreeTimer>) {
+    let now = now_ms();
+    state::update(app, |d| {
+        let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) else { return };
+        if !title.is_empty() {
+            s.title = title.to_string();
+        }
+        s.checked_at_ms = Some(now);
+        let Some(t) = t else { return };
+        s.free_ready = timer_ready(Some(t));
+        s.free_available = Some(if s.free_ready { t.unlocks_left as u32 } else { 0 });
+        let at = t.time_left_secs.map(|x| x * 1000).filter(|&ms| ms > now);
+        if s.free_ready {
+            // The API's own count is the truth: forget the app's tally.
+            s.free_at_ms = None;
+            s.free_used = None;
+            s.free_used_at_ms = None;
+        } else if at.is_some() {
+            s.free_at_ms = at;
+            if s.note.as_deref().is_some_and(|n| n.starts_with("Free chapter didn't unlock")) {
+                s.note = None;
+            }
+        }
+    });
 }
 
 struct Reader<'a> {
@@ -746,6 +787,8 @@ struct Reader<'a> {
     auto_unlock: bool,
     /// Chapters the free timer opened this run.
     freed: u32,
+    /// Stories whose wait at a locked chapter is already in Activity.
+    parked: std::collections::HashSet<String>,
 }
 
 impl Reader<'_> {
@@ -781,31 +824,8 @@ impl Reader<'_> {
         Ok(keys)
     }
 
-    /// Show the API's free timer on the story's row.
     fn apply_timer(&self, slug: &str, title: &str, t: Option<&FreeTimer>) {
-        let Some(t) = t else { return };
-        let now = now_ms();
-        let ready = timer_ready(Some(t));
-        let at = t.time_left_secs.map(|s| s * 1000).filter(|&ms| ms > now);
-        let (left, title) = (t.unlocks_left as u32, title.to_string());
-        self.set_story(slug, |s| {
-            if !title.is_empty() {
-                s.title = title;
-            }
-            s.free_ready = ready;
-            s.free_available = Some(if ready { left } else { 0 });
-            if ready {
-                // The API's own count is the truth: forget the app's tally.
-                s.free_at_ms = None;
-                s.free_used = None;
-                s.free_used_at_ms = None;
-            } else if at.is_some() {
-                s.free_at_ms = at;
-                if s.note.as_deref().is_some_and(|n| n.starts_with("Free chapter didn't unlock")) {
-                    s.note = None;
-                }
-            }
-        });
+        apply_timer(self.app, slug, title, t);
     }
 
     /// A fresh look at the novel's free timer, right before opening a locked
@@ -1008,6 +1028,7 @@ impl Reader<'_> {
 
         let keys1 = self.guard(keys0, &karma0, "this run")?;
         show_missions(app, &missions, keys1);
+        show_rewards(app, &self.api);
         for slug in &touched {
             crate::chapters::resummarize(app, slug);
         }
@@ -1073,7 +1094,7 @@ impl Reader<'_> {
             if by_timer {
                 self.set_story(&slug, |s| s.note_free_use(now_ms()));
             }
-            let counted = matches!(marked, Marked::Read | Marked::Already);
+            let counted = marked == Marked::Read;
             let label = c.name.clone();
             self.set_story(&slug, |s| {
                 if counted {
@@ -1087,6 +1108,14 @@ impl Reader<'_> {
                 s.next_locked = false;
                 s.note = None;
             });
+            if marked == Marked::Already {
+                // Read before (here or on the site): the missions counted it
+                // then, so it isn't a new chapter now.
+                self.log(format!("{name}: {} was already your latest read chapter, so it doesn't count again", c.name));
+                last_owned = Some(j);
+                j += 1;
+                continue;
+            }
             if !counted {
                 let why = if marked == Marked::Pinned { "this novel's bookmark is pinned to another chapter" } else { "the site's bookmark is already past it" };
                 self.warn(format!("{name}: {} wasn't marked as read because {why}. Refresh picks up the site's place.", c.name));
@@ -1108,17 +1137,19 @@ impl Reader<'_> {
     }
 
     /// Wait on the owned chapter just before the locked one `c`.
-    fn park(&self, slug: &str, name: &str, list: &[ChapterRow], last_owned: Option<usize>, c: &ChapterRow, tried: bool) {
+    fn park(&mut self, slug: &str, name: &str, list: &[ChapterRow], last_owned: Option<usize>, c: &ChapterRow, tried: bool) {
         match last_owned.and_then(|k| list.get(k)) {
             Some(p) => {
-                let used = !tried && self.story_used_up(slug);
-                self.log(format!(
-                    "{name}: {} is locked{}; waiting on {} for the free chapter countdown",
-                    c.name,
-                    if used { " and today's free chapters are used" } else { "" },
-                    p.name
-                ));
                 let (label, url) = (p.name.clone(), Self::url(slug, p));
+                // Later rounds of the same run stop at the same place.
+                if self.parked.insert(slug.to_string()) {
+                    self.log(format!(
+                        "{name}: {} is locked{}; waiting on {} for the free chapter countdown",
+                        c.name,
+                        if tried { "" } else { " and no free chapter is ready" },
+                        p.name
+                    ));
+                }
                 self.set_story(slug, |s| {
                     s.chapter_label = Some(label);
                     s.chapter_url = Some(url);
@@ -1138,12 +1169,6 @@ impl Reader<'_> {
                 });
             }
         }
-    }
-
-    fn story_used_up(&self, slug: &str) -> bool {
-        let st = self.app.state::<state::AppState>();
-        let d = st.data.lock().unwrap();
-        d.stories.iter().find(|s| s.slug == slug).is_some_and(|s| !s.free_ready && s.free_available == Some(0))
     }
 
     /// Fill the gaps: open the novel's oldest locked chapter with its free
@@ -1206,6 +1231,321 @@ impl Reader<'_> {
             s.note = None;
         });
     }
+}
+
+// ----------------------------------------------- refresh without a window --
+//
+// v0.2.30: Refresh, Full scan and Deep scan through the API. Read only,
+// apart from the daily check-in, which the site also does on any page load.
+// For each novel: title, cover, free timer, Continue Reading (the site's
+// bookmark) and the whole chapter list. The API sends the whole list in one
+// answer, so here a Refresh reads as much as a Full scan does. Early-access
+// chapters are left out, as in the site's own list.
+
+/// A novel as GetNovel describes it.
+pub struct NovelInfo {
+    id: u64,
+    name: String,
+    cover: Option<String>,
+    /// Free chapters per period, and the period in hours. None when the
+    /// novel has no free timer.
+    per_period: Option<u32>,
+    period_hours: Option<u32>,
+    timer: Option<FreeTimer>,
+}
+
+/// One group of the chapter list, without early-access chapters.
+struct ChapterGroup {
+    title: String,
+    chapters: Vec<ChapterRow>,
+}
+
+/// The check-in streak as the rewards page shows it.
+struct Streak {
+    /// "16/28": day of the tier, and its length. None on the last tier.
+    days: Option<String>,
+    tier: String,
+    badge: String,
+    rewards: Vec<state::StreakReward>,
+}
+
+/// Day, tier and next rewards from a UserStreakItem, worked out the way the
+/// site's rewards page does it: a base reward per day of the tier, plus
+/// bonuses on fixed days of each 7-day week.
+fn streak_view(s: &Msg) -> Option<Streak> {
+    let level = s.msg(5)?;
+    let range = level.msg(3)?;
+    let (count, min, base) = (s.uint(2).max(1), range.uint(1), range.uint(3).max(1));
+    let max = range.msg(2).map(|m| m.uint(1)).filter(|&m| m >= min);
+    let day = |y: u64| (y + 1).saturating_sub(min) as u32;
+    let bonus: Vec<(u64, Msg)> = s.msgs(6).into_iter().filter_map(|e| Some((e.uint(1), e.msg(2)?))).collect();
+    let rewards = (count..count + 5)
+        .take_while(|&y| max.is_none_or(|m| y <= m))
+        .map(|y| {
+            let b = bonus.iter().find(|(d, _)| *d == (y - 1) % 7 + 1).map(|(_, b)| b);
+            let mut keys = base;
+            if let Some(b) = b {
+                if let Some(n) = b.msg(2) {
+                    keys += n.uint(1).max(1);
+                } else if let Some(n) = b.msg(3) {
+                    keys *= n.uint(1).max(1);
+                }
+            }
+            let label = if y == count { "TODAY" } else if b.is_some() { "BONUS" } else { "KEYS" };
+            state::StreakReward { day: day(y), keys: keys as u32, label: label.into() }
+        })
+        .collect();
+    Some(Streak {
+        days: max.map(|m| format!("{}/{}", day(count), day(m))),
+        tier: level.str(2),
+        badge: format!("{}/images/user-streaks/level-{}.png", *bridge::SITE, level.uint(1)),
+        rewards,
+    })
+}
+
+impl Api {
+    fn novel_info(&self, slug: &str) -> Result<NovelInfo, String> {
+        let mut req = Vec::new();
+        enc_bytes(&mut req, 2, slug.as_bytes());
+        let r = self.call("Novels/GetNovel", &req)?;
+        let n = r.msg(1).ok_or("GetNovel: no novel")?;
+        let series = n.msg(25);
+        // SeriesItem.pricingModel (if active) -> waitToUnlock
+        let model = series.as_ref().and_then(|s| s.msg(2)).filter(|m| m.bool(3)).and_then(|m| m.msg(6)).filter(|m| m.uint(4) > 0);
+        // SeriesItem.relatedUserInfo -> pricingInfo -> waitToUnlock
+        let wtu = series.and_then(|s| s.msg(3)).and_then(|u| u.msg(1)).and_then(|p| p.msg(1));
+        let timer = wtu.map(|w| FreeTimer {
+            unlocks_left: w.uint(4),
+            wait_completed: w.bool(3),
+            time_left_secs: w.msg(2).map(|t| t.uint(1) as i64),
+        });
+        Ok(NovelInfo {
+            id: n.uint(1),
+            name: n.str(2),
+            cover: n.wrapped_str(10).filter(|u| u.starts_with("https://")),
+            per_period: model.as_ref().map(|m| m.uint(4) as u32),
+            period_hours: model.as_ref().and_then(|m| m.msg(1)).map(|d| (d.uint(1) / 3600) as u32).filter(|&h| h > 0),
+            timer,
+        })
+    }
+
+    /// Where the site's Continue Reading button goes: the novel's bookmarked
+    /// chapter, as (slug, name). None when nothing is bookmarked yet.
+    fn continue_reading(&self, slug: &str) -> Result<Option<(String, String)>, String> {
+        let mut page = Vec::new();
+        enc_varint(&mut page, 1, 1);
+        enc_varint(&mut page, 2, 1);
+        let mut req = Vec::new();
+        enc_bytes(&mut req, 3, slug.as_bytes());
+        enc_bytes(&mut req, 4, &page);
+        let r = self.call("Bookmarks/GetBookmarks", &req)?;
+        Ok(r.msgs(1).into_iter().next().and_then(|b| b.msg(2)).map(|c| {
+            let row = chapter_row(&c);
+            (row.slug, row.name)
+        }))
+    }
+
+    fn streak_item(&self) -> Result<Option<Msg>, String> {
+        let mut req = Vec::new();
+        enc_varint(&mut req, 1, STREAK_CHECK_IN);
+        let r = self.call("UserStreaks/GetUserStreaks", &req)?;
+        Ok(r.msgs(1).into_iter().find(|s| s.uint(1) == STREAK_CHECK_IN))
+    }
+
+    /// Keys awarded since `since` (unix ms), as (time, how many).
+    fn key_awards(&self, since: i64) -> Result<Vec<(i64, u64)>, String> {
+        let mut out = Vec::new();
+        // The site's own page size. A week is at most a few dozen entries.
+        for page in 1..=10 {
+            let mut info = Vec::new();
+            enc_varint(&mut info, 1, page);
+            enc_varint(&mut info, 2, 10);
+            let mut filter = Vec::new();
+            enc_varint(&mut filter, 1, VOUCHER_CHAPTERS);
+            let mut req = Vec::new();
+            enc_bytes(&mut req, 1, &info);
+            enc_bytes(&mut req, 2, &filter);
+            let entries = self.call("Vouchers/GetVoucherHistory", &req)?.msgs(2);
+            let mut oldest = i64::MAX;
+            for items in entries.iter().map(|e| e.msgs(3)) {
+                let Some(at) = items.first().and_then(|i| i.msg(5)).map(|t| t.uint(1) as i64 * 1000) else { continue };
+                oldest = oldest.min(at);
+                if at >= since {
+                    out.push((at, items.len() as u64));
+                }
+            }
+            if entries.len() < 10 || oldest < since {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Bring the header's streak and "Keys earned today" up to date. Only for
+/// show, so a failed read is left for the next time.
+fn show_rewards(app: &AppHandle, api: &Api) {
+    if let Some(v) = api.streak_item().ok().flatten().filter(|s| s.uint(4) == STREAK_ACTIVE).as_ref().and_then(streak_view) {
+        crate::chapters::cache_badge(app, &v.badge);
+        state::update(app, |d| {
+            if v.days.is_some() {
+                d.status.streak = v.days;
+            }
+            d.status.streak_tier = Some(v.tier);
+            d.status.streak_rewards = v.rewards;
+        });
+    }
+    let reset = next_reset(now_ms());
+    if let Ok(awards) = api.key_awards(reset - 7 * 86_400_000 - 120_000) {
+        state::update(app, |d| d.status.set_key_awards(reset, &awards));
+    }
+}
+
+/// The three refresh options without a window. Errors send the caller back
+/// to the window.
+pub async fn scan(app: &AppHandle) -> Result<LightResult, String> {
+    let res = async {
+        let token = access_token(app).await?;
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || scan_calls(&app2, &Api::new(token)))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    .await;
+    if let Err(e) = &res {
+        pause_after(e);
+    }
+    res
+}
+
+fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
+    let stories = crate::automation::scan_list(app);
+    let (_, auto_unlock) = api.my_user()?;
+    let status_only = crate::automation::scan_status_only(app, &stories);
+    let (total, mut failed) = (stories.len(), 0);
+    for (i, st) in stories.iter().enumerate() {
+        state::set_phase(app, Some(&format!("Refreshing {}/{total}", i + 1)));
+        if let Err(e) = scan_story(app, api, st, auto_unlock, status_only.contains(&st.slug)) {
+            if e.contains("not signed in") {
+                return Err(e);
+            }
+            failed += 1;
+            state::log(app, "warn", format!("{}: {e}", st.title_or_slug()));
+        }
+    }
+    if total > 0 && failed == total {
+        return Err("none of the novels could be read".into());
+    }
+    state::set_phase(app, Some("Reading daily rewards"));
+    // Loading any page checks in; the API needs to be asked.
+    if api.check_in_streak()?.is_some_and(|(_, today)| !today) {
+        api.check_in()?;
+    }
+    note_check_in(app, api)?;
+    show_missions(app, &api.read_missions()?, api.keys()?);
+    show_rewards(app, api);
+    let what = if app.state::<state::AppState>().scan_now.lock().unwrap().is_some() {
+        format!("{} selected novel{} and rewards refreshed", total, if total == 1 { "" } else { "s" })
+    } else {
+        "Stories and rewards refreshed".into()
+    };
+    Ok(LightResult::Done(format!("{what} · without a window")))
+}
+
+/// Record today's check-in if the site has it.
+fn note_check_in(app: &AppHandle, api: &Api) -> Result<(), String> {
+    let now = now_ms();
+    let (_, today, at) = api.streak()?.unwrap_or((0, false, None));
+    state::update(app, |d| {
+        let s = &mut d.status;
+        s.logged_in = Some(true);
+        let reset = s.reset_at_ms.filter(|&r| r > now).unwrap_or_else(|| next_reset(now));
+        s.reset_at_ms = Some(reset);
+        if today {
+            s.checkin_for_reset = Some(reset);
+            s.checkin_at_ms = at.or(s.checkin_at_ms);
+        }
+    });
+    Ok(())
+}
+
+fn scan_story(app: &AppHandle, api: &Api, st: &state::Story, auto_unlock: bool, status_only: bool) -> Result<(), String> {
+    let slug = st.slug.as_str();
+    let n = api.novel_info(slug)?;
+    let groups = if status_only { Vec::new() } else { api.chapter_groups(n.id)? };
+    // Continue Reading; a novel with no bookmark starts at its first chapter.
+    let place = api
+        .continue_reading(slug)?
+        .or_else(|| groups.iter().flat_map(|g| &g.chapters).next().map(|c| (c.slug.clone(), c.name.clone())));
+    apply_timer(app, slug, &n.name, n.timer.as_ref());
+    state::update(app, |d| {
+        let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) else { return };
+        s.auto_unlock_on = auto_unlock;
+        s.free_info = Some(match (n.per_period, n.period_hours) {
+            (Some(c), Some(h)) => format!("{c} free every {h}h"),
+            _ => "No free timer".into(),
+        });
+        s.free_per_period = n.per_period.or(s.free_per_period);
+        s.free_period_hours = n.period_hours.or(s.free_period_hours);
+        s.free_status = None;
+        if n.timer.as_ref().is_none_or(|t| t.time_left_secs.is_none()) {
+            // The countdown only starts once a chapter has been read.
+            s.free_ready = false;
+            s.free_available = Some(0);
+            s.free_at_ms = None;
+        }
+        // The app's own place (a chapter it waits on, or a start chapter the
+        // user picked) stays; otherwise follow Continue Reading.
+        if !(s.pinned_start || (s.parked && s.next_locked)) {
+            if let Some((ch, label)) = place {
+                if s.chapter_url.as_deref().and_then(chapter_slug).as_deref() != Some(ch.as_str()) {
+                    s.chapter_url = Some(format!("{}/novel/{slug}/{ch}", *bridge::SITE));
+                    s.chapter_status = "unknown".into();
+                    s.parked = false;
+                    s.next_locked = false;
+                }
+                s.chapter_label = Some(label);
+            }
+        }
+        s.checked_at_ms = Some(now_ms());
+    });
+    if let Some(url) = n.cover.as_deref() {
+        crate::chapters::cache_cover(app, st, url);
+    }
+    if !groups.is_empty() {
+        crate::chapters::apply(app, slug, list_probe(slug, &groups), true);
+    }
+    Ok(())
+}
+
+/// The chapter list in the form the chapter map stores.
+fn list_probe(slug: &str, groups: &[ChapterGroup]) -> crate::chapters::ListProbe {
+    use crate::chapters::{split_head, Entry, Group, ListProbe};
+    let groups: Vec<Group> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Group {
+            name: g.title.clone(),
+            index: i as u32 + 1,
+            chapters: Some(
+                g.chapters
+                    .iter()
+                    .map(|c| {
+                        let (n, t) = split_head(&c.name);
+                        Entry {
+                            n: n.unwrap_or_default(),
+                            t: if c.spoiler { String::new() } else { t },
+                            sp: c.spoiler.then_some(true),
+                            s: if c.free { "f" } else if c.owned || c.unlocked { "o" } else { "l" }.into(),
+                            p: format!("/novel/{slug}/{}", c.slug),
+                        }
+                    })
+                    .collect(),
+            ),
+        })
+        .collect();
+    let total = groups.iter().filter_map(|g| g.chapters.as_ref()).map(|c| c.len() as u32).sum();
+    ListProbe { groups, total_chapters: Some(total) }
 }
 
 // -------------------------------------------------------------- the test --
@@ -1669,7 +2009,7 @@ mod tests {
     }
 
     fn row(slug: &str, free: bool, owned: bool) -> ChapterRow {
-        ChapterRow { id: 1, slug: slug.into(), name: slug.into(), free, owned, unlocked: false }
+        ChapterRow { id: 1, slug: slug.into(), name: slug.into(), free, owned, unlocked: false, spoiler: false }
     }
 
     /// Live check against the real site, public calls only (no login):
@@ -1684,10 +2024,58 @@ mod tests {
         println!("{name} (id {id}): {} chapters, {free} free, timer present: {}", list.len(), timer.is_some());
         println!("first: {:?}", list.first());
         assert!(id > 0 && list.len() > 100 && free > 0);
+        let n = api.novel_info("realm-walker").unwrap();
+        assert_eq!((n.per_period, n.period_hours), (Some(2), Some(23)));
+        assert!(n.cover.is_some());
+        let groups = api.chapter_groups(n.id).unwrap();
+        let probe = list_probe("realm-walker", &groups);
+        println!("{}: {:?} chapters in {} groups", n.name, probe.total_chapters, probe.groups.len());
+        let first = &probe.groups[0].chapters.as_ref().unwrap()[0];
+        assert_eq!((first.n.as_str(), first.t.as_str(), first.s.as_str(), first.p.as_str()), ("1", "The Gift", "f", "/novel/realm-walker/rw-chapter-1"));
         assert!(api.keys().unwrap_err().contains("not signed in"));
         let e = renew("not-a-real-token").err().unwrap();
         println!("renew with a bad token: {e}");
         assert!(e.contains("400"), "the identity server refuses a bad refresh token");
+    }
+
+    #[test]
+    fn streak_matches_the_rewards_page() {
+        // Day 72 of the streak, tier days 57-84, 5 keys a day, and 2 more on
+        // the 4th day of each week: the page shows day 16 of 28, bonus on 18.
+        let msg = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut v = Vec::new();
+            f(&mut v);
+            v
+        };
+        let n = |x| msg(&|v| enc_varint(v, 1, x));
+        let range = msg(&|v| {
+            enc_varint(v, 1, 57);
+            enc_bytes(v, 2, &n(84));
+            enc_varint(v, 3, 5);
+        });
+        let level = msg(&|v| {
+            enc_varint(v, 1, 4);
+            enc_bytes(v, 2, b"Immersed Reader");
+            enc_bytes(v, 3, &range);
+        });
+        let bonus = msg(&|v| {
+            enc_varint(v, 1, 4);
+            enc_bytes(v, 2, &msg(&|b| enc_bytes(b, 2, &n(2))));
+        });
+        let item = |count| {
+            Msg::parse(&msg(&|v| {
+                enc_varint(v, 2, count);
+                enc_bytes(v, 5, &level);
+                enc_bytes(v, 6, &bonus);
+            }))
+            .unwrap()
+        };
+        let s = streak_view(&item(72)).unwrap();
+        assert_eq!((s.days.as_deref(), s.tier.as_str()), (Some("16/28"), "Immersed Reader"));
+        let r: Vec<_> = s.rewards.iter().map(|r| (r.day, r.keys, r.label.as_str())).collect();
+        assert_eq!(r, [(16, 5, "TODAY"), (17, 5, "KEYS"), (18, 7, "BONUS"), (19, 5, "KEYS"), (20, 5, "KEYS")]);
+        // The list stops with the tier.
+        assert_eq!(streak_view(&item(83)).unwrap().rewards.len(), 2);
     }
 
     #[test]

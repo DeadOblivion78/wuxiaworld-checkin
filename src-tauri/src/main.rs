@@ -968,7 +968,10 @@ async fn scheduler(app: AppHandle) {
         // A Refresh someone asked for goes first and only reads novel pages;
         // a full run that's due follows right after.
         if scan {
+            let only = st.scan_next.lock().unwrap().take();
+            *st.scan_now.lock().unwrap() = only;
             do_run_guarded(&app, Mode::Scan).await;
+            *st.scan_now.lock().unwrap() = None;
             st.full_scan.store(false, Ordering::SeqCst);
             st.deep_scan.store(false, Ordering::SeqCst);
         }
@@ -1313,26 +1316,31 @@ fn run_now(app: AppHandle) {
 }
 
 #[tauri::command]
-fn refresh_stories(app: AppHandle) {
-    app.state::<AppState>().request_run(true);
+fn refresh_stories(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().request_scan(false, false)
 }
 
 /// Refresh that also re-reads every chapter group, even fully owned ones.
 #[tauri::command]
-fn full_scan_stories(app: AppHandle) {
-    let st = app.state::<AppState>();
-    st.full_scan.store(true, Ordering::SeqCst);
-    st.request_run(true);
+fn full_scan_stories(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().request_scan(true, false)
 }
 
 /// Full scan that skips nothing: every chapter group of every novel, even
 /// the free-ready novels a Refresh only times once the missions are done.
 #[tauri::command]
-fn deep_scan_stories(app: AppHandle) {
-    let st = app.state::<AppState>();
-    st.full_scan.store(true, Ordering::SeqCst);
-    st.deep_scan.store(true, Ordering::SeqCst);
-    st.request_run(true);
+fn deep_scan_stories(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().request_scan(true, true)
+}
+
+/// Tick or untick a novel for Refresh, Full scan and Deep scan.
+#[tauri::command]
+fn set_story_scan(app: AppHandle, slug: String, on: bool) {
+    state::update(&app, |d| {
+        if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
+            s.scan_pick = on;
+        }
+    });
 }
 
 /// Direct mode test (v0.2.24): checks Wuxiaworld's own API with your login
@@ -1603,6 +1611,7 @@ fn main() {
             refresh_stories,
             full_scan_stories,
             deep_scan_stories,
+            set_story_scan,
             test_direct,
             open_story,
             clear_halt,

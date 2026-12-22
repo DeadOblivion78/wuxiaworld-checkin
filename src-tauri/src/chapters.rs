@@ -116,7 +116,7 @@ fn find_date(s: &str) -> Option<(usize, usize)> {
 }
 
 /// Number and title from an item's text before the date, as page.js parseItem does.
-fn split_head(head: &str) -> (Option<String>, String) {
+pub(crate) fn split_head(head: &str) -> (Option<String>, String) {
     let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = head.to_ascii_lowercase();
     let at = if lower.starts_with("chapter ") { Some(0) } else { lower.find(" chapter ").map(|i| i + 1) };

@@ -25,6 +25,7 @@
     "allow-refresh-stories",
     "allow-full-scan-stories",
     "allow-deep-scan-stories",
+    "allow-set-story-scan",
     "allow-test-direct",
     "allow-open-story",
     "allow-clear-halt",
