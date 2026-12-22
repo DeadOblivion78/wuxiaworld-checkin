@@ -386,7 +386,7 @@ function renderStories(stories) {
     free.dataset.n = s.freeReady ? (s.freeAvailable || s.freePerPeriod || '') : '';
     li.querySelector('.s-today').textContent = s.readToday ? `${s.readToday} read` : s.lastReadMs ? fmtTime(s.lastReadMs) : '';
     li.querySelector('.s-today').title = s.lastReadMs ? `Last read ${new Date(s.lastReadMs).toLocaleString()}` : '';
-    li.querySelector('.s-note').textContent = s.note || '';
+    li.querySelector('.s-note').textContent = noteFor(s);
     renderGapLine(li, s);
     const pick = li.querySelector('.s-pick');
     pick.checked = !!s.scanPick;
@@ -405,6 +405,14 @@ function renderStories(stories) {
 // Fill the gaps: whether it's on for a novel, and the row's gap line or the
 // "Complete" flag with Replace / Remove.
 const fillOn = (s) => S.settings.fillGaps !== false && s.fillGaps !== false;
+// The row's note. "Waiting for the free chapter countdown" is written when a
+// run finds none ready, so it's left out once that countdown has ended.
+function noteFor(s) {
+  const ready = s.freeReady || (s.freeAtMs && s.freeAtMs <= now());
+  if (ready && /waiting for the free chapter countdown$/.test(s.note || '')) return '';
+  return s.note || '';
+}
+
 function renderGapLine(li, s) {
   const gl = li.querySelector('.s-gaps');
   const done = li.querySelector('.s-done');
