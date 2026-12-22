@@ -89,18 +89,27 @@ pub fn build_site_window(
                 });
             }
         });
-    if offscreen {
-        b = b
-            .position(-20000.0, -20000.0)
-            .skip_taskbar(true)
-            .focused(false)
-            .decorations(false)
-            .visible(true);
-    } else {
-        b = b.center().visible(visible);
+    if !offscreen {
+        return b.center().visible(visible).build();
     }
-    b.build()
+    // Built hidden, moved off every screen, and only then shown. Windows
+    // ignores a starting position that isn't on a monitor and uses its
+    // default place instead, so a window built visible at -20000 popped up on
+    // the screen (up to v0.2.32). It has to be "shown" because WebView2 slows
+    // down pages in hidden windows. Not focusable: it can't take the keyboard
+    // from another app, and stays out of the taskbar.
+    b = b.skip_taskbar(true).focused(false).focusable(false).decorations(false).visible(false);
+    let win = b.build()?;
+    let parked = win.set_position(tauri::PhysicalPosition::new(OFFSCREEN, OFFSCREEN)).and_then(|_| win.show());
+    if let Err(e) = parked {
+        let _ = win.destroy();
+        return Err(e);
+    }
+    Ok(win)
 }
+
+/// Where the background reader window is kept: left of and above any screen.
+const OFFSCREEN: i32 = -20_000;
 
 /// Opens a reader window, safely. Closing a window finishes a moment later
 /// on the UI thread, so a run that starts right after another one (a Refresh

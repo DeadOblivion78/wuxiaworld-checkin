@@ -1606,11 +1606,13 @@ fn main() {
 
             // First launch: show the popup so there's something to set up.
             // The window style opens its window too, unless set to start minimized.
+            // After an update it opens only if it was in use before.
+            let reopen = state::update(app.handle(), |d| d.status.reopen_after_update.take());
             let fresh = {
                 let st = app.state::<AppState>();
                 let d = st.data.lock().unwrap();
                 (d.stories.is_empty() && d.status.logged_in != Some(true))
-                    || (d.settings.window_mode() && !d.settings.start_minimized)
+                    || (d.settings.window_mode() && reopen.unwrap_or(!d.settings.start_minimized))
             };
             if fresh {
                 show_popup(app.handle(), None);

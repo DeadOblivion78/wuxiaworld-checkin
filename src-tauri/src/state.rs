@@ -275,6 +275,9 @@ pub struct Status {
     pub last_run_ms: Option<i64>,
     pub last_result: Option<String>,
     pub next_attempt_ms: Option<i64>,
+    /// Set just before the app restarts to update: whether the app's window
+    /// was in use, so the new version opens it again only then.
+    pub reopen_after_update: Option<bool>,
     /// Set by the key-balance tripwire. Automation stays off until cleared.
     pub halted: Option<String>,
     /// A newer version that's ready to install, if any.
