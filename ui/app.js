@@ -957,8 +957,27 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape' && grid) return closeGrid();
+  if (e.key === 'Escape' && MENU) return menuAction('hide');
   if (e.key === 'Escape' && S && S.settings.appMode !== 'window') invoke('hide_popup');
 });
+
+// The tray's right-click menu is this same page with an Open and Quit bar.
+const MENU = !!window.__trayMenu;
+document.documentElement.classList.toggle('menu', MENU);
+const menuAction = (action) => invoke('overlay_action', { action }).catch(() => {});
+$('menuOpen').onclick = () => menuAction('open');
+$('menuQuit').onclick = () => call('quit');
+if (MENU) {
+  document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
+  // The app hides the menu instead of closing it, and calls this then.
+  window.__menuReset = () => {
+    if (grid) closeGrid();
+    $('searchInput').value = '';
+    changeView({ query: '' });
+    showTab('stories');
+    $('tab-stories').scrollTop = document.querySelector('.app').scrollTop = 0;
+  };
+}
 
 // -------------------------------------------------------------------- boot --
 function apply(snap) {

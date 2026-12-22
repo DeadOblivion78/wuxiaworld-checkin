@@ -8,11 +8,10 @@ Click the tray icon for the popup: today's check-in, mission progress, your key
 balance, and your stories, each with the next chapter, whether you own it, and
 a live countdown to its next free chapter.
 
-Right-click the tray icon for a compact status overlay: every tracked story
-with its chapter, Owned/Locked badge and free countdown, plus Open, Run now,
-Pause and Quit. It is prepared as your pointer reaches the icon and kept
-hidden between uses, so it appears instantly. After 5 idle minutes it is
-released to keep the app light.
+Right-click the tray icon for the same view as a menu, with Open and Quit at
+the bottom. It is prepared as your pointer reaches the icon and kept hidden
+between uses, so it appears instantly. After 5 idle minutes it is released to
+keep the app light.
 
 ## Install
 

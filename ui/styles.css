@@ -275,6 +275,20 @@ input:focus, select:focus { border-color: var(--accent); }
   .mh-end { justify-items: start; }
 }
 
+/* ---- right-click tray menu ---- */
+.menu-bar { display: none; }
+html.menu .menu-bar { display: flex; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); }
+.menu-bar button { flex: 1; }
+/* Too short for the card and a useful list: scroll the page, not the list. */
+@media (max-width: 999px) and (max-height: 820px) {
+  .app { overflow-y: auto; overflow-x: hidden; }
+  .app > * { flex: none; }
+  .app > .panel { overflow: visible; }
+  .app::-webkit-scrollbar { width: 8px; }
+  .app::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 8px; }
+  html.menu .menu-bar { position: sticky; bottom: 0; margin-top: auto; background: var(--bg); z-index: 5; }
+}
+
 /* ---- wide window: dashboard ---- */
 @media (min-width: 1000px) {
   .narrow-only { display: none !important; }
