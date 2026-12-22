@@ -67,9 +67,13 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   if (!/\/cover\/_badge\.png$/.test(d.status.streakBadgeUrl || "")) fail.push(`streak badge: ${d.status.streakBadgeUrl}`);
   if ((d.status.missions || []).map((m) => m.reward).join() !== "2,2,4") fail.push(`mission rewards: ${(d.status.missions || []).map((m) => m.reward)}`);
   if (d.status.streakTier !== "Immersed Reader" || sr !== "7:5:TODAY,8:5:KEYS,9:5:KEYS,10:7:BONUS,11:5:KEYS") fail.push(`streak box: ${d.status.streakTier} ${sr}`);
-  // Daily key totals are kept for the key goal; the last one is today.
+  // Daily key totals are kept for the key goal; the last one is today: the
+  // day that ends at the midnight nearest the reset. The mock resets 23:40 from
+  // now, not at midnight like the site, so in the afternoon (UTC) that is not
+  // the calendar day.
   const kd = d.status.keyDays || [];
-  if (!kd.length || kd[kd.length - 1].day !== Math.floor(Date.now() / 864e5) || kd[kd.length - 1].keys !== d.status.keysToday) fail.push(`key days: ${JSON.stringify(kd)} today ${d.status.keysToday}`);
+  const today = Math.round(d.status.resetAtMs / 864e5) - 1;
+  if (!kd.length || kd[kd.length - 1].day !== today || kd[kd.length - 1].keys !== d.status.keysToday) fail.push(`key days: ${JSON.stringify(kd)} today ${d.status.keysToday}`);
   console.log("app:", d.status.lastResult, "| keys", s.keys, "| arrow moves", s.arrowLoads);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS");
