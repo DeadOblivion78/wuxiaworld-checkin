@@ -159,6 +159,9 @@ pub struct Story {
     pub cover_file: Option<String>,
     /// Chapter counts from the novel page's Chapters tab (see chapters.rs).
     pub total_chapters: Option<u32>,
+    /// The site's id for the novel (GetNovel), so a scan can ask for the
+    /// chapter list at the same time as the novel. Checked on every scan.
+    pub novel_id: Option<u64>,
     pub chapters_free: Option<u32>,
     pub chapters_owned: Option<u32>,
     pub chapters_locked: Option<u32>,
@@ -616,6 +619,10 @@ impl AppState {
     }
 
     pub fn save(&self) {
+        // One save at a time: scans update stories from several threads, and
+        // two writers on the same temp file could leave a mixed or older file.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let json = {
             let d = self.data.lock().unwrap();
             serde_json::to_string_pretty(&*d).unwrap_or_default()
