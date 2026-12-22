@@ -148,8 +148,12 @@ results = {}
 
 
 def check(name, title=WINDOW, wait=6.0):
-    """Waits for the window to be drawn, then that it stays so."""
+    """Waits for the window to be drawn, then that it stays so. The first
+    WebView2 start on a new machine takes 7 to 12 s before any window shows,
+    so the first check waits longer."""
     global SHOTS
+    if not results:
+        wait = 40
     t0, first, n, img = time.time(), None, -1, None
     while time.time() - t0 < wait:
         n, img = look(title)
@@ -161,7 +165,7 @@ def check(name, title=WINDOW, wait=6.0):
     ok = n >= DRAWN
     results.setdefault(name, []).append((ok, first))
     h = find(title)
-    print(f"{'ok   ' if ok else 'BLANK'} {name}: colors={n} drawn after={first and round(first, 2)}s", flush=True)
+    print(f"{'ok   ' if ok else 'BLANK' if n >= 0 else 'NOT OPEN'} {name}: colors={n} drawn after={first and round(first, 2)}s", flush=True)
     if not ok:
         print("      children:", children(h) if h else "no window", "processes:", [t for _, t in webviews()], flush=True)
         if img and SHOTS < 6:
