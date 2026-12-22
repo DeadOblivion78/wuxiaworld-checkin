@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "test_direct",
     "get_state",
     "ui_alive",
+    "ui_drawn",
     "save_settings",
     "add_story",
     "set_story_start",

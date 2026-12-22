@@ -997,5 +997,12 @@ document.addEventListener('keydown', seen, true);
 listen('state', (e) => apply(e.payload));
 invoke('get_state').then(apply);
 // The app checks this page is still running each time it's shown; a page
-// that doesn't answer is reloaded (blank-window guard).
-window.__wwAlive = () => invoke('ui_alive').catch(() => {});
+// that doesn't answer is reloaded (blank-window guard). While the window is on
+// screen it also says whether it drew a frame.
+window.__wwAlive = (shown) => {
+  invoke('ui_alive').catch(() => {});
+  if (!shown) return;
+  let drew = false;
+  requestAnimationFrame(() => (drew = true));
+  setTimeout(() => invoke('ui_drawn', { drew, visible: document.visibilityState === 'visible' }).catch(() => {}), 1000);
+};

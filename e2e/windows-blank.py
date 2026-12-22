@@ -236,27 +236,39 @@ def part_reopen():
     stop(p)
 
 
+def crash(kind, when, mode="window", title=WINDOW):
+    """One WebView2 process dies (crash, out of memory, sleep). How long is
+    the window empty?"""
+    p = start(mode)
+    click(hover_ms=50, right=title == MENU)
+    check(f"crash: before {kind} dies", title, wait=12)
+    if when.startswith("minimized"):
+        u.ShowWindow(find(WINDOW), 6)
+    elif when.startswith("closed"):
+        close()
+    time.sleep(1)
+    for pid, _ in webviews(kind):
+        kill(pid)
+    if when != "open":
+        time.sleep(3)
+    if when == "minimized, taskbar":
+        u.ShowWindow(find(WINDOW), 9)
+        u.SetForegroundWindow(find(WINDOW))
+    elif when != "open":
+        click()
+    check(f"crash: {kind} died, {'menu' if title == MENU else mode} {when}", title, wait=16)
+    app_log()
+    stop(p)
+
+
 def part_crash():
-    """A WebView2 process dies (crash, out of memory, sleep). How long is the
-    window empty?"""
-    for kind in ("renderer", "gpu-process", "browser"):
-        for when in ("open", "minimized", "closed, menu hidden"):
-            p = start("window")
-            click(hover_ms=50)
-            check(f"crash: before {kind} dies", wait=10)
-            if when == "minimized":
-                u.ShowWindow(find(WINDOW), 6)
-            elif when != "open":
-                close()
-            time.sleep(1)
-            for pid, _ in webviews(kind):
-                kill(pid)
-            time.sleep(1)
-            if when != "open":
-                click()
-            check(f"crash: {kind} died, window {when}", wait=16)
-            app_log()
-            stop(p)
+    for kind in ("renderer", "browser"):
+        for when in ("open", "minimized", "minimized, taskbar", "closed, menu hidden"):
+            crash(kind, when)
+        crash(kind, "open", mode="tray")
+        crash(kind, "open", title=MENU)
+    for when in ("open", "minimized"):
+        crash("gpu-process", when)
 
 
 def part_busy():
