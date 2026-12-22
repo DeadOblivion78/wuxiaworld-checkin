@@ -107,7 +107,7 @@
         </form>
       </div>
       <div class="row between small links">
-        <span><button class="link" id="importBtn">Import from bookmarks</button> · <button class="link shuffle" id="shuffleBtn" aria-pressed="false" title="On: each run picks the novels to read and use free chapters on in a random order, to spread them out. Chapters inside a novel are still read in order.">Shuffle: off</button></span>
+        <span><button class="link" id="importBtn">Import from bookmarks</button> · <button class="link shuffle" id="shuffleBtn" aria-pressed="false" title="On: each run picks the novels to read and use free chapters on in a random order, to spread them out. Favorites are still read first. Chapters inside a novel are still read in order.">Shuffle: off</button></span>
         <span class="scan-links"><span class="seg mini" id="scanScope"><button type="button" data-sel="" title="Refresh, Full scan and Deep scan read every novel that's switched on">All</button><button type="button" data-sel="1" title="Refresh, Full scan and Deep scan read only the novels you tick, switched on or not">Selected</button></span><button class="link" id="scanBtn">Refresh</button> · <button class="link" id="fullScanBtn" title="Re-read every chapter group, including ones you fully own">Full scan</button> · <button class="link" id="deepScanBtn" title="Full scan that skips nothing: also reads the chapter list of novels with a free chapter waiting after the missions are done">Deep scan</button></span>
       </div>
       <div class="view small" id="viewBar">
@@ -120,7 +120,7 @@
       <div class="cols wide-only"><span>Novel</span><span>Current chapter</span><span>Status</span><span>Free</span><span>Next free</span><span>Today</span><span></span></div>
       <ul class="stories" id="stories"></ul>
       <p class="empty muted small hidden" id="noMatch"></p>
-      <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order (or shuffled, with Shuffle on), each from where you left off.</p>
+      <p class="empty muted small hidden" id="emptyStories">Add the stories you want read for the daily missions. They're read in this order, favorites first (Shuffle mixes the rest), each from where you left off.</p>
     </section>
 
     <section class="panel hidden" id="tab-settings">
@@ -217,6 +217,7 @@
       <button class="s-cover" title="Show all chapters"></button>
       <div class="s-novel">
         <div class="s-line">
+          <button class="s-fav" aria-label="Favorite"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9l1.9 3.9 4.2.6-3.05 3 .72 4.2L8 11.6l-3.77 2 .72-4.2-3.05-3 4.2-.6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></button>
           <button class="s-title" title="Open in your browser"></button>
           <span class="s-per"></span>
         </div>
@@ -295,6 +296,7 @@
   </div>
   <script src="view.js"></script>
   <script src="plan.js"></script>
+  <script src="log.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

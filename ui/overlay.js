@@ -78,7 +78,7 @@ function apply(snap) {
       const pct = n ? `<span class="s-pct" title="${p}% of the novel is yours"><span class="sb"><i class="bf" style="width:${(f / n) * 100}%"></i><i class="bo" style="width:${(o / n) * 100}%"></i></span><b>${p}%</b></span>` : '';
       return `<li class="story ${s.enabled ? '' : 'off'}" title="${esc(s.title || s.slug)}">
         <span class="s-cover" data-cover="${esc(s.slug)}" style="${coverBg(s)}">${coverInner(s)}</span>
-        <div class="s-novel"><div class="s-line"><span class="s-title" data-slug="${esc(s.slug)}" title="Open in your browser">${esc(s.title || s.slug)}</span></div></div>
+        <div class="s-novel"><div class="s-line">${s.favorite ? '<span class="fav" title="Favorite: read first">★</span>' : ''}<span class="s-title" data-slug="${esc(s.slug)}" title="Open in your browser">${esc(s.title || s.slug)}</span></div></div>
         <div class="s-main">
           <div class="s-line">${icon(cs)}<span class="s-chapter"><b>${esc(cur)}</b></span></div>
           <div class="s-line s-next">${next}<span class="ov-pct">${pct}</span></div>

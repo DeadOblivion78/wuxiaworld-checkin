@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "full_scan_stories",
     "deep_scan_stories",
     "set_story_scan",
+    "set_story_favorite",
     "test_direct",
     "get_state",
     "ui_alive",

@@ -37,7 +37,8 @@ Download the latest installer from
 2. Add stories: paste a novel link (for example
    `https://www.wuxiaworld.com/novel/overgeared`) or slug, or use **Import from
    bookmarks** and switch on the ones you want. Stories are read top to bottom;
-   use ↑ to reorder.
+   use ↑ to reorder. Click the **star** on a novel to make it a favorite:
+   favorites are read first, and Shuffle only mixes the rest.
    - By default a story starts at its **Continue Reading** chapter. To pick
      the chapter yourself, paste a chapter link (for example
      `https://www.wuxiaworld.com/novel/overgeared/og-chapter-21`) into the add

@@ -156,6 +156,19 @@ pub(crate) fn shuffle<T>(v: &mut [T], seed: u64) {
     }
 }
 
+/// Shuffle for a run: the favorites stay first, in list order, and only the
+/// rest is mixed. Returns the note for Activity, or None with nothing to mix.
+pub(crate) fn shuffle_stories(stories: &mut [Story]) -> Option<String> {
+    let favorites = stories.iter().take_while(|s| s.favorite).count();
+    let rest = &mut stories[favorites..];
+    if rest.len() < 2 {
+        return None;
+    }
+    shuffle(rest, random_seed());
+    let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
+    Some(format!("Shuffle on{}: this run's order is {}", if favorites > 0 { ", favorites first" } else { "" }, order.join(", ")))
+}
+
 /// Whether a story fills its gaps this run: the global switch is on, the
 /// user hasn't switched it off for this novel, it isn't stopped on an
 /// unconfirmed unlock, and the grid shows a gap (a locked chapter with an
@@ -1139,10 +1152,10 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode) -> Outcome {
     // Shuffle: a fresh random novel order for this run, so reading and free
     // chapters are spread over the list instead of always starting at the top.
     let mut stories = stories;
-    if state::snapshot(app)["settings"]["shuffle"] == true && mode == Mode::Full && stories.len() > 1 {
-        shuffle(&mut stories, random_seed());
-        let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
-        run.log(format!("Shuffle on: this run's order is {}", order.join(", ")));
+    if state::snapshot(app)["settings"]["shuffle"] == true && mode == Mode::Full {
+        if let Some(note) = shuffle_stories(&mut stories) {
+            run.log(note);
+        }
     }
 
     // Missions already redeemed for this reset period: reading more (and
@@ -1579,6 +1592,20 @@ mod tests {
         let mut one = vec![7];
         shuffle(&mut one, 42);
         assert_eq!(one, vec![7]);
+    }
+
+    #[test]
+    fn shuffle_leaves_the_favorites_in_front() {
+        let story = |i: u32| Story { slug: format!("n{i}"), favorite: i < 2, ..Default::default() };
+        for _ in 0..20 {
+            let mut v: Vec<Story> = (0..8).map(story).collect();
+            let note = shuffle_stories(&mut v).unwrap();
+            assert_eq!((v[0].slug.as_str(), v[1].slug.as_str(), v.len()), ("n0", "n1", 8));
+            assert!(note.starts_with("Shuffle on, favorites first"));
+        }
+        // One other novel, or none: nothing to mix.
+        assert!(shuffle_stories(&mut (0..3).map(story).collect::<Vec<_>>()).is_none());
+        assert!(shuffle_stories(&mut []).is_none());
     }
 
     fn map(states: &[&str]) -> ChapterMap {
