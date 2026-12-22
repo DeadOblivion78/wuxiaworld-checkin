@@ -5,7 +5,7 @@ The app is not modified or told about the test: this posts the same messages
 Windows sends the tray icon for a hover and a click. Run on a desktop session:
 
     pip install pillow
-    python e2e/windows-blank.py path\\to\\wuxiaworld-checkin.exe [rounds]
+    python e2e/windows-blank.py path\\to\\wuxiaworld-checkin.exe [open|reopen|crash|busy|all]
 
 It replaces the app's saved state, so don't run it on a PC that uses the app.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import ImageGrab
 
 EXE = Path(sys.argv[1]).resolve()
-ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 10
+PART = sys.argv[2] if len(sys.argv) > 2 else "all"
 APP_ID = "com.deadoblivion78.wuxiaworld-checkin"
 DATA = Path(os.environ["APPDATA"]) / APP_ID
 WINDOW, MENU = "Wuxiaworld Check-In", "Wuxiaworld stories"
@@ -129,7 +129,7 @@ def click(hover_ms=None, right=False):
 
 def look(title):
     """(colors on screen inside the window, image). A drawn page has hundreds
-    of colors; an empty one only a few."""
+    of colors more than an empty one, which shows the desktop's blur."""
     h = find(title)
     if not h or not u.IsWindowVisible(h) or u.IsIconic(h):
         return -1, None
@@ -143,7 +143,7 @@ def look(title):
 
 
 SHOTS = 0
-DRAWN = 150
+DRAWN = 1500 # drawn: 2,500 to 5,400; empty: 1 to about 700
 results = {}
 
 
@@ -189,60 +189,105 @@ def close(title=WINDOW):
         time.sleep(0.1)
 
 
-def main():
+def part_open():
+    """A click right after the pointer reaches the icon: the right-click menu
+    is being built in the background as the window opens."""
     for mode in ("window", "tray"):
-        # A click right after the pointer reaches the icon: the right-click
-        # menu is being built in the background as the window opens.
-        for i in range(ROUNDS):
-            d = (0, 30, 100, 250, 600)[i % 5]
+        for d in (0, 30, 100, 250, 600):
             p = start(mode)
             click(hover_ms=d)
-            if not check(f"{mode}: first click, {d} ms after hover"):
-                app_log()
+            check(f"{mode}: first click, {d} ms after hover", wait=10)
             if mode == "window":
                 close()
                 click(hover_ms=50)
-                if not check("window: closed, clicked again"):
-                    app_log()
+                check("window: closed, clicked again")
                 u.ShowWindow(find(WINDOW), 6)
                 time.sleep(1.5)
                 click(hover_ms=50)
-                if not check("window: minimized, clicked"):
-                    app_log()
+                check("window: minimized, clicked")
             stop(p)
     p = start("window")
     click(hover_ms=1500, right=True)
     check("menu: first right-click", MENU)
-    for _ in range(ROUNDS):
+    for _ in range(6):
         click(right=True)
         time.sleep(1)
         click(right=True)
         check("menu: right-click again", MENU)
     stop(p)
-    # A WebView2 process dies (crash, out of memory, graphics reset).
+
+
+def part_reopen():
+    """The only window closes, so WebView2 shuts its browser down. Clicking
+    while it's on its way out."""
+    p = start("window")
+    click()
+    check("reopen: first click", wait=10)
+    for _ in range(3):
+        for ms in (0, 50, 100, 200, 300, 450, 700, 1000, 2000):
+            close()
+            time.sleep(ms / 1000)
+            click()
+            if not check(f"reopen: {ms} ms after closing"):
+                app_log()
+                close()
+                click()
+                check("reopen: closed and clicked once more")
+    stop(p)
+
+
+def part_crash():
+    """A WebView2 process dies (crash, out of memory, sleep). How long is the
+    window empty?"""
     for kind in ("renderer", "gpu-process", "browser"):
-        for when in ("open", "minimized"):
+        for when in ("open", "minimized", "closed, menu hidden"):
             p = start("window")
             click(hover_ms=50)
-            check(f"before {kind} dies")
+            check(f"crash: before {kind} dies", wait=10)
             if when == "minimized":
                 u.ShowWindow(find(WINDOW), 6)
-                time.sleep(1)
+            elif when != "open":
+                close()
+            time.sleep(1)
             for pid, _ in webviews(kind):
                 kill(pid)
-            time.sleep(2)
-            if when == "minimized":
+            time.sleep(1)
+            if when != "open":
                 click()
-            check(f"{kind} died while {when}", wait=8)
+            check(f"crash: {kind} died, window {when}", wait=16)
             app_log()
             stop(p)
-    print("\nSummary (drawn / tries, slowest first paint)")
-    bad = 0
-    for k, v in results.items():
-        good = [f for ok, f in v if ok]
-        bad += len(v) - len(good)
-        print(f"  {len(good)}/{len(v)}  {max(good, default=0):.2f}s  {k}")
-    sys.exit(1 if bad else 0)
 
 
-main()
+def part_busy():
+    """Every core busy, so pages are slow to answer."""
+    hogs = [subprocess.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range((os.cpu_count() or 4) * 3)]
+    try:
+        p = start("window")
+        click(hover_ms=50)
+        check("busy: first click", wait=20)
+        for _ in range(4):
+            u.ShowWindow(find(WINDOW), 6)
+            time.sleep(21)  # past the app's 20 s between checks
+            click()
+            check("busy: minimized, clicked", wait=15)
+            close()
+            click()
+            check("busy: closed, clicked", wait=15)
+        app_log()
+        stop(p)
+    finally:
+        for h in hogs:
+            h.kill()
+
+
+for name, part in [("open", part_open), ("reopen", part_reopen), ("crash", part_crash), ("busy", part_busy)]:
+    if PART in ("all", name):
+        part()
+print("\nSummary (drawn / tries, slowest first paint)")
+bad = 0
+for k, v in results.items():
+    good = [f for ok, f in v if ok]
+    bad += len(v) - len(good)
+    print(f"  {len(good)}/{len(v)}  {max(good, default=0):.2f}s  {k}")
+sys.exit(1 if bad else 0)
