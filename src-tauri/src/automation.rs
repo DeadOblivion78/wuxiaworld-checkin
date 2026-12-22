@@ -261,16 +261,8 @@ impl Run<'_> {
             // Keys awarded per day for the last 7 days (oldest first), from
             // the page's award log. The last entry is today.
             if let (Some(reset), false) = (reset_at, r.awards.is_empty()) {
-                let day = 86_400_000;
-                let week: Vec<u64> = (0..7)
-                    .rev()
-                    .map(|k| {
-                        let (from, to) = (reset - (k + 1) * day - 120_000, reset - k * day - 120_000);
-                        r.awards.iter().filter(|a| a.at.is_some_and(|t| t >= from && t < to)).map(|a| a.keys).sum()
-                    })
-                    .collect();
-                s.keys_today = week.last().copied();
-                s.keys_week = week;
+                let awards: Vec<(i64, u64)> = r.awards.iter().filter_map(|a| Some((a.at?, a.keys))).collect();
+                s.set_key_awards(reset, &awards);
             }
             if let Some(reset) = reset_at {
                 let period_start = reset - 86_400_000 - 120_000;
@@ -1058,6 +1050,14 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
             Err(e) => state::log(app, "warn", format!("Reading without a window failed ({e}); using the window")),
         }
     }
+    // v0.2.30: Refresh, Full scan and Deep scan too.
+    if mode == Mode::Scan && crate::direct::enabled(app) {
+        match crate::direct::scan(app).await {
+            Ok(crate::direct::LightResult::Done(m)) => return Outcome::Done(m),
+            Ok(crate::direct::LightResult::Halted(m)) => return Outcome::Halted(m),
+            Err(e) => state::log(app, "warn", format!("Refreshing without a window failed ({e}); using the window")),
+        }
+    }
     let (show, dwell, goal) = {
         let s = state::snapshot(app);
         (
@@ -1068,11 +1068,8 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     };
     // A refresh opens straight onto the first novel page.
     let first = if mode == Mode::Scan {
-        let s = state::snapshot(app);
-        serde_json::from_value::<Vec<Story>>(s["stories"].clone())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|s| s.enabled)
+        scan_list(app)
+            .first()
             .map(|s| format!("{}/novel/{}", *SITE, s.slug))
     } else {
         None
@@ -1406,48 +1403,58 @@ async fn refresh_worker(run: &mut Run<'_>, mut first: Option<Story>, sh: &Shared
     }
 }
 
-/// The Refresh button: each enabled story's novel page, read and left. Two
+/// The novels a Refresh, Full scan or Deep scan reads: the ones the user
+/// ticked when it was started for selected novels (switched off for daily
+/// reading or not), otherwise every enabled one.
+pub(crate) fn scan_list(app: &AppHandle) -> Vec<Story> {
+    let st = app.state::<state::AppState>();
+    let only = st.scan_now.lock().unwrap().clone();
+    let d = st.data.lock().unwrap();
+    d.stories.iter().filter(|s| only.as_ref().map_or(s.enabled, |o| o.contains(&s.slug))).cloned().collect()
+}
+
+/// Novels that get only a timer check in this scan. Today's missions are all
+/// redeemed (as the dashboard shows them): a novel with a free chapter ready
+/// that wasn't read today has nothing new in its chapter grid, so only its
+/// free timer and Continue Reading are read. Nothing will be read until the
+/// reset anyway. A Deep scan skips nothing.
+pub(crate) fn scan_status_only(app: &AppHandle, stories: &[Story]) -> std::collections::HashSet<String> {
+    let state = app.state::<state::AppState>();
+    if state.deep_scan.load(std::sync::atomic::Ordering::SeqCst) {
+        state::log(app, "info", "Deep scan: reading every chapter group of every novel in it");
+        return Default::default();
+    }
+    let now = now_ms();
+    let done = {
+        let d = state.data.lock().unwrap();
+        d.status.missions_done() && d.status.reset_at_ms.is_some_and(|r| now < r)
+    };
+    let only: std::collections::HashSet<String> =
+        stories.iter().filter(|s| done && s.read_today == 0 && s.free_waiting(now) > 0).map(|s| s.slug.clone()).collect();
+    if !only.is_empty() {
+        state::log(
+            app,
+            "info",
+            format!(
+                "Missions are done for today: {} novel{} with a free chapter ready get only a timer check, no chapter list",
+                only.len(),
+                if only.len() == 1 { "" } else { "s" }
+            ),
+        );
+    }
+    only
+}
+
+/// The Refresh button: each enabled (or selected) story's novel page, read and left. Two
 /// reader windows share the list, so two novels are read at a time. If the
 /// site slows down or a novel fails, the second window stops and anything
 /// that failed is read again with one window.
 async fn refresh(run: &mut Run<'_>) -> Outcome {
     use std::sync::atomic::Ordering::SeqCst;
     let app = run.app;
-    let stories: Vec<Story> = {
-        let s = state::snapshot(app);
-        serde_json::from_value::<Vec<Story>>(s["stories"].clone()).unwrap_or_default()
-    }
-    .into_iter()
-    .filter(|s| s.enabled)
-    .collect();
+    let stories = scan_list(app);
     let total = stories.len();
-    // Today's missions are all redeemed (as the dashboard shows them): a
-    // novel with a free chapter ready that wasn't read today has nothing new
-    // in its chapter grid, so only its free timer and Continue Reading are
-    // read. Nothing will be read until the reset anyway. A Deep scan skips
-    // nothing.
-    let deep = app.state::<state::AppState>().deep_scan.load(SeqCst);
-    if deep {
-        run.log("Deep scan: reading every chapter group of every novel");
-    }
-    let status_only: std::collections::HashSet<String> = {
-        let state = app.state::<state::AppState>();
-        let d = state.data.lock().unwrap();
-        let st = &d.status;
-        let now = now_ms();
-        if !deep && st.missions_done() && st.reset_at_ms.is_some_and(|r| now < r) {
-            stories.iter().filter(|s| s.read_today == 0 && s.free_waiting(now) > 0).map(|s| s.slug.clone()).collect()
-        } else {
-            Default::default()
-        }
-    };
-    if !status_only.is_empty() {
-        run.log(format!(
-            "Missions are done for today: {} novel{} with a free chapter ready get only a timer check, no chapter list",
-            status_only.len(),
-            if status_only.len() == 1 { "" } else { "s" }
-        ));
-    }
+    let status_only = scan_status_only(app, &stories);
     let mut queue: std::collections::VecDeque<Story> = stories.into();
     // The first window already has the first novel open. The second one
     // opens straight onto the second novel.

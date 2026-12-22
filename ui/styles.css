@@ -426,3 +426,17 @@ section.today .streak-box { padding: 8px 10px; border-radius: 10px; background: 
   .tm-foot span:last-child { display: none; }
 }
 .tm-top { overflow: hidden; }
+
+/* v0.2.30: Refresh, Full scan and Deep scan on all or selected novels. */
+.scan-links { white-space: nowrap; }
+.links { flex-wrap: wrap; row-gap: 6px; }
+.seg.mini { display: inline-flex; margin-right: 8px; vertical-align: middle; }
+.seg.mini button { padding: 2px 8px; font-size: 11.5px; }
+.s-pick { display: none; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.picking .s-pick { display: block; }
+.picking .story { padding-left: 34px; }
+@media (min-width: 1000px) {
+  .picking .story, .picking .cols { padding-left: 42px; }
+  .picking .s-pick { left: 14px; }
+  .picking .s-cover { left: 42px; }
+}

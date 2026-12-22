@@ -105,7 +105,7 @@
       </div>
       <div class="row between small links">
         <span><button class="link" id="importBtn">Import from bookmarks</button> · <button class="link shuffle" id="shuffleBtn" aria-pressed="false" title="On: each run picks the novels to read and use free chapters on in a random order, to spread them out. Chapters inside a novel are still read in order.">Shuffle: off</button></span>
-        <span><button class="link" id="scanBtn">Refresh</button> · <button class="link" id="fullScanBtn" title="Re-read every chapter group, including ones you fully own">Full scan</button> · <button class="link" id="deepScanBtn" title="Full scan that skips nothing: also reads the chapter list of novels with a free chapter waiting after the missions are done">Deep scan</button></span>
+        <span class="scan-links"><span class="seg mini" id="scanScope"><button type="button" data-sel="" title="Refresh, Full scan and Deep scan read every novel that's switched on">All</button><button type="button" data-sel="1" title="Refresh, Full scan and Deep scan read only the novels you tick, switched on or not">Selected</button></span><button class="link" id="scanBtn">Refresh</button> · <button class="link" id="fullScanBtn" title="Re-read every chapter group, including ones you fully own">Full scan</button> · <button class="link" id="deepScanBtn" title="Full scan that skips nothing: also reads the chapter list of novels with a free chapter waiting after the missions are done">Deep scan</button></span>
       </div>
       <div class="cols wide-only"><span>Novel</span><span>Current chapter</span><span>Status</span><span>Free</span><span>Next free</span><span>Today</span><span></span></div>
       <ul class="stories" id="stories"></ul>
@@ -179,7 +179,7 @@
 
       <div class="group">
         <div class="group-title">Run without windows</div>
-        <label class="toggle" title="Check-ins, reward checks, chapter reads and mission redeems go straight to Wuxiaworld's own API, with no browser window. If that fails, the hidden window is used as before. Refresh and the scans still use the window for now."><span>Check-in, rewards and reading without a window</span><input type="checkbox" id="directMode" /><i></i></label>
+        <label class="toggle" title="Check-ins, reward checks, chapter reads, mission redeems, Refresh and the scans go straight to Wuxiaworld's own API, with no browser window. If that fails, the hidden window is used as before."><span>Run and refresh without a window</span><input type="checkbox" id="directMode" /><i></i></label>
         <p class="small muted">Checks whether runs can skip the browser window and use Wuxiaworld's own requests. It renews your login once without the window, and reads your next owned or free chapter once to see if it counts toward the missions. It never spends keys or karma. Results go to Activity.</p>
         <div class="row between">
           <span class="small" id="directText"></span>
@@ -203,6 +203,7 @@
   </main>
   <template id="storyTpl">
     <li class="story">
+      <input type="checkbox" class="s-pick" title="Include in Refresh, Full scan and Deep scan" aria-label="Include in Refresh, Full scan and Deep scan" />
       <button class="s-cover" title="Show all chapters"></button>
       <div class="s-novel">
         <div class="s-line">

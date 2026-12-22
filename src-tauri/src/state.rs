@@ -61,6 +61,9 @@ pub struct Settings {
     /// instead of the off-screen reader window (v0.2.28: the rewards check,
     /// check-in and mission redeems). On by default.
     pub direct_mode: bool,
+    /// Refresh, Full scan and Deep scan only read the novels ticked for them
+    /// (Story::scan_pick). Off by default: they read every enabled novel.
+    pub scan_selected: bool,
     /// Fields from other app versions, kept as-is so nothing is lost when
     /// moving between versions (including back to an older one).
     #[serde(flatten)]
@@ -89,6 +92,7 @@ impl Default for Settings {
             shuffle: false,
             reset_check: true,
             direct_mode: true,
+            scan_selected: false,
             extra: Default::default(),
         }
     }
@@ -164,6 +168,8 @@ pub struct Story {
     pub next_status: Option<String>,
     /// Owned or free chapters in a row after the current one.
     pub owned_ahead: Option<u32>,
+    /// Ticked for Refresh, Full scan and Deep scan (Settings::scan_selected).
+    pub scan_pick: bool,
     /// Fill the gaps for this novel: None follows the default (on when the
     /// chapter grid shows a gap), Some(false) is the user's off switch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,6 +416,19 @@ impl Status {
     pub fn checkin_done(&self) -> bool {
         self.reset_at_ms.is_some() && self.checkin_for_reset == self.reset_at_ms
     }
+    /// Keys awarded per day for the 7 days up to `reset` (oldest first), from
+    /// (time, keys) awards. The last entry is today.
+    pub fn set_key_awards(&mut self, reset: i64, awards: &[(i64, u64)]) {
+        let day = 86_400_000;
+        self.keys_week = (0..7)
+            .rev()
+            .map(|k| {
+                let (from, to) = (reset - (k + 1) * day - 120_000, reset - k * day - 120_000);
+                awards.iter().filter(|(t, _)| (from..to).contains(t)).map(|(_, n)| n).sum()
+            })
+            .collect();
+        self.keys_today = self.keys_week.last().copied();
+    }
     pub fn missions_done(&self) -> bool {
         !self.missions.is_empty() && self.missions.iter().all(|m| m.redeemed)
     }
@@ -438,6 +457,11 @@ pub struct AppState {
     /// The next Refresh is a Deep scan: a Full scan that also reads the
     /// chapter list of every novel, even after the missions are done.
     pub deep_scan: AtomicBool,
+    /// The novels the next Refresh reads (None: every enabled one), and the
+    /// ones the running Refresh does. Apart, so a click during a Refresh
+    /// keeps its own selection.
+    pub scan_next: Mutex<Option<Vec<String>>>,
+    pub scan_now: Mutex<Option<Vec<String>>>,
 }
 
 fn newest_backup(dir: &std::path::Path) -> Option<PathBuf> {
@@ -505,6 +529,8 @@ impl AppState {
             force_scan: AtomicBool::new(upgraded),
             full_scan: AtomicBool::new(deep),
             deep_scan: AtomicBool::new(deep),
+            scan_next: Mutex::new(None),
+            scan_now: Mutex::new(None),
         }
     }
 
@@ -522,8 +548,32 @@ impl AppState {
         }
     }
 
+    /// A Refresh, Full scan or Deep scan button: every enabled novel, or only
+    /// the ticked ones.
+    pub fn request_scan(&self, full: bool, deep: bool) -> Result<(), String> {
+        let only = {
+            let d = self.data.lock().unwrap();
+            d.settings.scan_selected.then(|| d.stories.iter().filter(|s| s.scan_pick).map(|s| s.slug.clone()).collect::<Vec<_>>())
+        };
+        if only.as_ref().is_some_and(|o| o.is_empty()) {
+            return Err("Tick at least one novel first, or switch back to All".into());
+        }
+        if full {
+            self.full_scan.store(true, Ordering::SeqCst);
+        }
+        if deep {
+            self.deep_scan.store(true, Ordering::SeqCst);
+        }
+        *self.scan_next.lock().unwrap() = only;
+        self.force_scan.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+        Ok(())
+    }
+
     pub fn request_run(&self, scan_only: bool) {
         if scan_only {
+            // Asked for by the app itself (a story was added): every novel.
+            *self.scan_next.lock().unwrap() = None;
             self.force_scan.store(true, Ordering::SeqCst);
         } else {
             self.force_run.store(true, Ordering::SeqCst);
@@ -588,4 +638,39 @@ pub fn set_phase(app: &AppHandle, phase: Option<&str>) {
     let st = app.state::<AppState>();
     st.data.lock().unwrap().status.phase = phase.map(String::from);
     emit(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_read_the_ticked_novels_only_when_asked() {
+        let st = AppState::load(std::env::temp_dir().join(format!("ww-scan-{}", std::process::id())).join("state.json"), "test");
+        let story = |slug: &str, scan_pick| Story { slug: slug.into(), scan_pick, ..Default::default() };
+        st.data.lock().unwrap().stories = vec![story("a", false), story("b", true)];
+        // All: no list, so every enabled novel.
+        st.request_scan(false, false).unwrap();
+        assert_eq!(*st.scan_next.lock().unwrap(), None);
+        st.data.lock().unwrap().settings.scan_selected = true;
+        st.request_scan(true, false).unwrap();
+        assert_eq!(*st.scan_next.lock().unwrap(), Some(vec!["b".to_string()]));
+        // A refresh the app starts itself still reads every novel.
+        st.request_run(true);
+        assert_eq!(*st.scan_next.lock().unwrap(), None);
+        // Nothing ticked: refused, and nothing is started.
+        st.data.lock().unwrap().stories[1].scan_pick = false;
+        st.force_scan.store(false, Ordering::SeqCst);
+        assert!(st.request_scan(false, true).is_err());
+        assert!(!st.force_scan.load(Ordering::SeqCst) && !st.deep_scan.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn keys_per_day_split_at_the_reset() {
+        let (day, reset) = (86_400_000, 10 * 86_400_000);
+        let mut s = Status::default();
+        // Today: check-in 5 and missions 2 + 2. Yesterday: 13. Last one is too old.
+        s.set_key_awards(reset, &[(reset - day + 60_000, 5), (reset - 500_000, 2), (reset - 900_000, 2), (reset - day - 600_000, 13), (reset - 8 * day, 7)]);
+        assert_eq!((s.keys_today, s.keys_week), (Some(9), vec![0, 0, 0, 0, 0, 13, 9]));
+    }
 }

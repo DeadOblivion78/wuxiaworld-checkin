@@ -388,6 +388,9 @@ function renderStories(stories) {
     li.querySelector('.s-today').title = s.lastReadMs ? `Last read ${new Date(s.lastReadMs).toLocaleString()}` : '';
     li.querySelector('.s-note').textContent = s.note || '';
     renderGapLine(li, s);
+    const pick = li.querySelector('.s-pick');
+    pick.checked = !!s.scanPick;
+    pick.onchange = () => call('set_story_scan', { slug: s.slug, on: pick.checked });
     const en = li.querySelector('.s-enabled');
     en.checked = !!s.enabled;
     en.onchange = () => call('set_story_enabled', { slug: s.slug, enabled: en.checked });
@@ -553,6 +556,14 @@ function renderSettings() {
   $('showReader').checked = se.showReader;
   $('freeSweep').checked = se.freeSweep !== false;
   $('fillGaps').checked = se.fillGaps !== false;
+  const picked = S.stories.filter((s) => s.scanPick).length;
+  for (const b of document.querySelectorAll('#scanScope button')) {
+    const on = !!b.dataset.sel === !!se.scanSelected;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    if (b.dataset.sel) b.textContent = se.scanSelected ? `Selected (${picked})` : 'Selected';
+  }
+  $('tab-stories').classList.toggle('picking', !!se.scanSelected);
   $('shuffleBtn').textContent = se.shuffle ? '⤨ Shuffle: on' : 'Shuffle: off';
   $('shuffleBtn').classList.toggle('on', !!se.shuffle);
   $('shuffleBtn').setAttribute('aria-pressed', String(!!se.shuffle));
@@ -650,9 +661,20 @@ showTab('stories');
 
 $('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
 $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S.settings.paused });
-$('scanBtn').onclick = () => call('refresh_stories').then(() => flash('Refreshing stories in the background…', 'warn'));
-$('fullScanBtn').onclick = () => call('full_scan_stories').then(() => flash('Full scan: re-reading every chapter group in the background…', 'warn'));
-$('deepScanBtn').onclick = () => call('deep_scan_stories').then(() => flash('Deep scan: re-reading every chapter group of every novel in the background…', 'warn'));
+// What Refresh, Full scan and Deep scan read: all novels, or the ticked ones.
+const scanWhat = () => {
+  if (!S.settings.scanSelected) return 'all novels';
+  const n = S.stories.filter((s) => s.scanPick).length;
+  return `${n} selected novel${n === 1 ? '' : 's'}`;
+};
+for (const b of document.querySelectorAll('#scanScope button')) {
+  b.onclick = () => saveSettings({ scanSelected: !!b.dataset.sel }).then(() => {
+    if (b.dataset.sel) flash('Tick the novels that Refresh, Full scan and Deep scan should read', 'warn');
+  });
+}
+$('scanBtn').onclick = () => call('refresh_stories').then(() => flash(`Refreshing ${scanWhat()} in the background…`, 'warn'));
+$('fullScanBtn').onclick = () => call('full_scan_stories').then(() => flash(`Full scan: re-reading every chapter group of ${scanWhat()} in the background…`, 'warn'));
+$('deepScanBtn').onclick = () => call('deep_scan_stories').then(() => flash(`Deep scan: re-reading everything in ${scanWhat()} in the background…`, 'warn'));
 $('directBtn').onclick = async () => {
   $('directBtn').disabled = true;
   $('directText').textContent = 'Testing…';
