@@ -1,0 +1,39 @@
+name: Windows blank-window test
+
+# Real Windows, real tray clicks, and WebView2 processes killed on purpose: the
+# window must never stay empty. Slow, so it runs when the code that watches
+# WebView2 changes, or by hand; releases don't wait for it.
+on:
+  pull_request:
+    paths: [src-tauri/src/engine.rs, e2e/windows-blank.py, .github/workflows/windows-blank.yml]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build for the Windows window test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, shared-key: windows-blank }
+      - run: cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+        env: { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-blank-exe, path: src-tauri/target/release/wuxiaworld-checkin.exe, retention-days: 1 }
+
+  test:
+    name: Window test (${{ matrix.part }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { part: [open, reopen, crash, busy] }
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows-blank-exe, path: app }
+      - run: pip install pillow
+      - run: python -u e2e/windows-blank.py app/wuxiaworld-checkin.exe ${{ matrix.part }}

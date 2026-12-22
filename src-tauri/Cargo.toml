@@ -1,6 +1,6 @@
 [package]
 name = "wuxiaworld-checkin"
-version = "0.2.40"
+version = "0.2.41"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false
@@ -25,6 +25,11 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
 keyring = { version = "3" }
+
+# The same versions wry uses: engine.rs talks to the webviews wry made.
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 opt-level = "s"

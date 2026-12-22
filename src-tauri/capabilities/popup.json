@@ -10,6 +10,7 @@
     "core:default",
     "allow-get-state",
     "allow-ui-alive",
+    "allow-ui-drawn",
     "allow-app-seen",
     "allow-overlay-action",
     "allow-story-covers",
