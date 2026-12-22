@@ -51,7 +51,7 @@ function apply(snap) {
   const ft = snap.freeTotal || 0;
   const fe = $('freeTotal');
   fe.classList.toggle('hidden', !ft);
-  fe.classList.toggle('ready', !allRedeemed && !!se.freeSweep && ft >= (se.freeSweepAt || 10));
+  fe.classList.toggle('ready', !allRedeemed);
   fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready${allRedeemed ? ' · saved until the reset' : ''}`;
 
   $('pauseBtn').textContent = se.paused ? 'Resume' : 'Pause';

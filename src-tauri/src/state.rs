@@ -35,10 +35,6 @@ pub struct Settings {
     pub app_mode: String,
     /// Off by default: updates install on their own. On: only notify.
     pub manual_updates: bool,
-    /// Forward through free chapters once enough are waiting across stories.
-    pub free_sweep: bool,
-    /// How many waiting free chapters trigger that (default 10).
-    pub free_sweep_at: u32,
     /// Fill the gaps: use free unlocks on each novel's oldest locked chapter
     /// (from the chapter grid) instead of the next chapter after the
     /// current one. Per novel it can be switched off (Story::fill_gaps).
@@ -84,8 +80,6 @@ impl Default for Settings {
             paused: false,
             app_mode: "tray".into(),
             manual_updates: false,
-            free_sweep: true,
-            free_sweep_at: 10,
             fill_gaps: true,
             start_minimized: false,
             refresh_on_start: true,
@@ -274,7 +268,6 @@ pub struct Status {
     pub checkin_at_ms: Option<i64>,
     pub last_run_ms: Option<i64>,
     pub last_result: Option<String>,
-    pub next_attempt_ms: Option<i64>,
     /// Set just before the app restarts to update: whether the app's window
     /// was in use, so the new version opens it again only then.
     pub reopen_after_update: Option<bool>,
@@ -284,8 +277,6 @@ pub struct Status {
     pub update_available: Option<String>,
     /// Why signing in needs the user (e.g. an authenticator code).
     pub login_note: Option<String>,
-    /// Last time a free-chapter sweep started (unix ms).
-    pub last_sweep_ms: Option<i64>,
     /// Last time the daily chapter-list read started (unix ms).
     pub last_chapter_scan_ms: Option<i64>,
     /// The daily reset that passed and the user hasn't looked at yet: the
@@ -406,19 +397,9 @@ impl Persisted {
     pub fn free_total(&self, now: i64) -> u32 {
         self.stories.iter().map(|s| s.free_waiting(now)).sum()
     }
-    /// Enough free chapters are waiting to finish today's missions with them.
-    /// Never once the missions are redeemed: those chapters would earn nothing.
-    pub fn sweep_due(&self, now: i64) -> bool {
-        self.settings.free_sweep
-            && !self.status.missions_done()
-            && self.free_total(now) >= self.settings.free_sweep_at.max(1)
-    }
 }
 
 impl Status {
-    pub fn checkin_done(&self) -> bool {
-        self.reset_at_ms.is_some() && self.checkin_for_reset == self.reset_at_ms
-    }
     /// Keys awarded per day for the 7 days up to `reset` (oldest first), from
     /// (time, keys) awards. The last entry is today.
     pub fn set_key_awards(&mut self, reset: i64, awards: &[(i64, u64)]) {
@@ -528,7 +509,8 @@ impl AppState {
             data: Mutex::new(data),
             path,
             wake: Notify::new(),
-            force_run: AtomicBool::new(false),
+            // e2e: nothing clicks Run now there, so debug builds can start with one.
+            force_run: AtomicBool::new(cfg!(debug_assertions) && std::env::var_os("WW_RUN_NOW").is_some()),
             force_scan: AtomicBool::new(upgraded),
             full_scan: AtomicBool::new(deep),
             deep_scan: AtomicBool::new(deep),
@@ -599,7 +581,8 @@ impl AppState {
         scan
     }
 
-    /// Have a full run start now.
+    /// Have a full run (the only one that reads chapters) start now. Only
+    /// for the user's click on Run now.
     pub fn request_run(&self) {
         self.force_run.store(true, Ordering::SeqCst);
         self.wake.notify_one();

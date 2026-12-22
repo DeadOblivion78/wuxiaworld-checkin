@@ -973,15 +973,6 @@ impl Reader<'_> {
             let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
             self.log(format!("Shuffle on: this run's order is {}", order.join(", ")));
         }
-        let sweep = {
-            let st = app.state::<state::AppState>();
-            let d = st.data.lock().unwrap();
-            d.sweep_due(now_ms())
-        };
-        if sweep {
-            state::update(app, |d| d.status.last_sweep_ms = Some(state::now_ms()));
-        }
-
         let mut total_read = 0;
         let mut touched: Vec<String> = Vec::new();
         if all_redeemed(&missions) {
@@ -1110,7 +1101,7 @@ impl Reader<'_> {
             let marked = match self.read_one(&name, &c, by_timer, keys0, karma0)? {
                 Some(m) => m,
                 None if by_timer => {
-                    self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+                    self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; the next run tries again".into()));
                     self.park(&slug, &name, &list, last_owned, &c, true);
                     break;
                 }

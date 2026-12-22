@@ -48,8 +48,10 @@ Download the latest installer from
      list (free chapter ready, has gaps, chapter count and more) and **Sort
      by** orders it. These only change what you see: runs keep the reading
      order, and ↑ works while the list is sorted by Reading order.
-3. That's it. It checks on the interval you set (seconds, minutes or hours)
-   and only does real work when something is left for the day.
+3. Click **Run now** to read chapters for the day's missions. Reading never
+   starts on its own. The daily check-in, redeeming finished missions and
+   keeping the list fresh do, on the interval you set (seconds, minutes or
+   hours).
 
 ## What a run does
 
@@ -99,8 +101,8 @@ box: the streak tier (e.g. Immersed Reader), its progress (8/28 days) and the
 next streak rewards (Day 8 to 12, with the bonus day). In the Window style
 the app remembers its size and place (and whether it was maximized).
 
-If a run can't finish (not enough free chapters yet), it waits until the next
-story timer is due, then tries again. A new day starts at the site's reset
+If a run can't finish (not enough free chapters yet), click **Run now** again
+once more are ready. A new day starts at the site's reset
 (the "Resets in" timer, 00:00 UTC).
 
 ## Never spending keys or karma
@@ -136,7 +138,6 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 | Launch at login | off |
 | Notifications | on (problems, and once a day when the missions are done) |
 | Show the reader window while it runs | off (it runs off-screen) |
-| Use free chapters once 10 are ready | on. The Today card adds up the free chapters waiting across your stories. Once they reach 10 and today's missions aren't finished, the app checks right away and uses them for the missions. It first reads the daily-rewards page, and if all missions are already redeemed it reads nothing and saves the free chapters until the reset. Free timer only, never keys or karma, and novels with Auto Unlock on are skipped |
 | Fill gaps first (oldest locked chapter) | on. See [Fill the gaps](#fill-the-gaps); each novel can be switched off on its own |
 | Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 

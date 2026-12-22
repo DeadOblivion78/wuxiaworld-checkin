@@ -17,13 +17,13 @@ node e2e/story-view.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
-{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":4,"fillGaps":false},
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},
  "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},
   {"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3","freeReady":true,"freeAvailable":2},
   {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app.log 2>&1 & APP=$!
 trap 'kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true' EXIT
 for _ in $(seq "$WAIT"); do
@@ -46,7 +46,7 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   const lastRead = s.events.map((e) => /^read /.test(e)).lastIndexOf(true);
   if (!(s.events.indexOf("redeemed 2") >= 0 && s.events.indexOf("redeemed 2") < lastRead)) fail.push("missions only redeemed at the end");
   if (s.readSet.includes("realm-walker/1") || !s.readSet.includes("realm-walker/3")) fail.push("pinned start chapter ignored");
-  // 4 free chapters were waiting (sweep threshold 4), but once the missions
+  // Free chapters were still waiting, but once the missions
   // are redeemed extra chapters earn nothing: the last story is left alone.
   const im = "immortality-simulator";
   if (s.events.some((e) => e.includes(im))) fail.push("used free chapters after the missions were done");
@@ -74,12 +74,12 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
 kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
-{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":2},
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false},
  "stories":[{"slug":"overgeared","enabled":true,"freeReady":true,"freeAvailable":1},
   {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
 JSON
 MOCK_DONE=1 node e2e/mock-site.mjs > /tmp/ww-mock2.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app2.log 2>&1 & APP=$!
 for _ in $(seq 120); do
   sleep 1
@@ -105,12 +105,12 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 kill $APP $MOCK 2>/dev/null; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
-{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"freeSweepAt":1,"fillGaps":false},
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},
  "stories":[{"slug":"overgeared","enabled":true,"freeReady":true,"freeAvailable":1,"parked":true,"nextLocked":true,
   "chapterStatus":"owned","chapterLabel":"Chapter 23","chapterUrl":"http://127.0.0.1:4599/novel/overgeared/ch-23"}]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock3.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app3.log 2>&1 & APP=$!
 for _ in $(seq 120); do
   sleep 1
@@ -229,7 +229,7 @@ fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
   stories: [st("done-novel"), st("gappy"), st("stale")] }));
 ' "$DATA" "$NOW"
 node e2e/mock-site.mjs > /tmp/ww-mock5.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app5.log 2>&1 & APP=$!
 for _ in $(seq 600); do
   sleep 1
@@ -289,7 +289,7 @@ fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
 ' "$DATA" "$NOW"
 node e2e/mock-site.mjs > /tmp/ww-mock6.log 2>&1 & MOCK=$!
 T0=$(date +%s)
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app6.log 2>&1 & APP=$!
 for _ in $(seq 240); do
   sleep 1
@@ -408,7 +408,7 @@ cat > "$DATA/state.json" <<'JSON'
   {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock9.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app9.log 2>&1 & APP=$!
 for _ in $(seq "$WAIT"); do
   sleep 1
@@ -451,7 +451,7 @@ fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
   stories: [{ slug: "gap-site", enabled: true, chapterMapAtMs: now, freeReady: true, freeAvailable: 1 }] }));
 ' "$DATA" "$NOW"
 node e2e/mock-site.mjs > /tmp/ww-mock10.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app10.log 2>&1 & APP=$!
 for _ in $(seq 240); do
   sleep 1
@@ -491,7 +491,7 @@ cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":12,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"refreshOnStart":false},"stories":[]}
 JSON
 node e2e/mock-site.mjs > /tmp/ww-mock11.log 2>&1 & MOCK=$!
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app11.log 2>&1 & APP=$!
 for _ in $(seq 180); do
   sleep 1
@@ -523,6 +523,38 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 }); });
 ' "$DATA/state.json"
 
+# Run 13 (before the long run 12): nobody clicks Run now. Missions are open and
+# free chapters are ready, but the app may only refresh the novels and check
+# the rewards page. It must never open a chapter.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":12,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},
+ "stories":[{"slug":"overgeared","enabled":true},{"slug":"immortality-simulator","enabled":true}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock13.log 2>&1 & MOCK=$!
+WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app13.log 2>&1 & APP=$!
+for _ in $(seq 120); do
+  sleep 1
+  grep -q '"lastResult": "Stories and rewards refreshed' "$DATA/state.json" 2>/dev/null && break
+done
+sleep 60 # several "Check every" ticks
+cat /tmp/ww-mock13.log
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.chapterHits || s.events.some((e) => /^(read|FREE|!!!)/.test(e))) fail.push(`opened chapters without a click: ${s.chapterHits} ${s.events.join(" | ")}`);
+  if (d.status.lastResult !== "Stories and rewards refreshed") fail.push(`app result: ${d.status.lastResult}`);
+  if (!d.stories.some((x) => x.freeReady)) fail.push("no free chapter was ready, so the run proves nothing");
+  if (!(s.rewardsHits >= 3)) fail.push(`rewards page only opened ${s.rewardsHits} times`);
+  console.log("app (no click):", d.status.lastResult, "| rewards loads", s.rewardsHits, "| chapter loads", s.chapterHits || 0);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (never reads without Run now)");
+}); });
+' "$DATA/state.json"
+
 # Run 12: the one check right after the daily reset. "Check every" is an
 # hour, so only the reset can wake the app: it must open the rewards page
 # once, about 90 s after the reset, raise the red dot, and not check again.
@@ -538,7 +570,7 @@ RESET_AT=$(( ( ($(date +%s) * 1000 + 180000) / Q + 1) * Q ))
 node e2e/mock-site.mjs > /tmp/ww-mock12.log 2>&1 & MOCK=$!
 sleep 1
 curl -s "http://127.0.0.1:4599/__resetAt?ms=$RESET_AT" > /dev/null
-WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
   ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app12.log 2>&1 & APP=$!
 echo "run 12: reset at $(date -d @$((RESET_AT / 1000)))"
 while [ $(( $(date +%s) * 1000 )) -lt $(( RESET_AT + 150000 )) ]; do sleep 5; done
