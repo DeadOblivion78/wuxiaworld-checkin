@@ -689,40 +689,6 @@ fn clear_reset_badge(app: &AppHandle) {
 
 // -------------------------------------------------------------- scheduler --
 
-fn should_run(d: &state::Persisted, now: i64) -> bool {
-    let s = &d.status;
-    if d.settings.paused || s.halted.is_some() || s.running {
-        return false;
-    }
-    if s.logged_in == Some(false) && !(d.settings.auto_relogin && creds::has()) {
-        return false; // waiting for the user to sign in
-    }
-    let in_period = s.reset_at_ms.is_some_and(|r| now < r);
-    if !in_period {
-        return true; // new day (or never ran)
-    }
-    // Enough free chapters are waiting: forward through them now, at most
-    // once every 30 minutes so a stubborn timer can't cause a loop.
-    if d.sweep_due(now) && s.last_sweep_ms.is_none_or(|t| now - t >= 30 * 60_000) {
-        return true;
-    }
-    if s.checkin_done() && (s.missions_done() || d.stories.iter().all(|st| !st.enabled)) {
-        return false;
-    }
-    now >= s.next_attempt_ms.unwrap_or(0)
-}
-
-/// When the scheduler should wake for the next try at today's missions, so a
-/// free chapter is used soon after its countdown ends even when the "Check
-/// every" interval is long. Only a time still ahead and before the reset:
-/// one that has passed waits for the regular tick (so a run that keeps
-/// failing can't loop), and the new day keeps to its own schedule.
-fn attempt_wake_at(d: &state::Persisted, now: i64) -> Option<i64> {
-    let t = d.status.next_attempt_ms?;
-    let reset = d.status.reset_at_ms?;
-    (t > now && t < reset && should_run(d, t)).then_some(t)
-}
-
 /// Once a day, re-read every story's chapter list (free / owned / locked)
 /// in the background. At most every 6 hours, so a page that can't be read
 /// doesn't cause a loop.
@@ -746,18 +712,21 @@ fn chapters_due(d: &state::Persisted, now: i64) -> Vec<String> {
         .collect()
 }
 
-/// The light rewards check on the "Check every" timer: only when signed in,
-/// nothing else is running, and not more often than once a minute however
-/// short the interval is, so the app stays light.
+/// The light rewards check on the "Check every" timer: only when nothing else
+/// is running, and not more often than once a minute however short the
+/// interval is, so the app stays light. Signed out with a saved login, it
+/// tries to sign back in at most every half hour.
 fn light_due(d: &state::Persisted, now: i64, last: i64) -> bool {
-    light_allowed(d) && now - last >= LIGHT_MIN_MS
+    let every = if d.status.logged_in == Some(false) { 30 * 60_000 } else { LIGHT_MIN_MS };
+    light_allowed(d) && now - last >= every
 }
 
-/// The rewards page may be opened: signed in, not paused or halted, and
-/// nothing else running.
+/// The rewards page may be opened: not paused or halted, nothing else
+/// running, and not waiting for the user to sign in.
 fn light_allowed(d: &state::Persisted) -> bool {
     let s = &d.status;
-    !(d.settings.paused || s.halted.is_some() || s.running || s.logged_in != Some(true))
+    let signed_out = s.logged_in == Some(false) && !(d.settings.auto_relogin && creds::has());
+    !(d.settings.paused || s.halted.is_some() || s.running || signed_out)
 }
 
 /// How long after the reset the post-reset check waits, so the site has
@@ -807,32 +776,15 @@ async fn do_light(app: &AppHandle) {
             state::log(app, "error", m.clone());
             notify(app, "Automation halted", &m);
         }
+        Outcome::NeedsLogin => {
+            state::log(app, "warn", SIGN_IN_NEEDED);
+            notify(app, "Sign in needed", SIGN_IN_NEEDED);
+        }
         _ => {}
     }
 }
 
-/// When to try again if today's work isn't finished.
-fn next_attempt(d: &state::Persisted, now: i64) -> Option<i64> {
-    let s = &d.status;
-    let reset = s.reset_at_ms.unwrap_or(now + 3_600_000);
-    if !s.checkin_done() {
-        return Some((now + 30 * 60_000).min(reset + 60_000));
-    }
-    if s.missions_done() {
-        return Some(reset + 60_000);
-    }
-    let soonest_free = d
-        .stories
-        .iter()
-        .filter(|st| st.enabled && !st.auto_unlock_on)
-        .filter_map(|st| if st.free_ready { Some(now + 30 * 60_000) } else { st.free_at_ms })
-        .filter(|&t| t > now)
-        .min();
-    Some(match soonest_free {
-        Some(t) => (t + 90_000).min(reset + 60_000),
-        None => (now + 3 * 3_600_000).min(reset + 60_000),
-    })
-}
+const SIGN_IN_NEEDED: &str = "Open the tray popup and sign in to Wuxiaworld so the daily check-in can continue.";
 
 /// A run in its own task: if anything in it fails badly, the run ends with
 /// a note in Activity and the app carries on.
@@ -848,9 +800,8 @@ async fn do_run_guarded(app: &AppHandle, mode: Mode) {
         state::update(app, |d| {
             d.status.running = false;
             d.status.phase = None;
-            d.status.next_attempt_ms = Some(now_ms() + 30 * 60_000);
         });
-        state::log(app, "error", "A run stopped because of an internal error. It will try again later.");
+        state::log(app, "error", "A run stopped because of an internal error.");
     }
 }
 
@@ -866,7 +817,7 @@ async fn do_run(app: &AppHandle, mode: Mode) {
         Outcome::Retry(m) => ("Wuxiaworld Check-In", m.clone(), "warn"),
         Outcome::NeedsLogin => (
             "Sign in needed",
-            "Open the tray popup and sign in to Wuxiaworld so the daily check-in can continue.".to_string(),
+            SIGN_IN_NEEDED.to_string(),
             "warn",
         ),
         Outcome::Halted(m) => ("Automation halted", m.clone(), "error"),
@@ -880,27 +831,22 @@ async fn do_run(app: &AppHandle, mode: Mode) {
         if let Outcome::Halted(m) = &outcome {
             d.status.halted = Some(m.clone());
         }
-        // Reset per-story daily counters when a new period starts.
-        d.status.next_attempt_ms = next_attempt(d, now);
-        if matches!(outcome, Outcome::Retry(_)) {
-            d.status.next_attempt_ms = Some(now + RETRY_MS as i64);
-        }
         // Notify on problems always, on success once per day.
         !matches!(outcome, Outcome::Done(_) | Outcome::Retry(_)) || (mode == Mode::Full && d.status.missions_done())
     });
     if notify_it {
         notify(app, title, &body);
     }
-    // The reader window couldn't open: try the same run again shortly, a few
-    // times at most, instead of waiting for the next tick.
-    if matches!(outcome, Outcome::Retry(_)) {
+    // The reader window couldn't open: try a Refresh again shortly, a few
+    // times at most. A reading run waits for the user to click Run now again.
+    if mode == Mode::Scan && matches!(outcome, Outcome::Retry(_)) {
         if RETRIES.fetch_add(1, Ordering::SeqCst) < MAX_RETRIES {
             let app = app.clone();
             let only = app.state::<AppState>().scan_now.lock().unwrap().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(RETRY_MS)).await;
                 let st = app.state::<AppState>();
-                if mode == Mode::Scan { st.queue_scan(only) } else { st.request_run() }
+                st.queue_scan(only);
             });
         }
     } else {
@@ -921,33 +867,27 @@ async fn scheduler(app: AppHandle) {
     loop {
         let st = app.state::<AppState>();
         let interval = st.data.lock().unwrap().settings.interval();
-        // Woken early, at the daily reset, only for the post-reset rewards
-        // check, or when a free chapter the missions still need is due.
+        // Woken early, at the daily reset, only for the post-reset rewards check.
         let mut reset_tick = false;
         if !first {
             state::update(&app, |d| d.status.next_tick_ms = Some(now_ms() + interval.as_millis() as i64));
-            let (until_reset, until_attempt) = {
+            let until_reset = {
                 let d = st.data.lock().unwrap();
-                let now = now_ms();
-                let until = |t: i64| Duration::from_millis((t - now).max(0) as u64);
-                (reset_check_at(&d).map(until), attempt_wake_at(&d, now).map(until))
+                reset_check_at(&d).map(|t| Duration::from_millis((t - now_ms()).max(0) as u64))
             };
-            let regular = until_attempt.map_or(interval, |u| u.min(interval));
-            let early = until_reset.filter(|&u| u < regular);
+            let early = until_reset.filter(|&u| u < interval);
             tokio::select! {
-                _ = tokio::time::sleep(early.unwrap_or(regular)) => reset_tick = early.is_some(),
+                _ = tokio::time::sleep(early.unwrap_or(interval)) => reset_tick = early.is_some(),
                 _ = st.wake.notified() => {}
             }
         }
         let boot = std::mem::replace(&mut first, false);
-        let forced = st.force_run.swap(false, Ordering::SeqCst);
+        // Chapters are read only when the user clicked Run now. Nothing on a
+        // timer may start a full run (user's rule, 2026-12-22).
+        let go = st.force_run.swap(false, Ordering::SeqCst);
         let scan = st.take_scan();
         let now = now_ms();
-        let (go, new_period) = {
-            let d = st.data.lock().unwrap();
-            let new_period = d.status.reset_at_ms.is_some_and(|r| now >= r);
-            (forced || should_run(&d, now), new_period)
-        };
+        let new_period = st.data.lock().unwrap().status.reset_at_ms.is_some_and(|r| now >= r);
         if new_period {
             let badge = state::update(&app, |d| {
                 for s in d.stories.iter_mut() {
@@ -981,15 +921,14 @@ async fn scheduler(app: AppHandle) {
                     state::log(&app, "info", "Daily reset: checking the daily rewards page");
                     do_light(&app).await;
                 }
-                // The reset wake does only this; reading follows on the
-                // regular schedule.
-                if reset_tick && !forced && !scan {
+                // The reset wake does only this.
+                if reset_tick && !go && !scan {
                     continue;
                 }
             }
         }
         // A Refresh someone asked for goes first and only reads novel pages;
-        // a full run that's due follows right after.
+        // a run the user started follows right after.
         if scan {
             do_run_guarded(&app, Mode::Scan).await;
             *st.scan_now.lock().unwrap() = None;
@@ -1015,7 +954,7 @@ async fn scheduler(app: AppHandle) {
         // Nothing heavier ran on this tick: the light check reads only the
         // daily rewards page (check-in, mission progress, redeem if due).
         // Ticks woken by a button press (Run now, Refresh) don't count.
-        let light = !scan && !go && !daily && !forced && {
+        let light = !scan && !go && !daily && {
             let d = st.data.lock().unwrap();
             light_due(&d, now_ms(), LAST_LIGHT.load(Ordering::SeqCst))
         };
@@ -1092,7 +1031,8 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
                     state::log(&app, "info", format!("Signed in as {}", l.user_name.unwrap_or_default()));
                     tokio::time::sleep(Duration::from_millis(1200)).await;
                     site.close();
-                    app.state::<AppState>().request_run();
+                    // Check in and find each novel's place. No chapter is read.
+                    app.state::<AppState>().queue_scan(None);
                     return;
                 }
             }
@@ -1338,7 +1278,6 @@ fn move_story(app: AppHandle, slug: String, up: bool) {
 
 #[tauri::command]
 fn run_now(app: AppHandle) {
-    state::update(&app, |d| d.status.next_attempt_ms = None);
     app.state::<AppState>().request_run();
 }
 
@@ -1679,34 +1618,6 @@ mod tests {
     /// Every webview window must start with the same browser flags: WebView2
     /// refuses (an empty window) one whose flags differ from the others'.
     #[test]
-    fn wakes_for_the_next_free_chapter() {
-        let (min, now) = (60_000, 100 * 86_400_000);
-        let mut d = state::Persisted {
-            stories: vec![Story { slug: "a".into(), enabled: true, free_at_ms: Some(now + 7 * min), ..Default::default() }],
-            ..Default::default()
-        };
-        d.status.logged_in = Some(true);
-        d.status.reset_at_ms = Some(now + 600 * min);
-        d.status.checkin_for_reset = d.status.reset_at_ms;
-        d.status.missions = vec![Default::default()];
-        // 90 s after the countdown, however long "Check every" is.
-        d.status.next_attempt_ms = next_attempt(&d, now);
-        let t = now + 7 * min + 90_000;
-        assert_eq!(attempt_wake_at(&d, now), Some(t));
-        // A time that has passed waits for the regular tick: no loop.
-        assert_eq!(attempt_wake_at(&d, t), None);
-        // Not while paused.
-        d.settings.paused = true;
-        assert_eq!(attempt_wake_at(&d, now), None);
-        d.settings.paused = false;
-        // Nothing to wake for once every mission is redeemed.
-        d.status.missions[0].redeemed = true;
-        assert_eq!(attempt_wake_at(&d, now), None);
-        d.status.next_attempt_ms = next_attempt(&d, now);
-        assert_eq!(attempt_wake_at(&d, now), None);
-    }
-
-    #[test]
     fn daily_read_takes_only_the_novels_that_are_due() {
         let (h, now) = (3_600_000, 100 * 86_400_000);
         let story = |slug: &str, age: Option<i64>| Story {
@@ -1843,21 +1754,40 @@ mod data_tests {
             story(true, Some(2), None, true),         // Auto Unlock on: never counted
         ];
         assert_eq!(d.free_total(now), 5);
-        assert!(!d.sweep_due(now));
         d.stories.push(story(true, Some(2), None, false));
         d.stories.push(story(true, Some(2), None, false));
         d.stories.push(story(true, Some(1), None, false));
         assert_eq!(d.free_total(now), 10);
-        assert!(d.sweep_due(now));
-        // Missions already redeemed today: keep the free chapters.
-        d.status.missions = vec![state::Mission { target: 10, progress: 10, total: 10, redeemed: true, can_redeem: false, reward: 0 }];
-        assert!(!d.sweep_due(now));
-        d.status.missions.clear();
-        d.settings.free_sweep = false;
-        assert!(!d.sweep_due(now));
-        // Older files without the new settings get them switched on.
-        let old: state::Settings = serde_json::from_str(r#"{"intervalValue":5}"#).unwrap();
-        assert!(old.free_sweep && old.free_sweep_at == 10);
+    }
+
+    #[test]
+    fn only_run_now_reads_chapters() {
+        // A full run is the only thing that reads, and only the user's click
+        // asks for one.
+        let src = include_str!("main.rs").split("mod tests").next().unwrap();
+        assert_eq!(src.matches("Mode::Full).await").count(), 1);
+        assert_eq!(src.matches(".request_run()").count(), 1);
+        assert!(src.contains("fn run_now(app: AppHandle) {\n    app.state::<AppState>().request_run();"));
+    }
+
+    #[test]
+    fn rewards_check_waits_for_a_sign_in() {
+        let mut d = state::Persisted::default();
+        assert!(light_due(&d, 100_000_000, 0), "finds out whether there's a sign-in");
+        d.status.logged_in = Some(false);
+        assert!(!light_due(&d, 100_000_000, 0));
+        d.status.logged_in = Some(true);
+        assert!(light_due(&d, 100_000_000, 0));
+        d.settings.paused = true;
+        assert!(!light_due(&d, 100_000_000, 0));
+    }
+
+    #[test]
+    fn keeps_unknown_settings() {
+        // "Use free chapters once 10 are ready" was removed in v0.2.36. An
+        // older version still finds the user's choice in the file.
+        let old: state::Settings = serde_json::from_str(r#"{"intervalValue":5,"freeSweep":false}"#).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["freeSweep"], false);
     }
 
     #[test]

@@ -680,7 +680,7 @@ impl Run<'_> {
                         continue; // now owned: read it and click Next
                     }
                     Freed::Failed => {
-                        self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; will retry later".into()));
+                        self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; the next run tries again".into()));
                     }
                     Freed::NotReady => {}
                 }
@@ -1080,7 +1080,10 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     };
     let win = match open_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true).await {
         Ok(w) => w,
-        Err(e) => return Outcome::Retry(format!("Couldn't open the reader: {e}. Trying again in a few minutes")),
+        Err(e) => {
+            let next = if mode == Mode::Full { "Click Run now to try again" } else { "Trying again in a few minutes" };
+            return Outcome::Retry(format!("Couldn't open the reader: {e}. {next}"));
+        }
     };
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
@@ -1148,16 +1151,6 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     let all_redeemed = !r.missions.is_empty() && r.missions.iter().all(|m| m.redeemed);
     if all_redeemed && mode == Mode::Full {
         run.log("Missions already redeemed for today; no chapters read and free chapters saved until the reset");
-    }
-
-    // A run started because enough free chapters were waiting.
-    let sweep = mode == Mode::Full && {
-        let st = app.state::<state::AppState>();
-        let d = st.data.lock().unwrap();
-        d.sweep_due(state::now_ms())
-    };
-    if sweep {
-        state::update(app, |d| d.status.last_sweep_ms = Some(state::now_ms()));
     }
 
     let mut total_read = 0;
@@ -1318,9 +1311,19 @@ async fn light(run: &mut Run<'_>) -> Outcome {
     };
     let mut r = match r {
         Ok(r) if r.has_rewards => r,
-        // Sign-in problems and outages are left to the next full run, which
-        // handles them; this check stays quiet.
-        _ => return Outcome::Done(String::new()),
+        // Signed out? Sign back in with the saved login, or ask the user.
+        // An outage stays quiet; the next check tries again.
+        _ => match ensure_login(app, &mut run.site).await {
+            Ok(true) => match run.rewards().await {
+                Ok(r) if r.has_rewards => r,
+                _ => return Outcome::Done(String::new()),
+            },
+            Ok(false) => {
+                state::update(app, |d| d.status.logged_in = Some(false));
+                return Outcome::NeedsLogin;
+            }
+            Err(_) => return Outcome::Done(String::new()),
+        },
     };
     let keys_start = r.keys;
     let mut redeemed = 0;

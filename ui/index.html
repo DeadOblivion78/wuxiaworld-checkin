@@ -19,7 +19,7 @@
       <div class="top-end">
         <span class="wide-only top-phase" id="topPhase"></span>
         <button class="ghost wide-only" id="pauseBtn2">Pause</button>
-        <button class="primary wide-only" id="runBtn2">Run now</button>
+        <button class="primary wide-only" id="runBtn2" title="Read chapters for today's missions and redeem them">Run now</button>
         <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
       </div>
     </header>
@@ -52,7 +52,7 @@
         <span id="phase">Idle</span>
         <div class="row gap">
           <button class="ghost" id="pauseBtn" title="Pause or resume automation">Pause</button>
-          <button class="primary" id="runBtn">Run now</button>
+          <button class="primary" id="runBtn" title="Read chapters for today's missions and redeem them">Run now</button>
         </div>
       </div>
     </section>
@@ -130,7 +130,7 @@
         </div>
       </div>
       <div class="field">
-        <label title="Each time, only the daily rewards page is opened: check-in, mission progress, and redeeming finished missions. Reading still starts on its own when it is due. At most once a minute.">Check every</label>
+        <label title="Each time, only the daily rewards page is opened: check-in, mission progress, and redeeming finished missions. Chapters are read only when you click Run now. At most once a minute.">Check every</label>
         <div class="row gap">
           <input type="number" min="1" id="intervalValue" class="num" />
           <select id="intervalUnit">
@@ -150,7 +150,6 @@
       <label class="toggle" title="Once after each daily reset, the app wakes up, checks the daily rewards page (check-in and missions) and shows the red dot on the tray icon, even if 'Check every' is long. Only once per reset."><span>Check rewards right after the reset</span><input type="checkbox" id="resetCheck" /><i></i></label>
       <label class="toggle"><span>Notifications</span><input type="checkbox" id="notifications" /><i></i></label>
       <label class="toggle"><span>Show the reader window while it runs</span><input type="checkbox" id="showReader" /><i></i></label>
-      <label class="toggle"><span id="freeSweepLabel">Use free chapters once 10 are ready</span><input type="checkbox" id="freeSweep" /><i></i></label>
       <label class="toggle" title="Uses each novel's free chapters on its oldest locked chapter (from the chapter grid) instead of the next one after where you are. Each novel can be switched off on its own."><span>Fill gaps first (oldest locked chapter)</span><input type="checkbox" id="fillGaps" /><i></i></label>
 
       <div class="group">

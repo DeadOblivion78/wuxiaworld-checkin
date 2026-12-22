@@ -113,7 +113,7 @@ function render() {
     b.append(btn);
   } else if (se.paused) {
     b.className = 'banner warn';
-    b.textContent = 'Paused. Nothing runs until you resume.';
+    b.textContent = 'Paused. No check-ins or reward checks until you resume.';
   } else {
     b.className = 'banner hidden';
   }
@@ -151,12 +151,11 @@ function render() {
 
   // Free chapters waiting across stories
   const ft = S.freeTotal || 0;
-  const at = se.freeSweepAt || 10;
   const fe = $('freeTotal');
   fe.classList.toggle('hidden', !ft);
-  fe.classList.toggle('ready', !allRedeemed && se.freeSweep && ft >= at);
+  fe.classList.toggle('ready', !allRedeemed);
   fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready` +
-    (allRedeemed ? ' · saved until the reset' : !se.freeSweep ? '' : ft >= at ? (st.running ? ' · using them now' : ' · using them on the next check') : ` · used automatically at ${at}`);
+    (allRedeemed ? ' · saved until the reset' : st.running ? '' : ' · click Run now to use them');
 
   // Phase
   let phase = 'Idle';
@@ -633,7 +632,6 @@ function renderSettings() {
   $('directMode').checked = se.directMode !== false;
   $('notifications').checked = se.notifications;
   $('showReader').checked = se.showReader;
-  $('freeSweep').checked = se.freeSweep !== false;
   $('fillGaps').checked = se.fillGaps !== false;
   const picked = S.stories.filter((s) => s.scanPick).length;
   for (const b of document.querySelectorAll('#scanScope button')) {
@@ -646,7 +644,6 @@ function renderSettings() {
   $('shuffleBtn').textContent = se.shuffle ? '⤨ Shuffle: on' : 'Shuffle: off';
   $('shuffleBtn').classList.toggle('on', !!se.shuffle);
   $('shuffleBtn').setAttribute('aria-pressed', String(!!se.shuffle));
-  $('freeSweepLabel').textContent = `Use free chapters once ${se.freeSweepAt || 10} are ready`;
   for (const b of document.querySelectorAll('#appMode button')) b.classList.toggle('on', b.dataset.mode === (se.appMode || 'tray'));
   const st = S.status;
   $('acct').textContent = st.loggedIn ? (st.userName ? `Signed in as ${st.userName}` : 'Signed in') : 'Not signed in';
@@ -821,11 +818,10 @@ function readSettingsForm() {
     directMode: $('directMode').checked,
     notifications: $('notifications').checked,
     showReader: $('showReader').checked,
-    freeSweep: $('freeSweep').checked,
     fillGaps: $('fillGaps').checked,
   };
 }
-for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'startMinimized', 'refreshOnStart', 'resetCheck', 'directMode', 'notifications', 'showReader', 'freeSweep', 'fillGaps']) {
+for (const id of ['intervalValue', 'intervalUnit', 'dwellSeconds', 'launchAtLogin', 'startMinimized', 'refreshOnStart', 'resetCheck', 'directMode', 'notifications', 'showReader', 'fillGaps']) {
   const el = $(id);
   el.addEventListener('focus', () => (editingSettings = true));
   el.addEventListener('blur', () => (editingSettings = false));
