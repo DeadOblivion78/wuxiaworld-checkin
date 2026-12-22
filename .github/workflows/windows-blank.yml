@@ -1,0 +1,22 @@
+name: Windows blank-window test
+
+on:
+  push:
+    branches: [claude/project-thread-odbqwx]
+    paths: [e2e/windows-blank.py, src-tauri/**, ui/**, .github/workflows/windows-blank.yml]
+  workflow_dispatch:
+
+jobs:
+  windows-blank:
+    name: Open from the tray on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, save-if: true, shared-key: windows-blank }
+      - run: cargo build --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
+        env: { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
+      - run: pip install pillow
+      - run: python e2e/windows-blank.py src-tauri/target/release/wuxiaworld-checkin.exe 10
