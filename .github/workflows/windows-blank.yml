@@ -1,8 +1,11 @@
 name: Windows blank-window test
 
+# Real Windows, real tray clicks, and WebView2 processes killed on purpose: the
+# window must never stay empty. Slow, so it runs when the code that watches
+# WebView2 changes, or by hand; releases don't wait for it.
 on:
-  push:
-    branches: [claude/project-thread-odbqwx]
+  pull_request:
+    paths: [src-tauri/src/engine.rs, e2e/windows-blank.py, .github/workflows/windows-blank.yml]
   workflow_dispatch:
 
 jobs:

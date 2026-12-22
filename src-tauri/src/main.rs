@@ -676,6 +676,11 @@ fn show_popup_try(app: &AppHandle, anchor: Option<tauri::Rect>, focus: bool, att
         win.on_window_event(move |e| {
             if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
                 remember_window(&app2);
+                // Restored from the taskbar after its webview died: a dead
+                // webview never reports the focus, so this is the only sign.
+                if app2.get_webview_window("popup").is_some_and(|w| !w.is_minimized().unwrap_or(true)) {
+                    revive_popup(&app2);
+                }
             }
             // Switching to the open window counts as seeing the new day,
             // and is a good moment to check its page is still alive.
