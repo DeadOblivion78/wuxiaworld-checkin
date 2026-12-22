@@ -384,10 +384,7 @@ impl Api {
 
     /// (streak count, checked in today, last check-in time in unix ms)
     fn streak(&self) -> Result<Option<(u64, bool, Option<i64>)>, String> {
-        Ok(self.streak_item()?.map(|s| {
-            let at = s.msg(7).map(|t| t.uint(1) as i64 * 1000).filter(|&t| t > 0);
-            (s.uint(2), s.uint(4) == STREAK_ACTIVE, at)
-        }))
+        Ok(self.streak_item()?.as_ref().map(streak_tuple))
     }
 
     /// The daily check-in, exactly as the site sends it on any page load.
@@ -1437,7 +1434,12 @@ impl Api {
 /// Bring the header's streak and "Keys earned today" up to date. Only for
 /// show, so a failed read is left for the next time.
 fn show_rewards(app: &AppHandle, api: &Api) {
-    if let Some(v) = api.streak_item().ok().flatten().filter(|s| s.uint(4) == STREAK_ACTIVE).as_ref().and_then(streak_view) {
+    show_rewards_from(app, api, api.streak_item().ok().flatten().as_ref());
+}
+
+/// `show_rewards` with a streak already read.
+fn show_rewards_from(app: &AppHandle, api: &Api, item: Option<&Msg>) {
+    if let Some(v) = item.filter(|s| s.uint(4) == STREAK_ACTIVE).and_then(streak_view) {
         crate::chapters::cache_badge(app, &v.badge);
         state::update(app, |d| {
             if v.days.is_some() {
@@ -1470,32 +1472,42 @@ pub async fn scan(app: &AppHandle) -> Result<LightResult, String> {
     res
 }
 
+/// Novels read at the same time by a scan. Each novel sends up to three
+/// requests at once, so at most about ten are in flight: fewer than one
+/// novel page in a browser sends.
+const SCAN_WORKERS: usize = 3;
+/// A novel taking this long means the site is struggling (normally it takes
+/// a second or two); the rest are then read one at a time.
+const SCAN_SLOW: Duration = Duration::from_secs(10);
+
 fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
     let stories = crate::automation::scan_list(app);
     let (_, auto_unlock) = api.my_user()?;
     let status_only = crate::automation::scan_status_only(app, &stories);
-    let (total, mut failed) = (stories.len(), 0);
-    for (i, st) in stories.iter().enumerate() {
-        state::set_phase(app, Some(&format!("Refreshing {}/{total}", i + 1)));
-        if let Err(e) = scan_story(app, api, st, auto_unlock, status_only.contains(&st.slug)) {
-            if e.contains("not signed in") {
-                return Err(e);
-            }
-            failed += 1;
-            state::log(app, "warn", format!("{}: {e}", st.title_or_slug()));
-        }
+    let total = stories.len();
+    let started = std::sync::atomic::AtomicUsize::new(0);
+    let (novels, rewards) = std::thread::scope(|sc| {
+        // The rewards part doesn't depend on the novels, so it runs alongside.
+        let rewards = sc.spawn(|| scan_rewards(app, api));
+        let novels = run_pool(total, SCAN_WORKERS, SCAN_SLOW, |i| {
+            let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            state::set_phase(app, Some(&format!("Refreshing {}/{total}", n.min(total))));
+            let st = &stories[i];
+            scan_story(app, api, st, auto_unlock, status_only.contains(&st.slug))
+        });
+        (novels, rewards.join().unwrap_or_else(|_| Err("the rewards check stopped unexpectedly".into())))
+    });
+    let failed = match novels {
+        Ok(f) => f,
+        Err(e) => return Err(e),
+    };
+    for (i, e) in &failed {
+        state::log(app, "warn", format!("{}: {e}", stories[*i].title_or_slug()));
     }
-    if total > 0 && failed == total {
+    if total > 0 && failed.len() == total {
         return Err("none of the novels could be read".into());
     }
-    state::set_phase(app, Some("Reading daily rewards"));
-    // Loading any page checks in; the API needs to be asked.
-    if api.check_in_streak()?.is_some_and(|(_, today)| !today) {
-        api.check_in()?;
-    }
-    note_check_in(app, api)?;
-    show_missions(app, &api.read_missions()?, api.keys()?);
-    show_rewards(app, api);
+    rewards?;
     let what = if app.state::<state::AppState>().scan_now.lock().unwrap().is_some() {
         format!("{} novel{} and rewards refreshed", total, if total == 1 { "" } else { "s" })
     } else {
@@ -1504,10 +1516,88 @@ fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
     Ok(LightResult::Done(format!("{what} · without a window")))
 }
 
+/// Check-in, streak, missions and keys for the header. The streak is read
+/// once, and again only after a check-in.
+fn scan_rewards(app: &AppHandle, api: &Api) -> Result<(), String> {
+    let mut item = api.streak_item()?;
+    // Loading any page checks in; the API needs to be asked.
+    if item.as_ref().is_some_and(|s| !streak_tuple(s).1) {
+        api.check_in()?;
+        item = api.streak_item()?;
+    }
+    note_check_in_from(app, item.as_ref().map(streak_tuple));
+    show_missions(app, &api.read_missions()?, api.keys()?);
+    show_rewards_from(app, api, item.as_ref());
+    Ok(())
+}
+
+/// Runs `job` for items 0..n, `workers` at a time. Items failing while more
+/// than one worker runs switch the pool to one worker and are tried again
+/// at the end, one at a time. An item taking `slow` or longer also switches
+/// to one worker. A "not signed in" error stops everything.
+/// Returns the items that still failed, with their errors.
+fn run_pool(n: usize, workers: usize, slow: Duration, job: impl Fn(usize) -> Result<(), String> + Sync) -> Result<Vec<(usize, String)>, String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Mutex;
+    let next = AtomicUsize::new(0);
+    let solo = AtomicBool::new(workers <= 1);
+    let stop: Mutex<Option<String>> = Mutex::new(None);
+    let retry: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let failed: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    let work = |w: usize| loop {
+        if stop.lock().unwrap().is_some() || (w > 0 && solo.load(SeqCst)) {
+            return;
+        }
+        let i = next.fetch_add(1, SeqCst);
+        if i >= n {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let res = job(i);
+        match res {
+            Ok(()) if t0.elapsed() >= slow => solo.store(true, SeqCst),
+            Ok(()) => {}
+            Err(e) if e.contains("not signed in") => {
+                stop.lock().unwrap().get_or_insert(e);
+            }
+            Err(_) if !solo.swap(true, SeqCst) || w > 0 => retry.lock().unwrap().push(i),
+            Err(e) => failed.lock().unwrap().push((i, e)),
+        }
+    };
+    std::thread::scope(|sc| {
+        for w in 1..workers.clamp(1, n.max(1)) {
+            let work = &work;
+            sc.spawn(move || work(w));
+        }
+        work(0);
+    });
+    if let Some(e) = stop.into_inner().unwrap() {
+        return Err(e);
+    }
+    let mut failed = failed.into_inner().unwrap();
+    let mut retry = retry.into_inner().unwrap();
+    retry.sort_unstable();
+    for i in retry {
+        match job(i) {
+            Ok(()) => {}
+            Err(e) if e.contains("not signed in") => return Err(e),
+            Err(e) => failed.push((i, e)),
+        }
+    }
+    failed.sort_by_key(|f| f.0);
+    Ok(failed)
+}
+
+/// (streak count, checked in today, last check-in time in unix ms)
+fn streak_tuple(s: &Msg) -> (u64, bool, Option<i64>) {
+    let at = s.msg(7).map(|t| t.uint(1) as i64 * 1000).filter(|&t| t > 0);
+    (s.uint(2), s.uint(4) == STREAK_ACTIVE, at)
+}
+
 /// Record today's check-in if the site has it.
-fn note_check_in(app: &AppHandle, api: &Api) -> Result<(), String> {
+fn note_check_in_from(app: &AppHandle, streak: Option<(u64, bool, Option<i64>)>) {
     let now = now_ms();
-    let (_, today, at) = api.streak()?.unwrap_or((0, false, None));
+    let (_, today, at) = streak.unwrap_or((0, false, None));
     state::update(app, |d| {
         let s = &mut d.status;
         s.logged_in = Some(true);
@@ -1518,21 +1608,18 @@ fn note_check_in(app: &AppHandle, api: &Api) -> Result<(), String> {
             s.checkin_at_ms = at.or(s.checkin_at_ms);
         }
     });
-    Ok(())
 }
 
 fn scan_story(app: &AppHandle, api: &Api, st: &state::Story, auto_unlock: bool, status_only: bool) -> Result<(), String> {
     let slug = st.slug.as_str();
-    let n = api.novel_info(slug)?;
-    let groups = if status_only { Vec::new() } else { api.chapter_groups(n.id)? };
+    let (n, groups, place) = fetch_story(api, slug, st.novel_id, status_only)?;
     // Continue Reading; a novel with no bookmark starts at its first chapter.
-    let place = api
-        .continue_reading(slug)?
-        .or_else(|| groups.iter().flat_map(|g| &g.chapters).next().map(|c| (c.slug.clone(), c.name.clone())));
+    let place = place.or_else(|| groups.iter().flat_map(|g| &g.chapters).next().map(|c| (c.slug.clone(), c.name.clone())));
     apply_timer(app, slug, &n.name, n.timer.as_ref());
     state::update(app, |d| {
         let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) else { return };
         s.auto_unlock_on = auto_unlock;
+        s.novel_id = Some(n.id);
         s.free_info = Some(match (n.per_period, n.period_hours) {
             (Some(c), Some(h)) => format!("{c} free every {h}h"),
             _ => "No free timer".into(),
@@ -1568,6 +1655,40 @@ fn scan_story(app: &AppHandle, api: &Api, st: &state::Story, auto_unlock: bool, 
         crate::chapters::apply(app, slug, list_probe(slug, &groups), true);
     }
     Ok(())
+}
+
+/// One novel's requests, sent together: the novel (free timer), Continue
+/// Reading, and the chapter list. The chapter list needs the novel's id; with
+/// the id saved from the last scan it goes out at once, and if the novel
+/// answers with a different id it is asked again with the right one.
+fn fetch_story(api: &Api, slug: &str, known_id: Option<u64>, status_only: bool) -> Result<Fetched, String> {
+    fetch_together(known_id, status_only, || api.novel_info(slug), |n| n.id, |id| api.chapter_groups(id), || api.continue_reading(slug))
+}
+
+type Fetched = (NovelInfo, Vec<ChapterGroup>, Option<(String, String)>);
+
+fn fetch_together<N, G: Send, P: Send>(
+    known_id: Option<u64>,
+    status_only: bool,
+    novel: impl FnOnce() -> Result<N, String>,
+    id_of: impl Fn(&N) -> u64,
+    list: impl Fn(u64) -> Result<Vec<G>, String> + Sync,
+    place: impl FnOnce() -> Result<P, String> + Send,
+) -> Result<(N, Vec<G>, P), String> {
+    let gone = |_| "a request stopped unexpectedly".to_string();
+    let list = &list;
+    std::thread::scope(|sc| {
+        let place = sc.spawn(place);
+        let early = known_id.filter(|_| !status_only).map(|id| (id, sc.spawn(move || list(id))));
+        let n = novel()?;
+        let groups = match early {
+            _ if status_only => Vec::new(),
+            Some((id, h)) if id == id_of(&n) => h.join().map_err(gone)??,
+            _ => list(id_of(&n))?,
+        };
+        let place = place.join().map_err(gone)??;
+        Ok((n, groups, place))
+    })
 }
 
 /// The chapter list in the form the chapter map stores.
@@ -2002,6 +2123,133 @@ fn next_chapter(s: &state::Story, list: &[ChapterRow], free_ready: bool) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_runs_everything_once_and_retries_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Mutex;
+        // All good: every item once, at most 3 at a time.
+        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let seen = Mutex::new(Vec::new());
+        let failed = run_pool(9, 3, SCAN_SLOW, |i| {
+            let c = now.fetch_add(1, SeqCst) + 1;
+            peak.fetch_max(c, SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            seen.lock().unwrap().push(i);
+            now.fetch_sub(1, SeqCst);
+            Ok(())
+        })
+        .unwrap();
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        assert!(failed.is_empty());
+        assert_eq!(seen, (0..9).collect::<Vec<_>>());
+        assert!(peak.load(SeqCst) > 1 && peak.load(SeqCst) <= 3);
+
+        // Item 2 fails once: it's tried again alone and passes; nothing lost.
+        let tries = Mutex::new(vec![0; 9]);
+        let failed = run_pool(9, 3, SCAN_SLOW, |i| {
+            let t = {
+                let mut v = tries.lock().unwrap();
+                v[i] += 1;
+                v[i]
+            };
+            if i == 2 && t == 1 { Err("busy".into()) } else { Ok(()) }
+        })
+        .unwrap();
+        assert!(failed.is_empty());
+        let tries = tries.into_inner().unwrap();
+        assert_eq!(tries[2], 2);
+        assert!(tries.iter().enumerate().all(|(i, &t)| i == 2 || t == 1));
+
+        // Always failing: reported once each, with its error.
+        let failed = run_pool(4, 3, SCAN_SLOW, |i| if i == 1 { Err("gone".into()) } else { Ok(()) }).unwrap();
+        assert_eq!(failed, vec![(1, "gone".to_string())]);
+
+        // Signed out: the whole scan stops.
+        let r = run_pool(5, 3, SCAN_SLOW, |_| Err("GetNovel: not signed in (the token was refused)".into()));
+        assert!(r.unwrap_err().contains("not signed in"));
+
+        // Nothing to do.
+        assert!(run_pool(0, 3, SCAN_SLOW, |_| Ok(())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pool_goes_to_one_worker_when_slow() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        // Every item counts as slow, so after the first round (one item per
+        // worker at most) only one runs at a time, and none is skipped.
+        let (now, late_peak, done) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let failed = run_pool(9, 3, Duration::ZERO, |i| {
+            let c = now.fetch_add(1, SeqCst) + 1;
+            if i >= 5 {
+                late_peak.fetch_max(c, SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            now.fetch_sub(1, SeqCst);
+            done.fetch_add(1, SeqCst);
+            Ok(())
+        })
+        .unwrap();
+        assert!(failed.is_empty());
+        assert_eq!((done.load(SeqCst), late_peak.load(SeqCst)), (9, 1));
+    }
+
+    #[test]
+    fn chapter_list_always_belongs_to_the_novel() {
+        let get = |known, status_only, real: u64| {
+            let asked = std::sync::Mutex::new(Vec::new());
+            let r = fetch_together(
+                known,
+                status_only,
+                || Ok(real),
+                |n| *n,
+                |id| {
+                    asked.lock().unwrap().push(id);
+                    if id == 99 { Err("no such novel".into()) } else { Ok(vec![id]) }
+                },
+                || Ok("place"),
+            )
+            .unwrap();
+            (r.1, asked.into_inner().unwrap().len())
+        };
+        assert_eq!(get(None, false, 7), (vec![7], 1)); // first scan
+        assert_eq!(get(Some(7), false, 7), (vec![7], 1)); // remembered, one request
+        assert_eq!(get(Some(3), false, 7), (vec![7], 2)); // wrong id: asked again
+        assert_eq!(get(Some(99), false, 7), (vec![7], 2)); // wrong id that fails
+        assert_eq!(get(Some(7), true, 7), (vec![], 0)); // timer check only
+        // A failed part fails the novel, so nothing half-read is saved.
+        let r = fetch_together(Some(7), false, || Ok(7u64), |n| *n, |_| Ok(vec![1]), || Err::<(), _>("busy".to_string()));
+        assert!(r.is_err());
+    }
+
+    /// Live, public requests only: novels read 3 at a time give the same
+    /// answers as one at a time. `cargo test -- --ignored live_parallel`.
+    #[test]
+    #[ignore]
+    fn live_parallel_matches_sequential() {
+        let api = Api::new(String::new());
+        let slugs = ["overgeared", "new-ability-every-ten-days", "realm-walker", "immortality-simulator", "martial-world", "coiling-dragon"];
+        let one = |slug: &str| -> Result<(u64, usize), String> {
+            let n = api.novel_info(slug)?;
+            let g = api.chapter_groups(n.id)?;
+            Ok((n.id, g.iter().map(|g| g.chapters.len()).sum()))
+        };
+        let t = std::time::Instant::now();
+        let seq: Vec<_> = slugs.iter().map(|s| one(s).unwrap()).collect();
+        let t_seq = t.elapsed();
+        let par = std::sync::Mutex::new(vec![(0, 0); slugs.len()]);
+        let t = std::time::Instant::now();
+        let failed = run_pool(slugs.len(), SCAN_WORKERS, SCAN_SLOW, |i| {
+            let r = one(slugs[i])?;
+            par.lock().unwrap()[i] = r;
+            Ok(())
+        })
+        .unwrap();
+        eprintln!("one at a time {t_seq:?}, {SCAN_WORKERS} at a time {:?}", t.elapsed());
+        assert!(failed.is_empty());
+        assert_eq!(seq, par.into_inner().unwrap());
+    }
 
     #[test]
     fn protobuf_round_trip_and_wrappers() {
