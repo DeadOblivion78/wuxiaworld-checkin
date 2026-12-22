@@ -155,7 +155,7 @@ jobs:
           body_path: .github/release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          make_latest: true
+          make_latest: false # latest.yml marks the highest version
       - name: Release in the public downloads repo (feeds in-app updates)
         if: env.HAS_DOWNLOADS_TOKEN == 'true'
         uses: softprops/action-gh-release@v2
@@ -167,7 +167,7 @@ jobs:
           body_path: .github/release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          make_latest: true
+          make_latest: false # latest.yml marks the highest version
       - name: Downloads repo not connected yet
         if: env.HAS_DOWNLOADS_TOKEN != 'true'
         run: echo "::warning::RELEASES_TOKEN secret is missing, so installed apps won't see this update. See README > Releases."

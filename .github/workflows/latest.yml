@@ -1,0 +1,40 @@
+name: Mark latest release
+
+# Two release builds can finish in either order, so a build never marks its own
+# release as the latest: v0.2.39 once landed 3 seconds after v0.2.40 and hid it
+# from the in-app updates. This picks the highest version instead, one run at
+# a time. If a waiting run is replaced by a newer one, that one does the same.
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: mark-latest
+  cancel-in-progress: false
+
+jobs:
+  latest:
+    name: Highest version is the latest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      HAS_DOWNLOADS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Public downloads repo (feeds in-app updates)
+        if: env.HAS_DOWNLOADS_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: .github/mark-latest.sh DeadOblivion78/wuxiaworld-checkin-releases
+      - name: This repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/mark-latest.sh "$GITHUB_REPOSITORY"
