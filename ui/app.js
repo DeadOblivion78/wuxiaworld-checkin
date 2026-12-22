@@ -292,15 +292,84 @@ function nextLine(s) {
   return '';
 }
 
+// Search, filter and sort for the Stories list (view.js). The sort is
+// remembered; the search and filter start clear, so no novel is ever missing
+// from the list for a reason set days ago.
+const view = { query: '', filter: 'all', sort: 'order', dir: 1 };
+try {
+  const v = JSON.parse(localStorage.getItem('storySort') || '{}');
+  if (SORTS[v.sort]) { view.sort = v.sort; view.dir = v.dir === -1 ? -1 : 1; }
+} catch (_) {}
+// The small popup has only the search box, so it keeps the reading order.
+const activeView = () => (WIDE.matches ? view : { ...view, filter: 'all', sort: 'order', dir: 1 });
+let readyShown = 0; // novels with a free chapter ready when the list was drawn
+const readyCount = () => S.stories.filter((s) => freeNow(s, now())).length;
+
+function changeView(patch) {
+  Object.assign(view, patch);
+  try { localStorage.setItem('storySort', JSON.stringify({ sort: view.sort, dir: view.dir })); } catch (_) {}
+  if (!S) return;
+  renderStories(S.stories);
+  $('stories').scrollTop = 0;
+}
+function clearSearch() {
+  $('searchInput').value = '';
+  changeView({ query: '', filter: 'all' });
+}
+
+function renderViewBar(stories, shown) {
+  const se = S.settings;
+  $('viewBar').classList.toggle('hidden', !stories.length);
+  $('searchBox').classList.toggle('hidden', !stories.length);
+  $('searchClear').classList.toggle('hidden', !$('searchInput').value);
+  // Rebuilt only when a count changes, so an open dropdown stays open.
+  const groups = {};
+  for (const [k, [label, test, group]] of Object.entries(FILTERS)) {
+    if (k === 'ticked' && !se.scanSelected) continue;
+    const n = stories.filter((s) => test(s, now())).length;
+    (groups[group] = groups[group] || []).push(`<option value="${k}">${label} (${n})</option>`);
+  }
+  const html = Object.entries(groups).map(([g, o]) => (g ? `<optgroup label="${g}">${o.join('')}</optgroup>` : o.join(''))).join('');
+  const sel = $('viewFilter');
+  if (sel.dataset.html !== html && document.activeElement !== sel) { sel.innerHTML = html; sel.dataset.html = html; }
+  sel.value = view.filter;
+  $('viewSort').value = view.sort;
+  const dir = $('viewDir');
+  dir.classList.toggle('hidden', view.sort === 'order');
+  dir.textContent = view.dir === 1 ? '↑' : '↓';
+  const asc = { title: 'A to Z', next: 'Soonest first', read: 'Oldest first' }[view.sort] || 'Fewest first';
+  const desc = { title: 'Z to A', next: 'Latest first', read: 'Newest first' }[view.sort] || 'Most first';
+  dir.title = `${view.dir === 1 ? asc : desc}. Click for ${(view.dir === 1 ? desc : asc).toLowerCase()}`;
+  dir.setAttribute('aria-label', dir.title);
+  // Say what's hidden, and that hidden ticks still count for the scans.
+  const narrowed = !!view.query.trim() || view.filter !== 'all';
+  const ticks = se.scanSelected ? stories.filter((s) => s.scanPick && !shown.includes(s)).length : 0;
+  $('viewInfo').textContent = narrowed ? `${shown.length} of ${stories.length} shown${ticks ? ` · ${ticks} ticked novel${ticks === 1 ? ' is' : 's are'} hidden but still scanned` : ''}` : '';
+  $('viewClear').classList.toggle('hidden', !narrowed);
+  const none = stories.length > 0 && !shown.length;
+  $('noMatch').classList.toggle('hidden', !none);
+  $('noMatch').textContent = !none ? '' : view.query.trim() ? `No novels match “${view.query.trim()}”${activeView().filter !== 'all' ? ' with this filter' : ''}.` : 'No novels match this filter.';
+}
+
 function renderStories(stories) {
   // Don't redraw under the user's typing.
   if (editing && document.activeElement && document.activeElement.classList.contains('s-edit-input')) return;
   if (replacing && document.activeElement && document.activeElement.classList.contains('s-rep-input')) return;
+  if (view.filter === 'ticked' && !S.settings.scanSelected) view.filter = 'all';
+  const av = activeView();
+  const shown = viewStories(stories, av, now());
+  readyShown = readyCount();
+  renderViewBar(stories, shown);
+  // Reordering only makes sense while the list shows the reading order.
+  const inOrder = av.sort === 'order' && shown.length === stories.length;
   const ul = $('stories');
+  // Redrawn on every update: keep the place the user scrolled to.
+  const panel = $('tab-stories');
+  const scroll = [ul.scrollTop, panel.scrollTop];
   ul.innerHTML = '';
   $('emptyStories').classList.toggle('hidden', stories.length > 0);
   $('storyCount').textContent = stories.length || '';
-  stories.forEach((s, i) => {
+  shown.forEach((s, i) => {
     const li = $('storyTpl').content.firstElementChild.cloneNode(true);
     li.classList.toggle('off', !s.enabled);
     const cov = li.querySelector('.s-cover');
@@ -395,11 +464,13 @@ function renderStories(stories) {
     en.checked = !!s.enabled;
     en.onchange = () => call('set_story_enabled', { slug: s.slug, enabled: en.checked });
     const up = li.querySelector('.s-up');
-    up.disabled = i === 0;
+    up.disabled = !inOrder || i === 0;
+    up.title = inOrder ? 'Move up' : 'To move novels, sort by Reading order and clear the search and filter';
     up.onclick = () => call('move_story', { slug: s.slug, up: true });
     li.querySelector('.s-remove').onclick = () => call('remove_story', { slug: s.slug });
     ul.append(li);
   });
+  [ul.scrollTop, panel.scrollTop] = scroll;
 }
 
 // Fill the gaps: whether it's on for a novel, and the row's gap line or the
@@ -648,6 +719,8 @@ function tick() {
     const bar = el.parentElement && el.parentElement.querySelector('.s-cd i');
     if (bar) bar.style.width = at && at > now() ? `${Math.max(2, 100 - ((at - now()) / +el.dataset.period) * 100)}%` : el.dataset.ready ? '100%' : '0%';
   }
+  // A countdown ended: put that novel where the sort and filter now want it.
+  if (readyCount() !== readyShown && WIDE.matches && (view.sort === 'next' || ['ready', 'waiting'].includes(view.filter))) renderStories(S.stories);
   for (const el of document.querySelectorAll('[data-cd]')) el.textContent = fmtDur(+el.dataset.cd - now());
   renderTicks();
 }
@@ -664,7 +737,7 @@ function showTab(name) {
   for (const n of ['stories', 'settings', 'activity']) $(`tab-${n}`).classList.toggle('hidden', n !== shown && !(WIDE.matches && n === 'stories'));
 }
 document.querySelectorAll('.tab').forEach((t) => { t.onclick = () => showTab(t.dataset.tab); });
-WIDE.addEventListener('change', () => showTab(tab));
+WIDE.addEventListener('change', () => { showTab(tab); if (S) renderStories(S.stories); });
 showTab('stories');
 
 $('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
@@ -694,6 +767,19 @@ $('directBtn').onclick = async () => {
     $('directBtn').disabled = false;
   }
 };
+$('viewSort').innerHTML = Object.entries(SORTS).map(([k, [label]]) => `<option value="${k}">${label}</option>`).join('');
+$('viewSort').onchange = () => changeView({ sort: $('viewSort').value, dir: SORTS[$('viewSort').value][2] });
+$('viewDir').onclick = () => changeView({ dir: -view.dir });
+$('viewFilter').onchange = () => changeView({ filter: $('viewFilter').value });
+$('viewClear').onclick = clearSearch;
+$('searchInput').oninput = () => changeView({ query: $('searchInput').value });
+$('searchClear').onclick = () => { $('searchInput').value = ''; changeView({ query: '' }); $('searchInput').focus(); };
+$('searchInput').onkeydown = (e) => {
+  // Escape clears the search first; pressed again, it does what it always did.
+  if (e.key !== 'Escape' || !$('searchInput').value) return;
+  e.stopPropagation();
+  $('searchClear').onclick();
+};
 $('shuffleBtn').onclick = () => {
   const on = !S.settings.shuffle;
   saveSettings({ shuffle: on }).then(() => flash(on ? 'Shuffle on: novels are picked in a random order each run' : 'Shuffle off: novels are read top to bottom', 'warn'));
@@ -715,6 +801,7 @@ $('addForm').onsubmit = async (e) => {
   if (!v) return;
   const msg = await call('add_story', { input: v, title: null });
   $('addInput').value = '';
+  clearSearch(); // so the new novel is in view
   if (msg) flash(msg, 'warn');
 };
 
@@ -763,6 +850,12 @@ $('credSave').onclick = async () => {
 $('credClear').onclick = () => call('clear_credentials');
 $('quitBtn').onclick = () => call('quit');
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !grid && S && S.stories.length) {
+    e.preventDefault();
+    showTab('stories');
+    $('searchInput').select();
+    return;
+  }
   if (e.key === 'Escape' && grid) return closeGrid();
   if (e.key === 'Escape' && S && S.settings.appMode !== 'window') invoke('hide_popup');
 });

@@ -13,6 +13,7 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID"
 WAIT="${WAIT:-300}"
 
 node e2e/parse-items.mjs
+node e2e/story-view.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
