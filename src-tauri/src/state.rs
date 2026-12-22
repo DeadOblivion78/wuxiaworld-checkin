@@ -564,20 +564,41 @@ impl AppState {
         if deep {
             self.deep_scan.store(true, Ordering::SeqCst);
         }
-        *self.scan_next.lock().unwrap() = only;
-        self.force_scan.store(true, Ordering::SeqCst);
-        self.wake.notify_one();
+        self.queue_scan(only);
         Ok(())
     }
 
-    pub fn request_run(&self, scan_only: bool) {
-        if scan_only {
-            // Asked for by the app itself (a story was added): every novel.
-            *self.scan_next.lock().unwrap() = None;
-            self.force_scan.store(true, Ordering::SeqCst);
-        } else {
-            self.force_run.store(true, Ordering::SeqCst);
+    /// Have these novels read next (None: every enabled one). Added to a
+    /// Refresh that's already waiting to start, never replacing it.
+    pub fn queue_scan(&self, only: Option<Vec<String>>) {
+        {
+            let mut next = self.scan_next.lock().unwrap();
+            let waiting = self.force_scan.swap(true, Ordering::SeqCst);
+            *next = match (waiting, next.take(), only) {
+                (false, _, only) => only,
+                (true, Some(mut a), Some(b)) => {
+                    a.extend(b.into_iter().filter(|x| !a.contains(x)).collect::<Vec<_>>());
+                    Some(a)
+                }
+                (true, _, _) => None,
+            };
         }
+        self.wake.notify_one();
+    }
+
+    /// Start the waiting Refresh, if any: true, and `scan_now` says what it reads.
+    pub fn take_scan(&self) -> bool {
+        let mut next = self.scan_next.lock().unwrap();
+        let scan = self.force_scan.swap(false, Ordering::SeqCst);
+        if scan {
+            *self.scan_now.lock().unwrap() = next.take();
+        }
+        scan
+    }
+
+    /// Have a full run start now.
+    pub fn request_run(&self) {
+        self.force_run.store(true, Ordering::SeqCst);
         self.wake.notify_one();
     }
 }
@@ -651,16 +672,27 @@ mod tests {
         st.data.lock().unwrap().stories = vec![story("a", false), story("b", true)];
         // All: no list, so every enabled novel.
         st.request_scan(false, false).unwrap();
-        assert_eq!(*st.scan_next.lock().unwrap(), None);
+        assert!(st.take_scan());
+        assert_eq!(*st.scan_now.lock().unwrap(), None);
+        assert!(!st.take_scan());
         st.data.lock().unwrap().settings.scan_selected = true;
         st.request_scan(true, false).unwrap();
         assert_eq!(*st.scan_next.lock().unwrap(), Some(vec!["b".to_string()]));
-        // A refresh the app starts itself still reads every novel.
-        st.request_run(true);
-        assert_eq!(*st.scan_next.lock().unwrap(), None);
+        // A novel added meanwhile joins the waiting refresh.
+        st.queue_scan(Some(vec!["new".into()]));
+        assert!(st.take_scan());
+        assert_eq!(*st.scan_now.lock().unwrap(), Some(vec!["b".to_string(), "new".to_string()]));
+        // On its own, only the added novel is read.
+        st.queue_scan(Some(vec!["new".into()]));
+        assert!(st.take_scan());
+        assert_eq!(*st.scan_now.lock().unwrap(), Some(vec!["new".to_string()]));
+        // A refresh of every novel that's waiting stays one of every novel.
+        st.queue_scan(None);
+        st.queue_scan(Some(vec!["new".into()]));
+        assert!(st.take_scan());
+        assert_eq!(*st.scan_now.lock().unwrap(), None);
         // Nothing ticked: refused, and nothing is started.
         st.data.lock().unwrap().stories[1].scan_pick = false;
-        st.force_scan.store(false, Ordering::SeqCst);
         assert!(st.request_scan(false, true).is_err());
         assert!(!st.force_scan.load(Ordering::SeqCst) && !st.deep_scan.load(Ordering::SeqCst));
     }

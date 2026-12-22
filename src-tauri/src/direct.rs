@@ -1445,7 +1445,7 @@ fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
     show_missions(app, &api.read_missions()?, api.keys()?);
     show_rewards(app, api);
     let what = if app.state::<state::AppState>().scan_now.lock().unwrap().is_some() {
-        format!("{} selected novel{} and rewards refreshed", total, if total == 1 { "" } else { "s" })
+        format!("{} novel{} and rewards refreshed", total, if total == 1 { "" } else { "s" })
     } else {
         "Stories and rewards refreshed".into()
     };
