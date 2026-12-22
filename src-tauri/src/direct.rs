@@ -71,6 +71,8 @@ const VOUCHER_CHAPTERS: u64 = 3;
 const UNLOCK_WTU: u64 = 4;
 const LIST_CURRENT: u64 = 0;
 const REVERSE_FAIL: u64 = 1;
+const SORT_LAST_READ: u64 = 2;
+const SORT_DESC: u64 = 1;
 
 // ------------------------------------------------------------- protobuf --
 
@@ -600,6 +602,36 @@ pub async fn light(app: &AppHandle) -> Result<LightResult, String> {
         pause_after(e);
     }
     res
+}
+
+/// The novels on the site's Bookmarks page (the Current list), most recently
+/// read first.
+pub async fn bookmarks(app: &AppHandle) -> Result<Vec<crate::automation::BookmarkItem>, String> {
+    let res = async {
+        let token = access_token(app).await?;
+        tauri::async_runtime::spawn_blocking(move || Api::new(token).bookmarked_novels())
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    .await;
+    if let Err(e) = &res {
+        pause_after(e);
+    }
+    res
+}
+
+/// One page of GetBookmarks: the bookmarks in their order, each joined with
+/// its novel's name. Also how many bookmarks the page held.
+fn bookmark_page(r: &Msg) -> (Vec<crate::automation::BookmarkItem>, usize) {
+    let novels: std::collections::HashMap<u64, Msg> = r.msgs(2).into_iter().map(|n| (n.uint(1), n)).collect();
+    let marks = r.msgs(1);
+    let items = marks
+        .iter()
+        .filter_map(|b| novels.get(&b.uint(1)))
+        .map(|n| crate::automation::BookmarkItem { slug: n.str(3), title: n.str(2) })
+        .filter(|b| !b.slug.is_empty())
+        .collect();
+    (items, marks.len())
 }
 
 /// The API failed: leave it alone for half an hour and use the window.
@@ -1345,6 +1377,33 @@ impl Api {
         }))
     }
 
+    fn bookmarked_novels(&self) -> Result<Vec<crate::automation::BookmarkItem>, String> {
+        const PER_PAGE: u64 = 50;
+        let mut out = Vec::new();
+        for page in 1..=20 {
+            let mut info = Vec::new();
+            enc_varint(&mut info, 1, page);
+            enc_varint(&mut info, 2, PER_PAGE);
+            let mut req = Vec::new();
+            enc_varint(&mut req, 1, LIST_CURRENT);
+            enc_bytes(&mut req, 4, &info);
+            enc_varint(&mut req, 6, SORT_LAST_READ);
+            enc_varint(&mut req, 7, SORT_DESC);
+            let r = self.call("Bookmarks/GetBookmarks", &req)?;
+            let (items, marks) = bookmark_page(&r);
+            if marks > 0 && items.is_empty() {
+                return Err("the bookmark list came without novel names".into());
+            }
+            out.extend(items);
+            // The server may cap the page size, so go by its total.
+            let total = r.msg(3).map(|p| p.uint(2)).unwrap_or(0);
+            if marks == 0 || out.len() as u64 >= total {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     fn streak_item(&self) -> Result<Option<Msg>, String> {
         let mut req = Vec::new();
         enc_varint(&mut req, 1, STREAK_CHECK_IN);
@@ -2036,6 +2095,30 @@ mod tests {
         let e = renew("not-a-real-token").err().unwrap();
         println!("renew with a bad token: {e}");
         assert!(e.contains("400"), "the identity server refuses a bad refresh token");
+    }
+
+    #[test]
+    fn bookmarks_take_their_novels_names() {
+        let novel = |id: u64, name: &str, slug: &str| {
+            let mut n = Vec::new();
+            enc_varint(&mut n, 1, id);
+            enc_bytes(&mut n, 2, name.as_bytes());
+            enc_bytes(&mut n, 3, slug.as_bytes());
+            n
+        };
+        let mut r = Vec::new();
+        for id in [7, 5, 9] {
+            let mut b = Vec::new();
+            enc_varint(&mut b, 1, id);
+            enc_bytes(&mut r, 1, &b);
+        }
+        enc_bytes(&mut r, 2, &novel(5, "Overgeared", "overgeared"));
+        enc_bytes(&mut r, 2, &novel(7, "Star Gate", "star-gate"));
+        // In bookmark order; one whose novel is missing is left out.
+        let (items, marks) = bookmark_page(&Msg::parse(&r).unwrap());
+        let got: Vec<_> = items.iter().map(|b| (b.slug.as_str(), b.title.as_str())).collect();
+        assert_eq!(got, [("star-gate", "Star Gate"), ("overgeared", "Overgeared")]);
+        assert_eq!(marks, 3);
     }
 
     #[test]

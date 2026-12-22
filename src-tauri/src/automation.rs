@@ -1535,6 +1535,12 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
 
 pub async fn import_bookmarks(app: &AppHandle) -> Result<Vec<BookmarkItem>, String> {
     let _guard = WORKER_LOCK.lock().await;
+    if crate::direct::enabled(app) {
+        match crate::direct::bookmarks(app).await {
+            Ok(items) => return Ok(items),
+            Err(e) => state::log(app, "warn", format!("Reading bookmarks without a window failed ({e}); using the window")),
+        }
+    }
     let win = open_site_window(app, "worker", &format!("{}/bookmarks", *SITE), "Wuxiaworld reader", false, true, true)
         .await
         .map_err(|e| e.to_string())?;
