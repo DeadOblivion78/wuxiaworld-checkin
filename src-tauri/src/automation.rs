@@ -1058,12 +1058,11 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
             Err(e) => state::log(app, "warn", format!("Refreshing without a window failed ({e}); using the window")),
         }
     }
-    let (show, dwell, goal) = {
+    let (show, dwell) = {
         let s = state::snapshot(app);
         (
             s["settings"]["showReader"] == true,
             s["settings"]["dwellSeconds"].as_u64().unwrap_or(6).clamp(1, 120),
-            s["settings"]["chapterGoal"].as_u64().unwrap_or(10) as u32,
         )
     };
     // A refresh opens straight onto the first novel page.
@@ -1088,12 +1087,12 @@ pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     let mut site = Site::new(win);
     site.wait_load(SECS(45)).await;
     let mut run = Run { app, site, keys: None, freed: 0, dwell: SECS(dwell) };
-    let out = run_inner(&mut run, mode, goal).await;
+    let out = run_inner(&mut run, mode).await;
     run.site.close();
     out
 }
 
-async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
+async fn run_inner(run: &mut Run<'_>, mode: Mode) -> Outcome {
     let app = run.app;
     if mode == Mode::Scan {
         return refresh(run).await;
@@ -1152,12 +1151,16 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode, goal: u32) -> Outcome {
     if all_redeemed && mode == Mode::Full {
         run.log("Missions already redeemed for today; no chapters read and free chapters saved until the reset");
     }
+    let goal = state::picked_goal(app, r.missions.iter().map(|m| m.total));
+    let progress = r.missions.iter().map(|m| m.progress).max().unwrap_or(0);
+    if !all_redeemed && progress >= goal {
+        run.log(state::already_there(progress, goal));
+    }
 
     let mut total_read = 0;
     if mode == Mode::Full && all_redeemed {
         // Nothing to do until the reset.
     } else {
-        let goal = r.missions.iter().map(|m| m.total).max().unwrap_or(goal).max(1);
         // Chapters read since the rewards page was last checked.
         let mut unchecked = false;
         for round in 0..3 {

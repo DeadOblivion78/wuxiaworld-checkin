@@ -358,6 +358,23 @@ pub fn mark_owned(app: &AppHandle, slug: &str, url: &str) {
     }
 }
 
+/// The states of the next chapters as one letter each (Story::upcoming).
+fn upcoming<'a>(states: impl Iterator<Item = &'a str>) -> String {
+    states.take(10).map(|s| if s == "o" || s == "f" { s } else { "l" }).collect()
+}
+
+/// Fill in what the run preview needs for novels saved by an older version.
+pub fn backfill_upcoming(app: &AppHandle) {
+    let slugs: Vec<String> = {
+        let st = app.state::<AppState>();
+        let d = st.data.lock().unwrap();
+        d.stories.iter().filter(|s| s.upcoming.is_none() && s.chapter_map_at_ms.is_some()).map(|s| s.slug.clone()).collect()
+    };
+    for slug in slugs {
+        resummarize(app, &slug);
+    }
+}
+
 /// Counts and "what's next" for the story row, from the stored map.
 pub fn resummarize(app: &AppHandle, slug: &str) {
     let Some(mut map) = load(app, slug) else { return };
@@ -391,6 +408,7 @@ pub fn resummarize(app: &AppHandle, slug: &str) {
     let (free, owned, locked) = (count("f"), count("o"), count("l"));
     let complete = map.groups.iter().all(|g| !g.unread);
     let cur = find_current(&flat, &story);
+    let upcoming = cur.map(|i| upcoming(flat[i + 1..].iter().map(|(_, e)| e.s.as_str())));
     let (cur_status, next_status, ahead) = match cur {
         Some(i) => {
             let next = flat.get(i + 1).map(|(_, e)| e.s.clone());
@@ -415,6 +433,7 @@ pub fn resummarize(app: &AppHandle, slug: &str) {
             s.map_status = cur_status;
             s.next_status = next_status;
             s.owned_ahead = ahead;
+            s.upcoming = upcoming;
             s.chapter_map_at_ms = Some(full_at).filter(|&t| t > 0);
         }
     });
@@ -740,6 +759,13 @@ mod tests {
         assert_eq!(m.v, MAP_VERSION);
         let p = merge(None, ListProbe { groups: vec![Group { name: "a".into(), index: 1, chapters: Some(vec![]) }], total_chapters: None }, false);
         assert_eq!(p.v, 0, "a partial read doesn't mark the map current");
+    }
+
+    #[test]
+    fn upcoming_keeps_the_next_ten_states() {
+        assert_eq!(upcoming(["o", "f", "l", ""].into_iter()), "ofll");
+        assert_eq!(upcoming(std::iter::repeat("o")).len(), 10);
+        assert_eq!(upcoming(std::iter::empty()), "");
     }
 
     #[test]

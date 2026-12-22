@@ -25,6 +25,9 @@ pub struct Settings {
     /// "seconds" | "minutes" | "hours"
     pub interval_unit: String,
     pub chapter_goal: u32,
+    /// How far a run reads: the 2, 5 or 10 picked beside Run now. The run
+    /// stops once today's count is there (see `run_goal`).
+    pub read_up_to: u32,
     pub dwell_seconds: u64,
     pub launch_at_login: bool,
     pub notifications: bool,
@@ -72,6 +75,7 @@ impl Default for Settings {
             interval_value: 15,
             interval_unit: "minutes".into(),
             chapter_goal: 10,
+            read_up_to: 10,
             dwell_seconds: 6,
             launch_at_login: false,
             notifications: true,
@@ -162,6 +166,11 @@ pub struct Story {
     pub next_status: Option<String>,
     /// Owned or free chapters in a row after the current one.
     pub owned_ahead: Option<u32>,
+    /// The next chapters after the current one, in order, one letter each
+    /// ("o" owned, "f" free, "l" locked), for the run preview (ui/plan.js).
+    /// Ten are enough: a run never reads more than that from one novel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upcoming: Option<String>,
     /// Ticked for Refresh, Full scan and Deep scan (Settings::scan_selected).
     pub scan_pick: bool,
     /// Fill the gaps for this novel: None follows the default (on when the
@@ -393,10 +402,34 @@ impl Story {
 }
 
 impl Persisted {
+    /// Today's count is at the 2 / 5 / 10 picked beside Run now.
+    pub fn pick_reached(&self) -> bool {
+        let m = &self.status.missions;
+        let progress = m.iter().map(|m| m.progress).max().unwrap_or(0);
+        !m.is_empty() && progress >= run_goal(self.settings.read_up_to, m.iter().map(|m| m.total))
+    }
     /// Free chapters waiting across all stories.
     pub fn free_total(&self, now: i64) -> u32 {
         self.stories.iter().map(|s| s.free_waiting(now)).sum()
     }
+}
+
+/// Where a run stops: the smallest mission at or above the user's pick, or the
+/// largest one. Reading past a mission without reaching the next earns nothing.
+pub fn run_goal(pick: u32, missions: impl Iterator<Item = u32>) -> u32 {
+    let mut all: Vec<u32> = missions.filter(|&t| t > 0).collect();
+    all.sort_unstable();
+    all.iter().copied().find(|&t| t >= pick).or(all.last().copied()).unwrap_or(pick).max(1)
+}
+
+/// This run's goal, from the 2 / 5 / 10 pick and the site's missions.
+pub fn picked_goal(app: &AppHandle, missions: impl Iterator<Item = u32>) -> u32 {
+    let pick = app.state::<AppState>().data.lock().unwrap().settings.read_up_to;
+    run_goal(pick, missions)
+}
+
+pub fn already_there(progress: u32, goal: u32) -> String {
+    format!("Already at {progress} chapters today and Run now is set to read up to {goal}, so nothing was read")
 }
 
 impl Status {
@@ -681,6 +714,18 @@ mod tests {
         st.data.lock().unwrap().stories[1].scan_pick = false;
         assert!(st.request_scan(false, true).is_err());
         assert!(!st.force_scan.load(Ordering::SeqCst) && !st.deep_scan.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_run_stops_at_the_picked_mission() {
+        let goal = |pick| run_goal(pick, [10, 2, 5].into_iter());
+        assert_eq!((goal(2), goal(5), goal(10)), (2, 5, 10));
+        // Odd or old values still land on a mission.
+        assert_eq!((goal(0), goal(3), goal(50)), (2, 5, 10));
+        assert_eq!(run_goal(5, std::iter::empty()), 5);
+        assert_eq!(Settings::default().read_up_to, 10);
+        // A file saved before the picker existed reads all 10.
+        assert_eq!(serde_json::from_str::<Settings>(r#"{"chapterGoal":3}"#).unwrap().read_up_to, 10);
     }
 
     #[test]

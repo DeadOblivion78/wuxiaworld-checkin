@@ -14,6 +14,7 @@ WAIT="${WAIT:-300}"
 
 node e2e/parse-items.mjs
 node e2e/story-view.mjs
+node e2e/run-plan.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
@@ -520,6 +521,40 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
   console.log("app (light check):", msgs.filter((m) => /Rewards check/.test(m)).join(" | "), "| rewards loads", s.rewardsHits);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS (light rewards check)");
+}); });
+' "$DATA/state.json"
+
+# Run 14 (before the other long ones): Run now set to 5. The run stops at 5
+# chapters, redeems the 2 and 5 missions and leaves the 10 one open.
+kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+rm -rf "$DATA" && mkdir -p "$DATA"
+cat > "$DATA/state.json" <<'JSON'
+{"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false,"readUpTo":5},
+ "stories":[{"slug":"evil","enabled":true},{"slug":"overgeared","enabled":true},
+  {"slug":"realm-walker","enabled":true,"pinnedStart":true,"chapterUrl":"http://127.0.0.1:4599/novel/realm-walker/ch-3","freeReady":true,"freeAvailable":2},
+  {"slug":"immortality-simulator","enabled":true,"freeReady":true,"freeAvailable":2}]}
+JSON
+node e2e/mock-site.mjs > /tmp/ww-mock14.log 2>&1 & MOCK=$!
+WW_RUN_NOW=1 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+  ./src-tauri/target/debug/wuxiaworld-checkin > /tmp/ww-app14.log 2>&1 & APP=$!
+for _ in $(seq "$WAIT"); do
+  sleep 1
+  grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+done
+node -e '
+const d = require(process.argv[1]);
+require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("spent keys or karma");
+  if (s.progress !== 5) fail.push(`${s.progress} chapters read instead of 5`);
+  if (!(s.redeemed[2] && s.redeemed[5]) || s.redeemed[10]) fail.push(`redeemed ${JSON.stringify(s.redeemed)}`);
+  if (!/5\/10 chapters/.test(d.status.lastResult || "")) fail.push(`app result: ${d.status.lastResult}`);
+  if (d.settings.readUpTo !== 5) fail.push("pick not kept");
+  // What the run preview needs, from the chapter grid.
+  if (d.stories.some((x) => x.chapterMapAtMs && x.upcoming == null)) fail.push("upcoming chapters not saved");
+  console.log("app (read up to 5):", d.status.lastResult);
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log("PASS (stops at the picked number)");
 }); });
 ' "$DATA/state.json"
 

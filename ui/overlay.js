@@ -110,6 +110,7 @@ async function loadCovers(stories) {
 
 function tick() {
   if (!S) return;
+  renderPlan(S, now(), fmtTime);
   const r = (S.status || {}).resetAtMs;
   $('reset').textContent = r && r > now() ? `Resets in ${fmtDur(r - now())}` : '';
   const stories = S.stories || [];
@@ -138,6 +139,9 @@ $('list').onclick = (e) => {
   else act('open');
 };
 $('runBtn').onclick = () => invoke('run_now').catch(() => {});
+onPick((n) => {
+  if (S) invoke('save_settings', { settings: { ...S.settings, readUpTo: n } }).catch(() => {});
+});
 $('pauseBtn').onclick = () => {
   if (S) invoke('save_settings', { settings: { ...S.settings, paused: !S.settings.paused } }).catch(() => {});
 };
