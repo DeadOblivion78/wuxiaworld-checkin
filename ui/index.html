@@ -47,6 +47,7 @@
         <div><b id="mFree">0</b>free ready</div>
         <div><b id="mNext">–</b>next unlock</div>
       </div>
+      <div class="key-goal"><button type="button" class="link kg-line"></button><div class="track kg-track"><div class="fill"></div></div><form class="kg-form hidden"><input type="number" min="1" step="1" class="num" placeholder="10000" aria-label="Key goal" /><button type="submit" class="primary">Save</button><button type="button" class="ghost kg-off">Remove</button></form></div>
       <div class="streak-box" id="nStreak"></div>
       <div class="free-total hidden" id="freeTotal"></div>
       <div class="plan-row"><span class="pick-box">Read up to <span class="seg mini run-pick" role="group" aria-label="Chapters to read"></span></span><span class="run-plan"></span></div>
@@ -76,6 +77,7 @@
       <div class="tile glass-card">
         <span class="lbl">Keys earned today</span>
         <div class="row between end"><div><div class="v gold" id="wKeysToday">–</div><div class="small muted" id="wKeysSub"></div></div><div class="spark" id="wSpark" title="Keys per day, last 7 days"></div></div>
+        <div class="key-goal"><button type="button" class="link kg-line"></button><div class="track kg-track"><div class="fill"></div></div><form class="kg-form hidden"><input type="number" min="1" step="1" class="num" placeholder="10000" aria-label="Key goal" /><button type="submit" class="primary">Save</button><button type="button" class="ghost kg-off">Remove</button></form></div>
       </div>
       <div class="tile glass-card">
         <span class="lbl">Free chapters</span>
@@ -116,6 +118,7 @@
         <button class="ghost dir" id="viewDir"></button>
         <span class="view-info muted" id="viewInfo"></span>
         <button class="link hidden" id="viewClear">Clear</button>
+        <span class="list-eta" id="listEta"></span>
       </div>
       <div class="cols wide-only"><span>Novel</span><span>Current chapter</span><span>Status</span><span>Free</span><span>Next free</span><span>Today</span><span></span></div>
       <ul class="stories" id="stories"></ul>
@@ -222,7 +225,7 @@
           <span class="s-per"></span>
         </div>
         <div class="s-counts"></div>
-        <div class="s-pos"><i class="bf"></i><i class="bo"></i><u></u></div>
+        <div class="s-posrow"><div class="s-pos"><i class="bf"></i><i class="bo"></i><u></u></div><span class="s-eta"></span></div>
       </div>
       <div class="s-main">
         <div class="s-line"><span class="ic s-cur-ic"></span><button class="s-chapter" title="Change where this story starts"></button></div>
@@ -297,6 +300,7 @@
   <script src="view.js"></script>
   <script src="plan.js"></script>
   <script src="log.js"></script>
+  <script src="forecast.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

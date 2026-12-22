@@ -101,6 +101,17 @@ The tray icon shows the day at a glance:
 - **three small dots** along the bottom for the 2, 5 and 10 chapter missions:
   green when done, grey when not. All grey right after the reset.
 
+Two rough forecasts, both on the wide window (a novel's estimate is also in
+its chapter grid, and the key goal is in the popup):
+
+- **Finish estimate:** each novel shows the earliest it could be fully
+  unlocked, from its locked chapters and its free chapters per countdown, with
+  one run a day. All novels share the daily reads, so the line above the list
+  gives an estimate for the whole list. New chapters push both back.
+- **Key goal:** set how many keys you want to hold in the Keys tile. The date
+  comes from your daily average over up to 30 full days. The app keeps daily
+  key totals for a year.
+
 The app's main card also shows the rewards page's **My Cultivation Keys**
 box: the streak tier (e.g. Immersed Reader), its progress (8/28 days) and the
 next streak rewards (Day 8 to 12, with the bonus day). In the Window style
