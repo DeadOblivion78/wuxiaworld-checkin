@@ -957,7 +957,7 @@ impl Reader<'_> {
             return Err(Stop::Fail("the API returned no read missions".into()));
         }
         show_missions(app, &missions, keys0);
-        let goal = missions.iter().map(|m| m.required).max().unwrap_or(10).max(1) as u32;
+        let goal = state::picked_goal(app, missions.iter().map(|m| m.required as u32));
         let progress = |m: &[MissionRow]| m.iter().map(|m| m.count).max().unwrap_or(0) as u32;
         let all_redeemed = |m: &[MissionRow]| !m.is_empty() && m.iter().all(|m| m.redeemed);
 
@@ -977,6 +977,8 @@ impl Reader<'_> {
         let mut touched: Vec<String> = Vec::new();
         if all_redeemed(&missions) {
             self.log("Missions already redeemed for today; no chapters read and free chapters saved until the reset");
+        } else if progress(&missions) >= goal {
+            self.log(state::already_there(progress(&missions), goal));
         } else {
             for _round in 0..3 {
                 let p = progress(&missions);

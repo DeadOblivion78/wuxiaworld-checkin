@@ -155,7 +155,7 @@ function render() {
   fe.classList.toggle('hidden', !ft);
   fe.classList.toggle('ready', !allRedeemed);
   fe.textContent = `${ft} free chapter${ft === 1 ? '' : 's'} ready` +
-    (allRedeemed ? ' · saved until the reset' : st.running ? '' : ' · click Run now to use them');
+    (allRedeemed ? ' · saved until the reset' : '');
 
   // Phase
   let phase = 'Idle';
@@ -702,6 +702,7 @@ function renderLog(log) {
 function tick() {
   if (!S) return;
   const st = S.status;
+  renderPlan(S, now(), fmtTime);
   if (st.resetAtMs) $('reset').textContent = `Resets in ${fmtDur(st.resetAtMs - now())}`;
   for (const el of document.querySelectorAll('.s-free')) {
     const at = +el.dataset.at;
@@ -738,6 +739,7 @@ WIDE.addEventListener('change', () => { showTab(tab); if (S) renderStories(S.sto
 showTab('stories');
 
 $('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
+onPick((n) => saveSettings({ readUpTo: n }));
 $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S.settings.paused });
 // What Refresh, Full scan and Deep scan read: all novels, or the ticked ones.
 const scanWhat = () => {

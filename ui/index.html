@@ -17,8 +17,9 @@
         </div>
       </div>
       <div class="top-end">
-        <span class="wide-only top-phase" id="topPhase"></span>
+        <div class="wide-only top-info"><span class="top-phase" id="topPhase"></span><span class="run-plan"></span></div>
         <button class="ghost wide-only" id="pauseBtn2">Pause</button>
+        <span class="wide-only pick-box" title="How many chapters Run now reads up to today">Read up to <span class="seg mini run-pick" role="group" aria-label="Chapters to read"></span></span>
         <button class="primary wide-only" id="runBtn2" title="Read chapters for today's missions and redeem them">Run now</button>
         <div class="keys" title="Cultivation keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 12h9M16.5 12v2.5M19.5 12v2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span id="keys">–</span></div>
       </div>
@@ -48,6 +49,7 @@
       </div>
       <div class="streak-box" id="nStreak"></div>
       <div class="free-total hidden" id="freeTotal"></div>
+      <div class="plan-row"><span class="pick-box">Read up to <span class="seg mini run-pick" role="group" aria-label="Chapters to read"></span></span><span class="run-plan"></span></div>
       <div class="status-row">
         <span id="phase">Idle</span>
         <div class="row gap">
@@ -292,6 +294,7 @@
     </div>
   </div>
   <script src="view.js"></script>
+  <script src="plan.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

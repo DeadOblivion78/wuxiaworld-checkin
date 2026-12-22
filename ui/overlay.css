@@ -23,6 +23,7 @@
 .ov .s-pct b { min-width: 0; }
 .ov .s-chapter { cursor: pointer; }
 .ov .s-chapter:hover { background: none; color: var(--muted); }
+.ov .plan-row, .ov .pick-box, .ov .run-plan { font-size: 11.5px; }
 .ov footer { display: flex; gap: 6px; align-items: center; }
 .ov footer button { flex: 1; padding: 6px 0; }
 .ov footer .quit { flex: none; width: 30px; height: 30px; font-size: 14px; }

@@ -153,7 +153,7 @@ static OVERLAY_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 
 fn overlay_height(app: &AppHandle) -> f64 {
     let n = app.state::<AppState>().data.lock().unwrap().stories.len().max(1) as f64;
-    (262.0 + n * 62.0).clamp(320.0, 660.0)
+    (312.0 + n * 62.0).clamp(370.0, 700.0)
 }
 
 /// Builds the hidden overlay window, or returns the one there is. Must not
@@ -832,7 +832,7 @@ async fn do_run(app: &AppHandle, mode: Mode) {
             d.status.halted = Some(m.clone());
         }
         // Notify on problems always, on success once per day.
-        !matches!(outcome, Outcome::Done(_) | Outcome::Retry(_)) || (mode == Mode::Full && d.status.missions_done())
+        !matches!(outcome, Outcome::Done(_) | Outcome::Retry(_)) || (mode == Mode::Full && (d.status.missions_done() || d.pick_reached()))
     });
     if notify_it {
         notify(app, title, &body);
@@ -861,6 +861,7 @@ const MAX_RETRIES: u32 = 3;
 static RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 async fn scheduler(app: AppHandle) {
+    chapters::backfill_upcoming(&app);
     // The update check goes first (updater::run_loop, at 8 s).
     tokio::time::sleep(Duration::from_secs(20)).await;
     let mut first = true;
