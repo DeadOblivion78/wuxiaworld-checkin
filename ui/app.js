@@ -186,6 +186,46 @@ function perText(s) {
   return s.freePerPeriod ? `${s.freePerPeriod} free / ${s.freePeriodHours || 23}h` : '';
 }
 
+// "~10 months left" on a novel, and what it's based on.
+function etaOf(s) {
+  const d = novelDays(s, S.settings, runGoal(S));
+  if (!d) return null;
+  const date = new Date(now() + d * DAY).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  return {
+    text: `~${about(d)} left`,
+    title: `Fully unlocked around ${date} at the earliest: ${s.chaptersLocked.toLocaleString()} locked, ${s.freePerPeriod} free every ${s.freePeriodHours || 23}h, one run a day. Your novels share the ${runGoal(S)} reads a day, and new chapters push it back.`,
+  };
+}
+function renderListEta(stories) {
+  const f = listForecast(stories, S.settings, runGoal(S));
+  const el = $('listEta');
+  el.textContent = f.left ? `${f.counted === 1 ? '1 novel' : `All ${f.counted} novels`}: ~${about(f.days)} at the earliest` : '';
+  el.title = `${f.left.toLocaleString()} chapters left to unlock in the novels that are switched on, at up to ${runGoal(S)} a day. New chapters push it back.${f.skipped ? ` ${f.skipped} novel${f.skipped === 1 ? " isn't" : "s aren't"} counted: no chapter list or free timer yet, or Auto Unlock is on.` : ''}`;
+}
+
+// The key goal, in the Keys tile and in the popup.
+function renderGoal() {
+  const g = goalForecast(S.settings, S.status, now());
+  let text = 'Set a key goal';
+  let title = 'Pick how many keys you want to hold, and see roughly when you get there';
+  if (g) {
+    const at = g.at && new Date(g.at);
+    const far = at && at - now() > 300 * DAY;
+    const when = at ? `~${at.toLocaleDateString(undefined, far ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' })}` : 'no date yet';
+    text = `Goal ${g.goal.toLocaleString()} · ${g.left === 0 ? 'reached' : g.left == null ? 'keys not read yet' : `${g.left.toLocaleString()} to go · ${when}`}`;
+    title = [g.avg && `Based on ${g.avg.rate.toFixed(1)} keys a day over the last ${g.avg.days} full day${g.avg.days === 1 ? '' : 's'}.`, 'Counts the keys you hold, so spending some moves the date back. Click to change.'].filter(Boolean).join(' ');
+  }
+  for (const box of document.querySelectorAll('.key-goal')) {
+    const line = box.querySelector('.kg-line');
+    line.textContent = text;
+    line.title = title;
+    line.classList.toggle('set', !!g);
+    line.classList.toggle('good', !!g && g.left === 0);
+    box.querySelector('.kg-track').classList.toggle('hidden', !g);
+    box.querySelector('.fill').style.width = `${(g ? g.share : 0) * 100}%`;
+  }
+}
+
 function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
   $('wProg').textContent = prog;
   $('wTotal').textContent = total;
@@ -214,6 +254,7 @@ function renderTiles(st, se, missions, prog, total, allRedeemed, done) {
   const max = Math.max(1, ...week);
   $('wSpark').innerHTML = week.map((k) => `<i style="height:${Math.max(4, (k / max) * 100)}%" title="${k} keys"></i>`).join('');
   $('wKeysSub').textContent = week.length ? `${week.reduce((a, b) => a + b, 0)} in 7 days` : '';
+  renderGoal();
   // Free chapters: ready now, and what's on the way across enabled stories.
   const on = S.stories.filter((s) => s.enabled && !s.autoUnlockOn);
   const coming = on.filter((s) => !s.freeReady && s.freeAtMs).reduce((n, s) => n + (s.freePerPeriod || 1), 0);
@@ -359,6 +400,7 @@ function renderStories(stories) {
   const shown = viewStories(stories, av, now());
   readyShown = readyCount();
   renderViewBar(stories, shown);
+  renderListEta(stories);
   // Reordering only makes sense while the list shows the reading order.
   const inOrder = av.sort === 'order' && shown.length === stories.length;
   const ul = $('stories');
@@ -399,13 +441,16 @@ function renderStories(stories) {
       const [n] = splitLabel(s.chapterLabel);
       pos.querySelector('u').style.left = /^\d+/.test(n) ? `${Math.min(100, (parseInt(n, 10) / sh.n) * 100)}%` : '-10px';
     }
+    const eta = etaOf(s);
+    li.querySelector('.s-eta').textContent = eta ? eta.text : '';
+    li.querySelector('.s-eta').title = eta ? eta.title : '';
     const pct = li.querySelector('.s-pct');
     pct.classList.toggle('none', !sh);
     if (sh) {
       pct.querySelector('.bf').style.width = `${(sh.f / sh.n) * 100}%`;
       pct.querySelector('.bo').style.width = `${(sh.o / sh.n) * 100}%`;
       pct.querySelector('b').textContent = `${sh.pct}%`;
-      pct.title = `${sh.pct}% of the novel is yours (${sh.f} free + ${sh.o} owned), ${sh.l} locked`;
+      pct.title = `${sh.pct}% of the novel is yours (${sh.f} free + ${sh.o} owned), ${sh.l} locked${eta ? `. ${eta.text}, at the earliest` : ''}`;
     }
     // Current chapter, with owned / locked icon.
     const cs = curStatus(s);
@@ -570,9 +615,10 @@ function renderGrid() {
   const cnt = (k) => all.filter((c) => c.s === k).length;
   const f = cnt('f'), o = cnt('o'), l = cnt('l'), n = all.length || 1;
   const [num] = splitLabel(s.chapterLabel);
+  const eta = etaOf(s);
   $('gStats').innerHTML = all.length
     ? `<span><b>${all.length.toLocaleString()}</b> chapters · ${groups.length} groups</span><span class="f"><b class="f">${f}</b> free</span><span class="o"><b class="o">${o}</b> owned</span><span class="l"><b class="l">${l}</b> locked</span>` +
-      `<span>Reading <b>${num ? `Ch. ${esc(num)}` : esc(s.chapterLabel || '–')}</b>${s.freeAtMs && s.freeAtMs > now() ? ` · next free in <b data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</b>` : ''}</span>`
+      `<span>Reading <b>${num ? `Ch. ${esc(num)}` : esc(s.chapterLabel || '–')}</b>${s.freeAtMs && s.freeAtMs > now() ? ` · next free in <b data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</b>` : ''}</span>${eta ? `<span title="${esc(eta.title)}">${eta.text}, at the earliest</span>` : ''}`
     : '';
   $('gBf').style.width = `${(f / n) * 100}%`;
   $('gBo').style.width = `${(o / n) * 100}%`;
@@ -775,6 +821,27 @@ showTab('stories');
 
 $('runBtn').onclick = $('runBtn2').onclick = () => call('run_now');
 onPick((n) => saveSettings({ readUpTo: n }));
+for (const box of document.querySelectorAll('.key-goal')) {
+  const [line, form, input] = ['.kg-line', '.kg-form', '.num'].map((q) => box.querySelector(q));
+  const edit = (on) => { form.classList.toggle('hidden', !on); line.classList.toggle('hidden', on); };
+  const save = (keyGoal) => saveSettings({ keyGoal }).then(() => edit(false));
+  line.onclick = () => {
+    input.value = S.settings.keyGoal || '';
+    box.querySelector('.kg-off').textContent = S.settings.keyGoal ? 'Remove' : 'Cancel';
+    edit(true);
+    input.focus();
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    save(Math.floor(+input.value) || null);
+  };
+  box.querySelector('.kg-off').onclick = () => (S.settings.keyGoal ? save(null) : edit(false));
+  form.onkeydown = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation(); // Escape also closes the popup
+    edit(false);
+  };
+}
 $('pauseBtn').onclick = $('pauseBtn2').onclick = () => saveSettings({ paused: !S.settings.paused });
 // What Refresh, Full scan and Deep scan read: all novels, or the ticked ones.
 const scanWhat = () => {

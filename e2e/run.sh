@@ -16,6 +16,7 @@ node e2e/parse-items.mjs
 node e2e/story-view.mjs
 node e2e/run-plan.mjs
 node e2e/log-view.mjs
+node e2e/forecast.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
@@ -66,6 +67,9 @@ const st = require("http").get("http://127.0.0.1:4599/__state", (r) => { let b="
   if (!/\/cover\/_badge\.png$/.test(d.status.streakBadgeUrl || "")) fail.push(`streak badge: ${d.status.streakBadgeUrl}`);
   if ((d.status.missions || []).map((m) => m.reward).join() !== "2,2,4") fail.push(`mission rewards: ${(d.status.missions || []).map((m) => m.reward)}`);
   if (d.status.streakTier !== "Immersed Reader" || sr !== "7:5:TODAY,8:5:KEYS,9:5:KEYS,10:7:BONUS,11:5:KEYS") fail.push(`streak box: ${d.status.streakTier} ${sr}`);
+  // Daily key totals are kept for the key goal; the last one is today.
+  const kd = d.status.keyDays || [];
+  if (!kd.length || kd[kd.length - 1].day !== Math.floor(Date.now() / 864e5) || kd[kd.length - 1].keys !== d.status.keysToday) fail.push(`key days: ${JSON.stringify(kd)} today ${d.status.keysToday}`);
   console.log("app:", d.status.lastResult, "| keys", s.keys, "| arrow moves", s.arrowLoads);
   if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
   console.log("PASS");

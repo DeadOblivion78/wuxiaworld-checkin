@@ -28,6 +28,9 @@ pub struct Settings {
     /// How far a run reads: the 2, 5 or 10 picked beside Run now. The run
     /// stops once today's count is there (see `run_goal`).
     pub read_up_to: u32,
+    /// Keys the user wants to hold; None without a goal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_goal: Option<u64>,
     pub dwell_seconds: u64,
     pub launch_at_login: bool,
     pub notifications: bool,
@@ -76,6 +79,7 @@ impl Default for Settings {
             interval_unit: "minutes".into(),
             chapter_goal: 10,
             read_up_to: 10,
+            key_goal: None,
             dwell_seconds: 6,
             launch_at_login: false,
             notifications: true,
@@ -257,6 +261,14 @@ impl Mission {
     }
 }
 
+/// Keys awarded in one day (UTC days since 1970; the site resets at 00:00 UTC).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeyDay {
+    pub day: i64,
+    pub keys: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LogEntry {
@@ -329,6 +341,9 @@ pub struct Status {
     /// Keys awarded today, and per day for the last 7 days (oldest first).
     pub keys_today: Option<u64>,
     pub keys_week: Vec<u64>,
+    /// Keys awarded per day, kept for a year (oldest first), for the key goal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub key_days: Vec<KeyDay>,
     pub log: Vec<LogEntry>,
     #[serde(skip_deserializing)]
     pub running: bool,
@@ -476,6 +491,23 @@ impl Status {
             })
             .collect();
         self.keys_today = self.keys_week.last().copied();
+        // Keep the days for the key goal. Days before the oldest award read
+        // are unknown, not empty. Awards never shrink, so a shorter read of
+        // a day never lowers it.
+        let Some(oldest) = awards.iter().map(|a| a.0).min() else { return };
+        let today = (reset + day / 2) / day - 1;
+        for (k, &keys) in (0..7).rev().zip(&self.keys_week) {
+            if reset - k * day - 120_000 <= oldest {
+                continue;
+            }
+            match self.key_days.iter_mut().find(|d| d.day == today - k) {
+                Some(d) => d.keys = d.keys.max(keys),
+                None => self.key_days.push(KeyDay { day: today - k, keys }),
+            }
+        }
+        self.key_days.sort_by_key(|d| d.day);
+        let extra = self.key_days.len().saturating_sub(366);
+        self.key_days.drain(..extra);
     }
     pub fn missions_done(&self) -> bool {
         !self.missions.is_empty() && self.missions.iter().all(|m| m.redeemed)
@@ -817,5 +849,23 @@ mod tests {
         // Today: check-in 5 and missions 2 + 2. Yesterday: 13. Last one is too old.
         s.set_key_awards(reset, &[(reset - day + 60_000, 5), (reset - 500_000, 2), (reset - 900_000, 2), (reset - day - 600_000, 13), (reset - 8 * day, 7)]);
         assert_eq!((s.keys_today, s.keys_week), (Some(9), vec![0, 0, 0, 0, 0, 13, 9]));
+    }
+
+    #[test]
+    fn key_days_build_up_over_time() {
+        let day = 86_400_000;
+        let days = |s: &Status| s.key_days.iter().map(|d| (d.day, d.keys)).collect::<Vec<_>>();
+        let mut s = Status::default();
+        // Day 9 (its reset is the start of day 10). Nothing is known from
+        // before the oldest award; the empty day 8 in between is a real 0.
+        s.set_key_awards(10 * day, &[(7 * day + 60_000, 5), (9 * day + 60_000, 5)]);
+        assert_eq!(days(&s), [(7, 5), (8, 0), (9, 5)]);
+        // Later that day, then days on with the first ones out of reach. The
+        // reset as the page tells it can be a little off.
+        s.set_key_awards(10 * day + 900, &[(9 * day + 60_000, 5), (9 * day + 90_000, 8)]);
+        s.set_key_awards(12 * day - 900, &[(9 * day + 90_000, 8), (10 * day + 60_000, 13), (11 * day + 60_000, 5)]);
+        assert_eq!(days(&s), [(7, 5), (8, 0), (9, 13), (10, 13), (11, 5)]);
+        s.set_key_awards(12 * day, &[]);
+        assert_eq!(days(&s).len(), 5);
     }
 }
