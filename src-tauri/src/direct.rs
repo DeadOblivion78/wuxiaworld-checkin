@@ -714,16 +714,18 @@ fn light_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
 //   - stories are read in order from the app's own place; a chapter is
 //     opened only if it's owned or free, or it's the locked chapter right
 //     after the story's place and the API says the novel's free chapter is
-//     ready right now (the site then opens it with the free timer);
+//     ready right now (the site then opens it with the free timer). Owned
+//     and free ones are only read on the way to such a locked chapter;
 //   - fill-the-gaps stories open their oldest locked chapter the same way;
 //   - nothing is read once every mission is redeemed;
 //   - keys and karma are read after every free-timer unlock and at the end,
 //     and any drop halts automation; an unlock by anything but the free
 //     timer halts too. Account auto-unlock on means no locked chapter is
 //     ever opened.
-// A chapter counts when the reader's "mark as read" (AddBookmark) moves the
-// bookmark to it; the mission count is read back from the API after each
-// novel, so the run never reads past what the missions need.
+// Only a chapter opened with a free unlock counts toward the missions (seen
+// live 2026-12-22: 10 unlocks, 14 chapters read, count 10). The mission count
+// is read back from the API after each novel, so the run never unlocks past
+// what the missions need.
 
 enum Stop {
     Halt(String),
@@ -749,6 +751,31 @@ fn oldest_gap(list: &[ChapterRow], explicit: bool) -> Option<usize> {
     let k = list.iter().position(|c| !c.safe())?;
     let last_owned = list.iter().rposition(|c| !c.free && (c.owned || c.unlocked));
     (explicit || last_owned.is_some_and(|o| o > k)).then_some(k)
+}
+
+/// Already-open chapters one run reads in a story to reach a locked one.
+const PASS_LIMIT: u32 = 10;
+
+/// What to do at chapter `j` of a story that reads in order.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Step {
+    /// Locked, and a free chapter is ready: open it. Counts for the missions.
+    Unlock,
+    /// Already open, with a locked chapter further on that can be opened now.
+    Pass,
+    /// Locked, and no free chapter is ready.
+    Wait,
+    /// Already open and nothing to unlock: reading it would earn nothing.
+    /// Also at the end of the list.
+    Stay,
+}
+
+fn next_step(list: &[ChapterRow], j: usize, ready: bool) -> Step {
+    match list.get(j) {
+        Some(c) if !c.safe() => if ready { Step::Unlock } else { Step::Wait },
+        Some(_) if ready && list[j..].iter().any(|c| !c.safe()) => Step::Pass,
+        _ => Step::Stay,
+    }
 }
 
 /// Whether the API says the novel's free chapter can be used right now.
@@ -1031,7 +1058,7 @@ impl Reader<'_> {
                     let after = progress(&missions);
                     if after <= before {
                         self.warn(format!(
-                            "{}: read {n} chapter(s) but the mission count stayed at {after}",
+                            "{}: unlocked {n} chapter(s) but the mission count stayed at {after}",
                             st.title_or_slug()
                         ));
                     }
@@ -1066,9 +1093,12 @@ impl Reader<'_> {
         ))
     }
 
-    /// Read up to `need` chapters of one story in order from its place. At a
-    /// locked chapter with no free chapter ready, it waits on the owned
-    /// chapter just before it, as the reader window does.
+    /// Open up to `need` locked chapters of one story with its free unlocks,
+    /// in order from its place. Only those count toward the missions, so
+    /// chapters that are already open (owned, or free for everyone) are read
+    /// only on the way to a locked one that can be opened now. At a locked
+    /// chapter with no free chapter ready, it waits on the owned chapter just
+    /// before it, as the reader window does. Returns how many it unlocked.
     fn read_story(&mut self, st: &state::Story, need: u32, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
         let (slug, name) = (st.slug.clone(), st.title_or_slug());
         let (id, title, timer) = self.api.novel(&slug)?;
@@ -1084,19 +1114,33 @@ impl Reader<'_> {
         };
         let mut j = if st.parked { i + 1 } else { i };
         let mut last_owned = if st.parked { Some(i) } else { i.checked_sub(1).filter(|&k| list[k].safe()) };
-        let mut read = 0u32;
-        let mut used_timer = false;
+        let (mut read, mut passed) = (0u32, 0u32);
+        let no_unlocks = self.auto_unlock || st.auto_unlock_on;
+        let mut ready = !no_unlocks && timer_ready(timer.as_ref());
+        // Whether `ready` was asked just now. Always so before an unlock.
+        let mut fresh = true;
         while read < need {
+            if ready && !fresh && list.get(j).is_some_and(|c| !c.safe()) {
+                ready = self.free_ready(&slug)?;
+            }
+            let step = next_step(&list, j, ready);
             let Some(c) = list.get(j).cloned() else {
                 self.set_story(&slug, |s| s.note = Some("Caught up: no next chapter yet".into()));
                 break;
             };
-            let by_timer = !c.safe();
-            let ready = by_timer && !st.auto_unlock_on && self.free_ready(&slug)?;
-            if by_timer && !ready {
-                self.park(&slug, &name, &list, last_owned, &c, false);
-                break;
+            match step {
+                Step::Wait => {
+                    self.park(&slug, &name, &list, last_owned, &c, false);
+                    break;
+                }
+                Step::Stay => break,
+                Step::Pass if passed >= PASS_LIMIT => {
+                    self.log(format!("{name}: more open chapters to go before the next locked one; the next run reads on"));
+                    break;
+                }
+                Step::Pass | Step::Unlock => {}
             }
+            let by_timer = step == Step::Unlock;
             let marked = match self.read_one(&name, &c, by_timer, keys0, karma0)? {
                 Some(m) => m,
                 None if by_timer => {
@@ -1109,17 +1153,15 @@ impl Reader<'_> {
                     break;
                 }
             };
-            used_timer |= by_timer;
             list[j].owned = true;
             let url = Self::url(&slug, &c);
             crate::chapters::mark_owned(self.app, &slug, &url);
-            if by_timer {
-                self.set_story(&slug, |s| s.note_free_use(now_ms()));
-            }
-            let counted = marked == Marked::Read;
             let label = c.name.clone();
             self.set_story(&slug, |s| {
-                if counted {
+                if by_timer {
+                    s.note_free_use(now_ms());
+                }
+                if by_timer || marked == Marked::Read {
                     s.read_today += 1;
                     s.last_read_ms = Some(now_ms());
                 }
@@ -1130,30 +1172,21 @@ impl Reader<'_> {
                 s.next_locked = false;
                 s.note = None;
             });
-            if marked == Marked::Already {
-                // Read before (here or on the site): the missions counted it
-                // then, so it isn't a new chapter now.
-                self.log(format!("{name}: {} was already your latest read chapter, so it doesn't count again", c.name));
-                last_owned = Some(j);
-                j += 1;
-                continue;
+            if by_timer {
+                read += 1;
+                self.log(format!("Read {name} · {} (opened with the free chapter timer)", c.name));
+                ready = self.free_ready(&slug)?;
+                fresh = true;
+            } else {
+                passed += 1;
+                self.log(format!("Read {name} · {} (already open, so it doesn't count toward the missions)", c.name));
+                fresh = false;
             }
-            if !counted {
-                let why = if marked == Marked::Pinned { "this novel's bookmark is pinned to another chapter" } else { "the site's bookmark is already past it" };
-                self.warn(format!("{name}: {} wasn't marked as read because {why}. Refresh picks up the site's place.", c.name));
-                break;
-            }
-            read += 1;
-            self.log(format!(
-                "Read {name} · {}{}",
-                c.name,
-                if by_timer { " (opened with the free chapter timer)" } else { "" }
-            ));
             last_owned = Some(j);
             j += 1;
         }
-        if used_timer {
-            let _ = self.free_ready(&slug);
+        if passed > 0 && read == 0 {
+            crate::chapters::resummarize(self.app, &slug);
         }
         Ok(read)
     }
@@ -2400,6 +2433,21 @@ mod tests {
         assert_eq!(r, [(16, 5, "TODAY"), (17, 5, "KEYS"), (18, 7, "BONUS"), (19, 5, "KEYS"), (20, 5, "KEYS")]);
         // The list stops with the tier.
         assert_eq!(streak_view(&item(83)).unwrap().rewards.len(), 2);
+    }
+
+    #[test]
+    fn open_chapters_are_read_only_on_the_way_to_an_unlock() {
+        let (open, free, locked) = (row("o", false, true), row("f", true, false), row("l", false, false));
+        // The last free chapter with no unlock ready (Lich for Hire, ch. 50).
+        let l = vec![free.clone(), locked.clone()];
+        assert_eq!(next_step(&l, 0, false), Step::Stay);
+        assert_eq!(next_step(&l, 1, false), Step::Wait);
+        assert_eq!(next_step(&l, 0, true), Step::Pass);
+        assert_eq!(next_step(&l, 1, true), Step::Unlock);
+        // Nothing locked further on: nothing to earn.
+        let l = vec![locked, open.clone(), open];
+        assert_eq!(next_step(&l, 1, true), Step::Stay);
+        assert_eq!(next_step(&l, 3, true), Step::Stay);
     }
 
     #[test]

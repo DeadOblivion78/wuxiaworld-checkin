@@ -50,8 +50,8 @@ Download the latest installer from
      order, and ↑ works while the list is sorted by Reading order.
 3. Click **Run now** to read chapters for the day's missions. **Read up to
    2 / 5 / 10** beside it sets where the run stops, and the line next to it
-   estimates what a run can read, such as "10 of 10 possible: 6 owned
-   chapters, 4 free unlocks". If you stop at 5, pick 10 later and it reads
+   estimates what a run can read, such as "10 of 10 possible: 10 free
+   unlocks". If you stop at 5, pick 10 later and it reads
    only the other 5. Reading never
    starts on its own. The daily check-in, redeeming finished missions and
    keeping the list fresh do, on the interval you set (seconds, minutes or
@@ -65,9 +65,11 @@ Download the latest installer from
 3. For each switched-on story, starting at its **Continue Reading** chapter,
    reads chapters in order (scrolling through each for a few seconds) until
    today's count is at the number you picked (2, 5 or 10):
-   - owned and free chapters are read;
    - a locked chapter is opened with the story's **free chapter timer** only
-     when the timer says a free chapter is ready;
+     when the timer says a free chapter is ready. Only these count toward the
+     missions;
+   - chapters that are already open (owned, or free for everyone) don't count,
+     so they are read only on the way to a locked one that can be opened now;
    - otherwise the story stops there and the popup shows when its next free
      chapter is due.
 4. Redeems the 2, 5 and 10 chapter missions it finished.
