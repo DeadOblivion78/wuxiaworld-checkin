@@ -1,7 +1,7 @@
 {
   "name": "wuxiaworld-checkin",
   "private": true,
-  "version": "0.2.43",
+  "version": "0.2.45",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
