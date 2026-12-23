@@ -11,6 +11,9 @@ cd "$(dirname "$0")/.."
 APP_ID=com.deadoblivion78.wuxiaworld-checkin
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID"
 WAIT="${WAIT:-300}"
+# The chapter list format the app writes now (older lists are read again).
+MAP_VERSION="$(sed -n 's/^pub const MAP_VERSION: u32 = \([0-9]*\);$/\1/p' src-tauri/src/chapters.rs)"
+export MAP_VERSION
 
 node e2e/parse-items.mjs
 node e2e/story-view.mjs
@@ -199,7 +202,7 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
     if (st(1) !== "f" || st(20) !== "o" || st(23) !== "o" || st(24) !== "l") fail.push(`statuses wrong: 1=${st(1)} 20=${st(20)} 23=${st(23)} 24=${st(24)}`);
     const seven = all.find((c) => c.n === "7") || {};
     if (!seven.sp || seven.t) fail.push("spoiler title shown");
-    if (!map.fullAtMs || map.v !== 2) fail.push(`full read not recorded (v=${map.v})`);
+    if (!map.fullAtMs || map.v !== +process.env.MAP_VERSION) fail.push(`full read not recorded (v=${map.v})`);
     const t = (n) => (all.find((c) => c.n === String(n)) || {}).t;
     if (t(5) !== "Title 5" || t(4) !== "" || t(20) !== "") fail.push(`titles wrong: 5=${t(5)} 4=${t(4)} 20=${t(20)}`);
   }
@@ -228,7 +231,7 @@ NOW=$(date +%s000)
 node -e '
 const [dir, now] = [process.argv[1], +process.argv[2]];
 const fs = require("fs");
-const mk = (slug, last, owned) => ({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: `Chapters 1-${last}`, index: 1,
+const mk = (slug, last, owned) => ({ v: +process.env.MAP_VERSION, fullAtMs: now, updatedAtMs: now, groups: [{ name: `Chapters 1-${last}`, index: 1,
   chapters: Array.from({ length: last }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : owned.includes(i + 1) ? "o" : "l", p: `/novel/${slug}/ch-${i + 1}` })) }] });
 fs.writeFileSync(`${dir}/chapters/gappy.json`, JSON.stringify(mk("gappy", 10, [2, 3, 5, 6, 8])));
 fs.writeFileSync(`${dir}/chapters/done-novel.json`, JSON.stringify(mk("done-novel", 10, [2, 3, 4, 5, 6, 7, 8, 9, 10])));
@@ -290,7 +293,7 @@ NOW=$(date +%s000)
 node -e '
 const [dir, now] = [process.argv[1], +process.argv[2]];
 const fs = require("fs");
-fs.writeFileSync(`${dir}/chapters/site-free.json`, JSON.stringify({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
+fs.writeFileSync(`${dir}/chapters/site-free.json`, JSON.stringify({ v: +process.env.MAP_VERSION, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
   chapters: Array.from({ length: 10 }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : [2, 3].includes(i + 1) ? "o" : "l", p: `/novel/site-free/ch-${i + 1}` })) }] }));
 fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
   settings: { intervalValue: 20, intervalUnit: "seconds", dwellSeconds: 1, notifications: false, refreshOnStart: false },
@@ -459,7 +462,7 @@ NOW=$(date +%s000)
 node -e '
 const [dir, now] = [process.argv[1], +process.argv[2]];
 const fs = require("fs");
-fs.writeFileSync(`${dir}/chapters/gap-site.json`, JSON.stringify({ v: 2, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
+fs.writeFileSync(`${dir}/chapters/gap-site.json`, JSON.stringify({ v: +process.env.MAP_VERSION, fullAtMs: now, updatedAtMs: now, groups: [{ name: "Chapters 1-10", index: 1,
   chapters: Array.from({ length: 10 }, (_, i) => ({ n: String(i + 1), t: "", s: i === 0 ? "f" : [2, 3, 6].includes(i + 1) ? "o" : "l", p: `/novel/gap-site/ch-${i + 1}` })) }] }));
 fs.writeFileSync(`${dir}/state.json`, JSON.stringify({
   settings: { intervalValue: 20, intervalUnit: "seconds", dwellSeconds: 1, notifications: false, refreshOnStart: false },
