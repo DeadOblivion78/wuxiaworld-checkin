@@ -69,11 +69,10 @@ async function loadCovers(stories) {
     if (s) paintCover(el, s);
   }
 }
-// "Chapter 168 – Heaven and…" → ["168", "Heaven and…"]
-function splitLabel(label) {
-  const m = /^\s*Chapter\s+(\d+(?:\s*\([^)]{1,8}\))?)\s*[-–—:]?\s*(.*)$/i.exec(label || '');
-  return m ? [m[1], m[2]] : ['', label || ''];
-}
+// Chapter labels are split by the app (chapter_name.rs), never here: a story's
+// current chapter comes as chapterName { label: "Ch. 829.2", title }, and a
+// chapter in the grid as n ("829.2"), or h for other labels ("Episode 12").
+const chLabel = (c) => c.h || (c.n ? `Ch. ${c.n}` : '');
 // Free + owned share of the novel, and the counts line.
 function shares(s) {
   const f = s.chaptersFree, o = s.chaptersOwned, l = s.chaptersLocked;
@@ -318,8 +317,7 @@ const icon = (k) => (k === 'o' ? `<span class="ic own">${OK}</span>` : k === 'f'
 
 // The line under the current chapter: the next one, owned or locked.
 function nextLine(s) {
-  const [n] = splitLabel(s.chapterLabel);
-  const nextNum = /^\d+$/.test(n) ? `Ch. ${+n + 1}` : 'Next chapter';
+  const nextNum = esc(s.nextLabel || 'Next chapter');
   const locked = s.nextLocked || s.nextStatus === 'l';
   if (locked) {
     const t = s.freeAtMs && s.freeAtMs > now() ? ` · <span data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</span>` : s.freeReady ? ' · free ready' : ' · locked';
@@ -438,8 +436,7 @@ function renderStories(stories) {
     if (sh) {
       pos.querySelector('.bf').style.width = `${(sh.f / sh.n) * 100}%`;
       pos.querySelector('.bo').style.width = `${(sh.o / sh.n) * 100}%`;
-      const [n] = splitLabel(s.chapterLabel);
-      pos.querySelector('u').style.left = /^\d+/.test(n) ? `${Math.min(100, (parseInt(n, 10) / sh.n) * 100)}%` : '-10px';
+      pos.querySelector('u').style.left = s.place ? `${Math.min(100, (s.place / sh.n) * 100)}%` : '-10px';
     }
     const eta = etaOf(s);
     li.querySelector('.s-eta').textContent = eta ? eta.text : '';
@@ -459,8 +456,8 @@ function renderStories(stories) {
     badge.className = `badge s-badge ${cs === 'o' ? 'owned' : cs === 'l' ? 'locked' : cs === 'f' ? 'free' : ''}`;
     badge.textContent = cs === 'o' ? 'Owned' : cs === 'l' ? 'Locked' : cs === 'f' ? 'Free' : 'Not checked';
     const ch = li.querySelector('.s-chapter');
-    const [num, rest] = splitLabel(s.chapterLabel);
-    ch.innerHTML = s.chapterLabel ? `${num ? `<b>Ch. ${esc(num)}</b>` : ''}${esc(rest)}` : 'Continue Reading';
+    const { label, title } = s.chapterName;
+    ch.innerHTML = s.chapterLabel ? `${label ? `<b>${esc(label)}</b>` : ''}${esc(title)}` : 'Continue Reading';
     if (s.pinnedStart) ch.append(Object.assign(document.createElement('span'), { className: 'pin', textContent: ' •', title: 'Start chapter you picked' }));
     ch.title = `${s.chapterLabel || 'Continue Reading'}${s.pinnedStart ? ' (your pick)' : ''}. Click to change where this story starts`;
     li.querySelector('.s-next').innerHTML = nextLine(s);
@@ -593,7 +590,7 @@ async function openGrid(slug) {
   grid = { slug, map, sort: 'newest', open: new Set() };
   // Start with the group holding the current chapter open.
   const cur = currentPath(s);
-  for (const g of (map && map.groups) || []) if (g.chapters.some((c) => samePath(c.p, cur) || (!cur && c.n && splitLabel(s.chapterLabel)[0] === c.n))) grid.open.add(g.name);
+  for (const g of (map && map.groups) || []) if (g.chapters.some((c) => samePath(c.p, cur) || (!cur && chLabel(c) && s.chapterName.label === chLabel(c)))) grid.open.add(g.name);
   $('grid').classList.remove('hidden');
   renderGrid();
   const el = document.querySelector('#gBody .vol.open');
@@ -614,11 +611,11 @@ function renderGrid() {
   const all = groups.flatMap((g) => g.chapters);
   const cnt = (k) => all.filter((c) => c.s === k).length;
   const f = cnt('f'), o = cnt('o'), l = cnt('l'), n = all.length || 1;
-  const [num] = splitLabel(s.chapterLabel);
+  const { label } = s.chapterName;
   const eta = etaOf(s);
   $('gStats').innerHTML = all.length
     ? `<span><b>${all.length.toLocaleString()}</b> chapters · ${groups.length} groups</span><span class="f"><b class="f">${f}</b> free</span><span class="o"><b class="o">${o}</b> owned</span><span class="l"><b class="l">${l}</b> locked</span>` +
-      `<span>Reading <b>${num ? `Ch. ${esc(num)}` : esc(s.chapterLabel || '–')}</b>${s.freeAtMs && s.freeAtMs > now() ? ` · next free in <b data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</b>` : ''}</span>${eta ? `<span title="${esc(eta.title)}">${eta.text}, at the earliest</span>` : ''}`
+      `<span>Reading <b>${esc(label || s.chapterLabel || '–')}</b>${s.freeAtMs && s.freeAtMs > now() ? ` · next free in <b data-cd="${s.freeAtMs}">${fmtDur(s.freeAtMs - now())}</b>` : ''}</span>${eta ? `<span title="${esc(eta.title)}">${eta.text}, at the earliest</span>` : ''}`
     : '';
   $('gBf').style.width = `${(f / n) * 100}%`;
   $('gBo').style.width = `${(o / n) * 100}%`;
@@ -632,7 +629,7 @@ function renderGrid() {
     return;
   }
   const cur = currentPath(s);
-  const isCur = (c) => (cur ? samePath(c.p, cur) : !!num && c.n === num);
+  const isCur = (c) => (cur ? samePath(c.p, cur) : !!label && chLabel(c) === label);
   // The next gap: the oldest locked chapter, when gap filling is on.
   const gapOn = fillOn(s) && !s.gapPaused && !s.complete;
   const nextGap = gapOn ? (all.find((c) => c.s === 'l') || null) : null;
@@ -647,14 +644,14 @@ function renderGrid() {
     const gl = g.chapters.length - gf - go, gn = g.chapters.length || 1;
     const pct = Math.round(((gf + go) / gn) * 100);
     const first = g.chapters[0], last = g.chapters[g.chapters.length - 1];
-    const range = first && first.n && last.n ? `Ch. ${esc(first.n)}–${esc(last.n)} · ` : '';
+    const range = !first ? '' : first.n && last.n ? `Ch. ${esc(first.n)}–${esc(last.n)} · ` : chLabel(first) && chLabel(last) ? `${esc(chLabel(first))} – ${esc(chLabel(last))} · ` : '';
     const open = grid.open.has(g.name);
     const head = `<div class="vh" data-g="${esc(g.name)}"><span class="chev">${open ? '▾' : '▸'}</span><span class="n">${g.index}</span><span class="nm">${esc(g.name)}</span>
       <span class="r"><span class="rt">${g.unread ? 'not read yet' : `${range}${gf ? `${gf} free · ` : ''}${go ? `${go} owned · ` : ''}${gl} locked`}</span>
       <span class="sb"><i class="bf" style="width:${(gf / gn) * 100}%"></i><i class="bo" style="width:${(go / gn) * 100}%"></i></span><b class="${pct ? '' : 'z'}">${pct}% owned</b></span></div>`;
     const items = open
-      ? `<div class="tiles2">${ch.map((c) => `<div class="t ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(c.n ? `Chapter ${c.n}` : '')}${c.t ? ` – ${esc(c.t)}` : ''} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}">${icon(c.s)}<div class="tx"><b>${c.n ? `Ch. ${esc(c.n)}` : '–'}</b>${c.sp ? '<span class="sp">(Spoiler Title)</span>' : `<span>${esc(c.t)}</span>`}</div></div>`).join('')}</div>`
-      : `<div class="sq">${ch.map((c) => `<i class="c ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(c.n ? `Ch. ${c.n}` : '')} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}"></i>`).join('')}</div>`;
+      ? `<div class="tiles2">${ch.map((c) => `<div class="t ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(c.h || (c.n ? `Chapter ${c.n}` : ''))}${c.t ? `${chLabel(c) ? ': ' : ''}${esc(c.t)}` : ''} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}">${icon(c.s)}<div class="tx"><b>${esc(chLabel(c) || c.t)}</b>${c.sp ? '<span class="sp">(Spoiler Title)</span>' : `<span>${esc(chLabel(c) ? c.t : '')}</span>`}</div></div>`).join('')}</div>`
+      : `<div class="sq">${ch.map((c) => `<i class="c ${c.s}${isCur(c) ? ' cur' : ''}${gapCls(c)}" title="${esc(chLabel(c) || c.t)} · ${c.s === 'o' ? 'Owned' : c.s === 'f' ? 'Free' : 'Locked'}"></i>`).join('')}</div>`;
     return `<div class="vol${open ? ' open' : ''}">${head}${items}</div>`;
   }).join('');
 }

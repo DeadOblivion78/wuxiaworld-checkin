@@ -7,13 +7,15 @@
 //! tab). A normal Refresh only opens the group holding the current chapter
 //! and the one after it, and keeps the rest from the last full read.
 
+use crate::chapter_name;
 use crate::state::{self, now_ms, AppState, Story};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-/// v0.2.3: chapter items are parsed piece by piece (number, title, date, state).
-pub const MAP_VERSION: u32 = 2;
+/// 2 (v0.2.3): chapter items are parsed piece by piece (number, title, date, state).
+/// 3 (v0.2.47): numbers keep their part ("829.2"), and chapters keep the site's order.
+pub const MAP_VERSION: u32 = 3;
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -25,9 +27,16 @@ pub const FULL_EVERY_MS: i64 = 24 * 3_600_000;
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Entry {
-    /// Chapter number as shown, e.g. "118 (II)". May be empty.
+    /// The site's name for the chapter, on its way in from the reader page.
+    /// Stored as n, h and t (see chapter_name.rs).
+    #[serde(skip_serializing)]
+    pub name: Option<String>,
+    /// Chapter number as shown, e.g. "829.2" or "118 (II)". May be empty.
     pub n: String,
-    /// Title without the "Chapter N –" part. Empty for spoiler titles.
+    /// The label when it isn't "Chapter N", e.g. "Book 6, Chapter 7".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h: Option<String>,
+    /// Title without the label. Empty for spoiler titles.
     pub t: String,
     /// The site hides this title as a spoiler.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +45,32 @@ pub struct Entry {
     pub s: String,
     /// URL path of the chapter.
     pub p: String,
+}
+
+impl Entry {
+    /// Take number, label and title from the site's name for the chapter.
+    pub fn set_name(&mut self, name: &str) {
+        let head = chapter_name::split(name);
+        self.n = head.n;
+        self.h = head.h;
+        self.t = if self.sp == Some(true) { String::new() } else { head.t };
+    }
+
+    /// "Ch. 829.2", as the lists show it. Empty if the chapter has no number.
+    pub fn short(&self) -> String {
+        chapter_name::short_label(&self.n, self.h.as_deref())
+    }
+
+    /// The name as the site shows it, without a spoiler's title.
+    pub fn full(&self) -> String {
+        let label = chapter_name::full_label(&self.n, self.h.as_deref());
+        match (label.is_empty(), self.t.is_empty()) {
+            (false, true) => label,
+            (false, false) => format!("{label}: {}", self.t),
+            (true, false) => self.t.clone(),
+            (true, true) => "(Spoiler Title)".into(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -57,8 +92,8 @@ pub struct ListProbe {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChapterMap {
-    /// Format of the entries. Maps from before MAP_VERSION had dates glued
-    /// onto numbers and titles; they're repaired on load and fully re-read.
+    /// Format of the entries. Older maps had dates glued on, or cut
+    /// numbers short; they're repaired on load and fully re-read.
     #[serde(skip_serializing_if = "is_zero")]
     pub v: u32,
     /// Last time every group was read (unix ms).
@@ -115,52 +150,52 @@ fn find_date(s: &str) -> Option<(usize, usize)> {
     })
 }
 
-/// Number and title from an item's text before the date, as page.js parseItem does.
-pub(crate) fn split_head(head: &str) -> (Option<String>, String) {
-    let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lower = head.to_ascii_lowercase();
-    let at = if lower.starts_with("chapter ") { Some(0) } else { lower.find(" chapter ").map(|i| i + 1) };
-    let Some(at) = at else { return (None, head) };
-    let rest = &head[at + 8..];
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 {
-        return (None, head);
-    }
-    let mut end = digits;
-    if rest[end..].chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && !rest[end + 1..].starts_with(|c: char| c.is_alphanumeric()) {
-        end += 1;
-    }
-    let n = rest[..end].to_string();
-    if at > 0 {
-        return (Some(n), head);
-    }
-    let t = rest[end..].trim_start_matches(|c: char| c.is_whitespace() || "-–—:".contains(c)).trim().to_string();
-    (Some(n), t)
-}
-
-/// Fix entries saved by v0.2.0-v0.2.2, whose dates were glued on:
-/// n "20502024" + t ".06.04·Owned", or t "Summons2019.04.02·31".
+/// Fix entries saved by an older version. Up to v0.2.2 dates were glued on:
+/// n "20502024" + t ".06.04·Owned", or t "Summons2019.04.02·31". Up to v0.2.46
+/// part of the number ended up in the title: n "829" + t ".2: The Emperor".
 fn repair(m: &mut ChapterMap) {
-    for g in &mut m.groups {
-        for e in &mut g.chapters {
-            let glued = e.t.starts_with('.') && find_date(&format!("{}{}", e.n, e.t)).is_some();
-            if !glued && find_date(&e.t).is_none() {
-                continue;
+    // One with a label of its own was read or repaired since.
+    for e in m.groups.iter_mut().flat_map(|g| g.chapters.iter_mut()).filter(|e| e.h.is_none()) {
+        let chapter_n = format!("chapter {}", e.n.to_ascii_lowercase());
+        let whole = e.n.is_empty() || e.t.to_ascii_lowercase().contains(&chapter_n);
+        let mut raw = if whole {
+            e.t.clone()
+        } else if e.t.starts_with(['.', ',']) {
+            format!("Chapter {}{}", e.n, e.t)
+        } else if e.t.starts_with('(') || e.t.to_ascii_lowercase().starts_with("part ") {
+            format!("Chapter {} {}", e.n, e.t)
+        } else {
+            format!("Chapter {} – {}", e.n, e.t)
+        };
+        if m.v < 2 {
+            if let Some((i, _)) = find_date(&raw) {
+                raw.truncate(i);
             }
-            let raw = if glued {
-                format!("Chapter {}{}", e.n, e.t)
-            } else if e.t.to_ascii_lowercase().contains("chapter ") {
-                e.t.clone()
-            } else {
-                format!("Chapter {} – {}", e.n, e.t)
-            };
-            let Some((i, _)) = find_date(&raw) else { continue };
-            let (n, t) = split_head(&raw[..i]);
-            if let Some(n) = n {
+        }
+        if e.sp != Some(true) {
+            e.set_name(&raw);
+        }
+    }
+    // A spoiler's entry kept only the whole number. Its address has the part
+    // ("…-chapter-498.1", "…-chapter-751-1"), if this novel's other chapters
+    // show that their addresses are written that way.
+    let part = |e: &Entry| {
+        let (_, tail) = e.p.rsplit_once("chapter-")?;
+        let (a, b) = tail.split_once(['.', '-'])?;
+        let num = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        (num(a) && num(b)).then(|| (a.to_string(), format!("{a}.{b}")))
+    };
+    let all = || m.groups.iter().flat_map(|g| &g.chapters);
+    let (mut same, mut other) = (0, 0);
+    for e in all().filter(|e| e.sp != Some(true)) {
+        if let Some((_, n)) = part(e) {
+            if e.n == n { same += 1 } else { other += 1 }
+        }
+    }
+    if same > other {
+        for e in m.groups.iter_mut().flat_map(|g| g.chapters.iter_mut()).filter(|e| e.sp == Some(true)) {
+            if let Some((_, n)) = part(e).filter(|(a, _)| *a == e.n) {
                 e.n = n;
-            }
-            if e.sp != Some(true) {
-                e.t = t;
             }
         }
     }
@@ -194,22 +229,28 @@ pub fn remove(app: &AppHandle, slug: &str) {
     }
 }
 
-/// The leading number of "118 (II)" etc., for ordering.
-fn num(n: &str) -> Option<u32> {
-    let d: String = n.chars().take_while(|c| c.is_ascii_digit()).collect();
-    d.parse().ok()
+/// The numbers in "829.2" or "829-2", for telling which way a list runs.
+fn nums(n: &str) -> Vec<u32> {
+    n.split(|c: char| !c.is_ascii_digit()).filter_map(|d| d.parse().ok()).collect()
+}
+
+/// Whether a list came newest first. The site's own order is kept either way,
+/// never re-sorted by number: numbers can repeat, restart or be mistyped on
+/// the site (This Game is Too Realistic's 774.1 is named "744.1").
+fn newest_first(ch: &[Entry]) -> bool {
+    let (mut up, mut down) = (0, 0);
+    for w in ch.windows(2) {
+        match nums(&w[0].n).cmp(&nums(&w[1].n)) {
+            std::cmp::Ordering::Less => up += 1,
+            std::cmp::Ordering::Greater => down += 1,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    down > up
 }
 
 fn path_of(url: &str) -> String {
     url::Url::parse(url).map(|u| u.path().trim_end_matches('/').to_string()).unwrap_or_default()
-}
-
-/// The chapter number in a label like "Chapter 168 – Heaven and…".
-fn label_num(label: &str) -> Option<u32> {
-    let l = label.to_ascii_lowercase();
-    let i = l.find("chapter")?;
-    let rest = l[i + 7..].trim_start();
-    num(rest)
 }
 
 /// Combine a fresh read with the stored map. Groups this read didn't open
@@ -224,10 +265,13 @@ pub fn merge(old: Option<ChapterMap>, probe: ListProbe, full: bool) -> ChapterMa
             let prev = old.groups.iter().find(|o| o.name == g.name);
             match g.chapters {
                 Some(mut ch) => {
-                    // Reading order: by chapter number where there is one
-                    // (stable, so "118 (I)" stays before "118 (II)").
-                    if ch.iter().all(|e| num(&e.n).is_some()) {
-                        ch.sort_by_key(|e| num(&e.n));
+                    for e in &mut ch {
+                        if let Some(name) = e.name.take() {
+                            e.set_name(&name);
+                        }
+                    }
+                    if newest_first(&ch) {
+                        ch.reverse();
                     }
                     StoredGroup { name: g.name, index: g.index, chapters: ch, unread: false }
                 }
@@ -266,8 +310,11 @@ fn find_current(flat: &[(&StoredGroup, &Entry)], story: &Story) -> Option<usize>
             return Some(i);
         }
     }
-    let n = story.chapter_label.as_deref().and_then(label_num)?;
-    flat.iter().position(|(_, e)| num(&e.n) == Some(n))
+    // By label only if exactly one chapter has it: "829" isn't "829.1".
+    let label = chapter_name::split(story.chapter_label.as_deref()?).full();
+    let mut same = flat.iter().enumerate().filter(|(_, (_, e))| !label.is_empty() && chapter_name::full_label(&e.n, e.h.as_deref()) == label);
+    let (i, _) = same.next()?;
+    same.next().is_none().then_some(i)
 }
 
 /// Group names a quick Refresh should open: the current chapter's, the next
@@ -363,12 +410,19 @@ fn upcoming<'a>(states: impl Iterator<Item = &'a str>) -> String {
     states.take(10).map(|s| if s == "o" || s == "f" { s } else { "l" }).collect()
 }
 
-/// Fill in what the run preview needs for novels saved by an older version.
-pub fn backfill_upcoming(app: &AppHandle) {
+/// The site's name for a chapter in the stored map, by URL.
+pub fn name_of(app: &AppHandle, slug: &str, url: &str) -> Option<String> {
+    let (map, path) = (load(app, slug)?, path_of(url));
+    map.groups.iter().flat_map(|g| &g.chapters).find(|e| e.p.trim_end_matches('/') == path).map(Entry::full)
+}
+
+/// Fill in what the story rows need for novels saved by an older version, and
+/// correct what it worked out from wrongly read chapter numbers.
+pub fn backfill(app: &AppHandle) {
     let slugs: Vec<String> = {
         let st = app.state::<AppState>();
         let d = st.data.lock().unwrap();
-        d.stories.iter().filter(|s| s.upcoming.is_none() && s.chapter_map_at_ms.is_some()).map(|s| s.slug.clone()).collect()
+        d.stories.iter().filter(|s| (s.upcoming.is_none() || s.place.is_none()) && s.chapter_map_at_ms.is_some()).map(|s| s.slug.clone()).collect()
     };
     for slug in slugs {
         resummarize(app, &slug);
@@ -417,12 +471,14 @@ pub fn resummarize(app: &AppHandle, slug: &str) {
         }
         None => (None, None, None),
     };
+    let place = cur.map(|i| i as u32 + 1);
+    let next_label = cur.and_then(|i| flat.get(i + 1)).map(|(_, e)| e.short()).filter(|l| !l.is_empty());
     let full_at = map.full_at_ms;
     let gp = gaps(&map);
     state::update(app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
             s.gaps = Some(gp.count);
-            s.first_locked = gp.oldest.as_ref().map(|(_, e)| if e.n.is_empty() { "next locked".into() } else { format!("Ch. {}", e.n) });
+            s.first_locked = gp.oldest.as_ref().map(|(_, e)| Some(e.short()).filter(|l| !l.is_empty()).unwrap_or_else(|| "next locked".into()));
             s.complete = gp.complete;
             if complete {
                 s.chapters_free = Some(free);
@@ -432,6 +488,8 @@ pub fn resummarize(app: &AppHandle, slug: &str) {
             }
             s.map_status = cur_status;
             s.next_status = next_status;
+            s.next_label = next_label;
+            s.place = place;
             s.owned_ahead = ahead;
             s.upcoming = upcoming;
             s.chapter_map_at_ms = Some(full_at).filter(|&t| t > 0);
@@ -638,7 +696,7 @@ mod tests {
     use super::*;
 
     fn e(n: &str, s: &str) -> Entry {
-        Entry { n: n.into(), t: String::new(), sp: None, s: s.into(), p: format!("/novel/x/chapter-{n}") }
+        Entry { n: n.into(), s: s.into(), p: format!("/novel/x/chapter-{n}"), ..Default::default() }
     }
 
     /// An https request must fail cleanly (here: nothing listening), never
@@ -745,9 +803,9 @@ mod tests {
                 ("21", ""),
                 ("1", ""),
                 ("2210", "Summons"),
-                ("2207", "MW Chapter 2207"),
+                ("", ""), // "MW Chapter 2207", in h
                 ("2256", "Afterword"),
-                ("2245B", "MW Chapter 2245B"),
+                ("", ""), // "MW Chapter 2245B", in h
                 ("2017", "The Year"),
             ]
         );
@@ -810,10 +868,76 @@ mod tests {
         assert!(!gaps(&unread).complete, "a group not read yet may hold locked chapters");
     }
 
+    /// Maps saved by v0.2.46 (screenshots, 2026-12-22): the part of the
+    /// number was in the title, and lost for spoilers.
     #[test]
-    fn label_numbers() {
-        assert_eq!(label_num("Chapter 168 – Heaven"), Some(168));
-        assert_eq!(label_num("Chapter 118 (II): I Finally"), Some(118));
-        assert_eq!(label_num("Prologue"), None);
+    fn repairs_cut_numbers() {
+        let old = |n: &str, t: &str, p: &str| Entry { n: n.into(), t: t.into(), s: "l".into(), p: format!("/novel/x/{p}"), ..Default::default() };
+        let spoiler = |n: &str, p: &str| Entry { sp: Some(true), ..old(n, "", p) };
+        let mut m = ChapterMap {
+            v: 2,
+            groups: vec![StoredGroup {
+                chapters: vec![
+                    old("829", ".1: The \"Emperor\"", "gtr-chapter-829-1"),
+                    old("829", ".2: The \"Emperor\"", "gtr-chapter-829-2"),
+                    old("493", ".2 Li Liu (2)", "puluo-chapter-493.2"),
+                    old("811", "Day In A Life…", "gtr-chapter-811"),
+                    old("217", "(II): Craft", "rw-chapter-217-1"),
+                    old("88", ". The Hero", "x-chapter-88"),
+                    old("7", "Book 6, Chapter 7: On the Verge", "x-chapter-6-007"),
+                    old("", "Episode 230", "x-chapter-230"),
+                    old("90", "2024.05.06 Diary", "x-chapter-90"),
+                    spoiler("751", "gtr-chapter-751-1"),
+                    spoiler("498", "puluo-chapter-498.1"),
+                    spoiler("434", "puluo-chapter-434"),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        repair(&mut m);
+        let got: Vec<(String, &str)> = m.groups[0].chapters.iter().map(|e| (e.short(), e.t.as_str())).collect();
+        let want = [
+            ("Ch. 829.1", "The \"Emperor\""),
+            ("Ch. 829.2", "The \"Emperor\""),
+            ("Ch. 493.2", "Li Liu (2)"),
+            ("Ch. 811", "Day In A Life…"),
+            ("Ch. 217 (II)", "Craft"),
+            ("Ch. 88", "The Hero"),
+            ("Book 6, Chapter 7", "On the Verge"),
+            ("Episode 230", ""),
+            ("Ch. 90", "2024.05.06 Diary"),
+            ("Ch. 751.1", ""),
+            ("Ch. 498.1", ""),
+            ("Ch. 434", ""),
+        ];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b)));
+        let once = m.clone();
+        repair(&mut m);
+        assert_eq!(format!("{once:?}"), format!("{m:?}"), "repairing again changes nothing");
+    }
+
+    #[test]
+    fn parts_keep_the_sites_order() {
+        let named = |name: &str, s: &str| Entry { name: Some(name.into()), s: s.into(), p: format!("/novel/x/{}", name.replace(' ', "-")), ..Default::default() };
+        // Newest first, with the site's own typo: 774 is named 744.
+        let list = vec![
+            named("Chapter 775.1: C", "l"),
+            named("Chapter 744.2: B", "l"),
+            named("Chapter 744.1: B", "l"),
+            named("Chapter 773.2: A", "o"),
+            named("Chapter 773.1: A", "l"),
+            named("Chapter 772: Z", "o"),
+        ];
+        let probe = ListProbe { groups: vec![Group { name: "g".into(), index: 1, chapters: Some(list) }], total_chapters: None };
+        let m = merge(None, probe, true);
+        let ns: Vec<_> = m.groups[0].chapters.iter().map(|e| e.n.as_str()).collect();
+        assert_eq!(ns, ["772", "773.1", "773.2", "744.1", "744.2", "775.1"]);
+        let gp = gaps(&m);
+        assert_eq!((gp.count, gp.oldest.unwrap().1.n.as_str()), (1, "773.1"));
+        // The current chapter is found by its exact number, never by "773".
+        let flat: Vec<(&StoredGroup, &Entry)> = m.groups.iter().flat_map(|g| g.chapters.iter().map(move |e| (g, e))).collect();
+        let at = |label: &str| find_current(&flat, &Story { chapter_label: Some(label.into()), ..Default::default() });
+        assert_eq!((at("Chapter 773.2: A"), at("Chapter 773"), at("Prologue")), (Some(2), None, None));
     }
 }

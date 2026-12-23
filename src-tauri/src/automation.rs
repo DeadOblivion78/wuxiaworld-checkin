@@ -858,7 +858,7 @@ impl Run<'_> {
             }
             let Some(map) = chapters::load(self.app, &slug) else { break };
             let Some((group, target)) = chapters::gaps(&map).oldest else { break };
-            let label = if target.n.is_empty() { "the oldest locked chapter".to_string() } else { format!("Chapter {}", target.n) };
+            let label = Some(target.full()).filter(|_| !target.n.is_empty() || target.h.is_some()).unwrap_or_else(|| "the oldest locked chapter".to_string());
             if done > 0 {
                 // After an unlock the novel page is open (the group re-read):
                 // only go on if its timer still has a free chapter.

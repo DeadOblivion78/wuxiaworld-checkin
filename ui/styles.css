@@ -255,7 +255,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .tiles2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 46%), 1fr)); gap: 5px; margin-top: 8px; }
 .t { overflow: hidden; display: flex; gap: 7px; align-items: center; padding: 5px 7px; border-radius: 8px; min-width: 0; text-align: left; }
 .t .tx { min-width: 0; line-height: 1.2; }
-.t .tx b { display: block; font-size: 12px; font-variant-numeric: tabular-nums; }
+.t .tx b { display: block; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t .tx span { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t .tx .sp { font-style: italic; }
 .t.o { background: rgba(62, 224, 161, .08); box-shadow: inset 0 0 0 1px rgba(62, 224, 161, .22); }
