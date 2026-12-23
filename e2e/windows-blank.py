@@ -296,7 +296,9 @@ def make_fault(pid, foreign):
         k.WriteProcessMemory(proc, mem, name, len(name), None)
         load = k.GetProcAddress(k.GetModuleHandleW("kernel32.dll"), b"LoadLibraryW")
         k.WaitForSingleObject(k.CreateRemoteThread(proc, None, 0, load, mem, 0, None), 5000)
-        at = k.GetProcAddress(k.GetModuleHandleW(dll.name), b"ffi_prep_cif")
+        # Its first bytes aren't code: running them faults inside the .dll.
+        # Windows loads a .dll at the same address in every process.
+        at = k.GetModuleHandleW(dll.name)
     else:
         at = k.GetProcAddress(k.GetModuleHandleW("ntdll.dll"), b"strlen")
     k.CreateRemoteThread(proc, None, 0, at, 0x10, 0, None)
@@ -307,10 +309,16 @@ def messages():
     return [e["msg"] for e in log]
 
 
+def dumps():
+    return list(Path(os.environ["LOCALAPPDATA"], APP_ID, "EBWebView").glob("Crashpad/reports/*.dmp"))
+
+
 def part_fault():
     """The browser process crashes for real: Activity must name whose code it
     was, and a restarted app must not report it again."""
     for foreign, module in ((False, "ntdll.dll"), (True, "libffi")):
+        for d in dumps():
+            d.unlink()
         p = start("window")
         click()
         check("fault: before", wait=12)
@@ -377,10 +385,9 @@ for name, part in [("open", part_open), ("reopen", part_reopen), ("crash", part_
     if PART in ("all", name):
         part()
 # Crashes this test didn't cause itself (it kills processes, except in "fault").
-dumps = list(Path(os.environ["LOCALAPPDATA"], APP_ID, "EBWebView").glob("Crashpad/reports/*.dmp"))
-print("crash files:", len(dumps), [d.stat().st_size for d in dumps])
+print("crash files:", [d.stat().st_size for d in dumps()])
 if PART != "fault":
-    results["no crash files"] = [(not dumps, 0)]
+    results["no crash files"] = [(not dumps(), 0)]
 print("\nSummary (drawn / tries, slowest first paint)")
 bad = 0
 for k, v in results.items():
