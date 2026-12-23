@@ -43,42 +43,9 @@ if exe:
     os.startfile(str(exe)); time.sleep(10)
     print(sh('tasklist /fi "imagename eq RTSS*"'))
     print(sh('powershell -c "(Get-Item \'%s\').VersionInfo.FileVersion"' % exe))
-
+round_("policy off", 8)
 k = ctypes.WinDLL("kernel32", use_last_error=True)
-k.OpenProcess.restype = ctypes.c_void_p
-k.GetProcessMitigationPolicy.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
-_loaded = loaded
-def loaded(tag):
-    _loaded(tag)
-    ids = {pid: t for pid, t in webviews()}; ids.update({q: "APP" for q in _pids})
-    for pid, t in ids.items():
-        h = k.OpenProcess(0x400, False, pid); f = ctypes.c_uint32(99)
-        ok = k.GetProcessMitigationPolicy(h, 6, ctypes.byref(f), 4)
-        print(f"RESULT {tag}: {t} extension-point flag {f.value if ok else 'error %d' % ctypes.get_last_error()}", flush=True)
-Path("l.c").write_text(r"""
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
-#include <stdio.h>
-int main(int c,char**v){STARTUPINFOEXA si={0};PROCESS_INFORMATION pi;SIZE_T n=0;DWORD64 m=1ULL<<32;
-si.StartupInfo.cb=sizeof si;InitializeProcThreadAttributeList(0,1,0,&n);si.lpAttributeList=malloc(n);
-InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&n);
-if(!UpdateProcThreadAttribute(si.lpAttributeList,0,0x20007,&m,sizeof m,0,0))printf("attr %lu\n",GetLastError());
-if(!CreateProcessA(v[1],0,0,0,0,EXTENDED_STARTUPINFO_PRESENT,0,0,&si.StartupInfo,&pi)){printf("0\n");return 1;}
-printf("%lu\n",pi.dwProcessId);fflush(stdout);WaitForSingleObject(pi.hProcess,INFINITE);return 0;}
-""")
-print(sh("gcc -include stdlib.h -o l.exe l.c"))
-real = subprocess.Popen
-class Launched:
-    def __init__(self):
-        self.l = real([str(Path("l.exe").resolve()), str(EXE)], stdout=subprocess.PIPE, text=True)
-        self.pid = int(self.l.stdout.readline())
-    def kill(self): kill(self.pid)
-    def wait(self, t=None): return self.l.wait(t)
-round_("no policy", 2)
-subprocess.Popen = lambda a, *r, **kw: Launched() if a == [str(EXE)] else real(a, *r, **kw)
-round_("policy at creation", 8)
-subprocess.Popen = real
 flag = ctypes.c_uint32(1)
-print("RESULT set policy:", k.SetProcessMitigationPolicy(6, ctypes.byref(flag), 4))
-round_("policy on parent", 2)
+print("RESULT set policy:", k.SetProcessMitigationPolicy(6, ctypes.byref(flag), 4), ctypes.get_last_error())
+round_("policy on", 8)
 hp.kill()
