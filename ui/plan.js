@@ -21,38 +21,34 @@ function freeNowCount(s, now) {
   return s.freeAtMs && s.freeAtMs <= now ? s.freePerPeriod || 1 : 0;
 }
 
-// Reading on from the current chapter: owned and free chapters are read, and
-// a locked one takes a free unlock.
+// Reading on from the current chapter. Only a locked chapter opened with a
+// free unlock counts. Open ones on the way are read too (at most 10 a run,
+// PASS_LIMIT in direct.rs), but add nothing.
 function forward(s, max, unlocks) {
-  const r = { owned: 0, unlocked: 0 };
   const cur = s.chapterStatus === 'locked' ? 'l' : s.chapterStatus === 'owned' ? 'o' : s.mapStatus || '';
   // The current chapter was read already, unless it's still locked or the
   // user just picked it as the place to start.
   const first = s.parked ? '' : cur === 'l' ? 'l' : s.pinnedStart ? cur : '';
+  let n = 0, open = 0;
   for (const c of first + (s.upcoming || '')) {
-    if (r.owned + r.unlocked >= max) break;
-    if (c !== 'l') r.owned++;
-    else if (r.unlocked < unlocks) r.unlocked++;
-    else break;
+    if (n >= max || n >= unlocks) break;
+    if (c === 'l') n++;
+    else if (++open > 10) break;
   }
-  return r;
+  return n;
 }
 
-// What one novel can add, up to `max` chapters.
+// How many chapters one novel can unlock now, up to `max`.
 function novelPlan(s, max, now, globalFill) {
-  const none = { owned: 0, unlocked: 0 };
-  if (!s.enabled || s.complete) return none;
+  if (!s.enabled || s.complete) return 0;
   const filling = globalFill && s.fillGaps !== false;
-  if (filling && s.gapPaused) return none;
+  if (filling && s.gapPaused) return 0;
   const unlocks = freeNowCount(s, now);
   const explicit = s.fillGaps === true && (s.chaptersLocked || 0) > 0;
   if (!filling || !((s.gaps || 0) > 0 || explicit)) return forward(s, max, unlocks);
-  // Filling gaps: only free unlocks count. Once the last gap is filled, the
-  // run goes back to reading on.
+  // Once the last gap is filled, the run goes back to reading on.
   const n = Math.min(max, unlocks, explicit ? s.chaptersLocked : s.gaps);
-  if (explicit || n < s.gaps) return { owned: 0, unlocked: n };
-  const f = forward(s, max - n, unlocks - n);
-  return { owned: f.owned, unlocked: n + f.unlocked };
+  return explicit || n < s.gaps ? n : n + forward(s, max - n, unlocks - n);
 }
 
 function runPlan(snap, now) {
@@ -62,25 +58,24 @@ function runPlan(snap, now) {
   const newDay = st.resetAtMs != null && now >= st.resetAtMs;
   const ms = newDay ? [] : st.missions || [];
   const progress = Math.max(0, ...ms.map((m) => (m.redeemed ? m.target || m.total : m.progress || 0)));
-  const p = { goal, progress, done: ms.length > 0 && ms.every((m) => m.redeemed), owned: 0, unlocked: 0, novels: [], unknown: 0, next: null, exact: true };
+  const p = { goal, progress, done: ms.length > 0 && ms.every((m) => m.redeemed), unlocked: 0, novels: [], unknown: 0, next: null, exact: true };
   const need = Math.max(0, goal - progress);
   const on = (snap.stories || []).filter((s) => s.enabled);
   p.none = !on.length;
   p.unknown = on.filter((s) => s.upcoming == null && !s.complete).length;
   const fill = se.fillGaps !== false;
-  const each = on.map((s) => { const x = novelPlan(s, need, now, fill); return x.owned + x.unlocked; });
+  const each = on.map((s) => novelPlan(s, need, now, fill));
   const all = each.reduce((a, b) => a + b, 0);
   // The snapshot lists favorites first. Shuffle leaves them there.
   const favs = on.filter((s) => s.favorite).length;
   p.fromFavorites = each.slice(0, favs).reduce((a, b) => a + b, 0);
   let left = need;
   for (const s of on) {
-    const x = novelPlan(s, left, now, fill);
-    if (!(x.owned + x.unlocked)) continue;
-    left -= x.owned + x.unlocked;
-    p.owned += x.owned;
-    p.unlocked += x.unlocked;
-    p.novels.push({ title: s.title || s.slug, ...x });
+    const n = novelPlan(s, left, now, fill);
+    if (!n) continue;
+    left -= n;
+    p.unlocked += n;
+    p.novels.push({ title: s.title || s.slug, unlocked: n });
   }
   p.can = need - left;
   p.reach = progress + p.can;
@@ -97,7 +92,7 @@ function runPlan(snap, now) {
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const parts = (x) => [x.owned && plural(x.owned, 'owned chapter'), x.unlocked && plural(x.unlocked, 'free unlock')].filter(Boolean);
+const parts = (x) => (x.unlocked ? [plural(x.unlocked, 'free unlock')] : []);
 
 // The line itself: { text, title, kind } where kind is ok, short or done.
 function planText(snap, now, fmtTime) {
@@ -113,6 +108,7 @@ function planText(snap, now, fmtTime) {
   if (p.reach < p.goal && p.unknown) text += ` · ${plural(p.unknown, 'novel')} not read yet, click Refresh`;
   const title = [
     ...(p.exact ? p.novels.map((n) => `${n.title}: ${parts(n).join(', ')}`) : ['Shuffle is on and there is more to read than needed, so the novels differ each run.']),
+    'Only chapters opened with a free unlock count toward the missions.',
     'Estimated from the last refresh. The run checks each novel again.',
   ].join('\n');
   return { text, title, kind: p.reach >= p.goal ? 'ok' : 'short' };
