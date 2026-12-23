@@ -8,6 +8,7 @@ mod direct;
 mod engine;
 mod state;
 mod tray;
+mod tray_art;
 mod updater;
 
 use automation::{Mode, Outcome};
@@ -1062,7 +1063,7 @@ async fn scheduler(app: AppHandle) {
             }
         }
         // Once per reset (setting "Check rewards right after the reset"):
-        // the red dot is up (above), and the rewards page is read now. On
+        // the red mark is up (above), and the rewards page is read now. On
         // a tick that runs a full run anyway, that run reads it instead.
         let reset_due = {
             let d = st.data.lock().unwrap();
@@ -1682,7 +1683,7 @@ fn main() {
                 .icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?);
             #[cfg(not(target_os = "macos"))]
             let tray = TrayIconBuilder::with_id("main")
-                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+                .icon(tray::image(tray::Look::default(), tray::icon_size()));
 
             // Right-click opens the stories overlay. Linux tray icons can't
             // report clicks, so they keep a plain menu instead.
@@ -1737,7 +1738,7 @@ fn main() {
                 show_popup(app.handle(), None);
             }
 
-            // The red dot and mission dots, as of the saved state.
+            // The check-in, reset and mission marks, as of the saved state.
             tray::refresh(app.handle());
             tauri::async_runtime::spawn(scheduler(app.handle().clone()));
             tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));

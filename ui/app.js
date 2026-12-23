@@ -119,7 +119,7 @@ function render() {
   }
 
   // Check-in
-  const done = st.resetAtMs != null && st.checkinForReset === st.resetAtMs;
+  const done = st.resetAtMs != null && st.checkinForReset === st.resetAtMs && Date.now() < st.resetAtMs;
   const pill = $('checkin');
   pill.className = `pill ${st.running ? 'run' : done ? 'ok' : ''}`;
   $('checkinText').textContent = done ? `Checked in${st.checkinAtMs ? ` ${fmtTime(st.checkinAtMs)}` : ''}` : 'Check-in pending';
@@ -987,7 +987,7 @@ function apply(snap) {
   if (grid) renderGrid();
 }
 // Bringing the app to the front, or clicking or typing in it, counts as
-// seeing the new day: the tray's red dot goes away.
+// seeing the new day: the tray's red diamond goes away.
 const seen = () => {
   if (S && S.status && S.status.resetBadge != null) invoke('app_seen').catch(() => {});
 };
