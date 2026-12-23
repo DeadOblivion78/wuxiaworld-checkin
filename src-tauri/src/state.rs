@@ -308,6 +308,9 @@ pub struct Status {
     /// Set just before the app restarts to update: whether the app's window
     /// was in use, so the new version opens it again only then.
     pub reopen_after_update: Option<bool>,
+    /// The newest WebView2 crash file already noted in Activity (crash.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_seen_ms: Option<i64>,
     /// Set by the key-balance tripwire. Automation stays off until cleared.
     pub halted: Option<String>,
     /// A newer version that's ready to install, if any.
