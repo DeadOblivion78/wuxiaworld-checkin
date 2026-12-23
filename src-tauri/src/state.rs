@@ -317,7 +317,7 @@ pub struct Status {
     /// Last time the daily chapter-list read started (unix ms).
     pub last_chapter_scan_ms: Option<i64>,
     /// The daily reset that passed and the user hasn't looked at yet: the
-    /// tray icon shows a red dot until the app is opened.
+    /// tray icon shows a red diamond until the app is opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_badge: Option<i64>,
     /// The app window's last size and place (Window style), restored on open.

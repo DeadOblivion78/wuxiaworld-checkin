@@ -606,7 +606,7 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 
 # Run 12: the one check right after the daily reset. "Check every" is an
 # hour, so only the reset can wake the app: it must open the rewards page
-# once, about 90 s after the reset, raise the red dot, and not check again.
+# once, about 90 s after the reset, raise the red mark, and not check again.
 # The mock's reset is the next quarter hour at least 3 minutes away, so this
 # run can take up to 20 minutes.
 kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
