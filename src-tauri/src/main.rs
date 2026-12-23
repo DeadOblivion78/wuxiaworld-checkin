@@ -2,6 +2,7 @@
 
 mod automation;
 mod bridge;
+mod chapter_name;
 mod chapters;
 mod crash;
 mod creds;
@@ -1030,7 +1031,7 @@ const MAX_RETRIES: u32 = 3;
 static RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 async fn scheduler(app: AppHandle) {
-    chapters::backfill_upcoming(&app);
+    chapters::backfill(&app);
     // The update check goes first (updater::run_loop, at 8 s).
     tokio::time::sleep(Duration::from_secs(20)).await;
     let mut first = true;
@@ -1277,6 +1278,8 @@ async fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), 
 fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim().trim_end_matches('/');
     let valid = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    // Part chapters can have a dot: "puluo-chapter-498.1".
+    let valid_chapter = |p: &str| p.split('.').all(valid);
     let (slug, chapter) = if let Some(i) = t.find("/novel/") {
         let rest = t[i + 7..].split(['?', '#']).next().unwrap_or("");
         let mut parts = rest.split('/');
@@ -1284,24 +1287,32 @@ fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     } else {
         (t, None)
     };
-    if !valid(slug) || chapter.is_some_and(|c| !valid(c)) {
+    if !valid(slug) || chapter.is_some_and(|c| !valid_chapter(c)) {
         return None;
     }
     Some((slug.to_lowercase(), chapter.map(|c| c.to_lowercase())))
 }
 
-/// "og-chapter-21" → "Chapter 21"; otherwise the slug in words.
+/// A chapter's label from its address, until the next scan brings the site's
+/// own name: "og-chapter-21" → "Chapter 21", "gtr-chapter-829-2" and
+/// "puluo-chapter-829.2" → "Chapter 829.2"; otherwise the address in words.
 fn chapter_label(chapter: &str) -> String {
-    let nums: Vec<&str> = chapter.split('-').filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).collect();
-    match nums.last() {
-        Some(n) => format!("Chapter {n}"),
-        None => chapter.replace('-', " "),
+    let words = || chapter.replace('-', " ");
+    let Some(i) = chapter.rfind("chapter-") else { return words() };
+    let mut parts = chapter[i + 8..].split(['-', '.']);
+    let mut number = || parts.next().filter(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
+    match (number(), number(), parts.next()) {
+        (Some(n), Some(part), None) => format!("Chapter {n}.{part}"),
+        (Some(n), ..) => format!("Chapter {n}"),
+        _ => words(),
     }
 }
 
-fn pin_start(story: &mut Story, slug: &str, chapter: &str) {
+/// `name`: the site's name for that chapter, if the saved list has it.
+fn pin_start(story: &mut Story, slug: &str, chapter: &str, name: Option<&str>) {
     story.chapter_url = Some(format!("{}/novel/{slug}/{chapter}", *bridge::SITE));
-    story.chapter_label = Some(chapter_label(chapter));
+    story.chapter_label = Some(name.map_or_else(|| chapter_label(chapter), str::to_string));
+    story.next_label = None; // the scan that follows brings it
     story.chapter_status = "unknown".into();
     story.pinned_start = true;
     story.parked = false;
@@ -1313,12 +1324,13 @@ fn pin_start(story: &mut Story, slug: &str, chapter: &str) {
 fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<String, String> {
     let (slug, chapter) =
         parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared/og-chapter-21")?;
+    let name = chapter.as_ref().and_then(|c| chapters::name_of(&app, &slug, &format!("{}/novel/{slug}/{c}", *bridge::SITE)));
     let msg = state::update(&app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
             return match &chapter {
                 Some(c) => {
-                    pin_start(s, &slug, c);
-                    Ok(format!("{} will now start from {}", if s.title.is_empty() { &slug } else { &s.title }, chapter_label(c)))
+                    pin_start(s, &slug, c, name.as_deref());
+                    Ok(format!("{} will now start from {}", if s.title.is_empty() { &slug } else { &s.title }, name.clone().unwrap_or_else(|| chapter_label(c))))
                 }
                 None => Err("That story is already in the list".to_string()),
             };
@@ -1331,11 +1343,11 @@ fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<Str
             ..Default::default()
         };
         if let Some(c) = &chapter {
-            pin_start(&mut st, &slug, c);
+            pin_start(&mut st, &slug, c, name.as_deref());
         }
         d.stories.push(st);
         Ok(match &chapter {
-            Some(c) => format!("Added, starting from {}", chapter_label(c)),
+            Some(c) => format!("Added, starting from {}", name.clone().unwrap_or_else(|| chapter_label(c))),
             None => "Added, starting from Continue Reading".into(),
         })
     })?;
@@ -1358,14 +1370,15 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
             Some(c.ok_or("That's the novel page; paste a chapter link instead")?)
         }
     };
+    let name = chapter.as_ref().and_then(|c| chapters::name_of(&app, &slug, &format!("{}/novel/{slug}/{c}", *bridge::SITE)));
     let msg = state::update(&app, |d| {
         let Some(st) = d.stories.iter_mut().find(|s| s.slug == slug) else {
             return Err("Story not found".to_string());
         };
         Ok(match &chapter {
             Some(c) => {
-                pin_start(st, &slug, c);
-                format!("Starts from {}", chapter_label(c))
+                pin_start(st, &slug, c, name.as_deref());
+                format!("Starts from {}", name.clone().unwrap_or_else(|| chapter_label(c)))
             }
             None => {
                 st.pinned_start = false;
@@ -1443,7 +1456,7 @@ fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, 
         let old = d.stories[i].title_or(&slug);
         let mut st = Story { slug: new_slug.clone(), enabled: true, chapter_status: "unknown".into(), ..Default::default() };
         if let Some(c) = &chapter {
-            pin_start(&mut st, &new_slug, c);
+            pin_start(&mut st, &new_slug, c, None);
         }
         d.stories[i] = st;
         Ok(format!("Replaced {old} with {new_slug}"))
@@ -1919,6 +1932,14 @@ mod tests {
         assert_eq!(parse_link("https://www.wuxiaworld.com/novel/bad slug"), None);
         assert_eq!(chapter_label("og-chapter-21"), "Chapter 21");
         assert_eq!(chapter_label("prologue"), "prologue");
+        assert_eq!(chapter_label("chapter-1-the-gift"), "Chapter 1");
+        assert_eq!(chapter_label("gtr-chapter-829-2"), "Chapter 829.2");
+        assert_eq!(chapter_label("puluo-chapter-829.2"), "Chapter 829.2");
+        assert_eq!(
+            parse_link("https://www.wuxiaworld.com/novel/the-overlord-of-puluo/puluo-chapter-498.1"),
+            Some(("the-overlord-of-puluo".into(), Some("puluo-chapter-498.1".into())))
+        );
+        assert_eq!(parse_link("https://www.wuxiaworld.com/novel/x/../y"), None);
     }
 }
 

@@ -476,21 +476,17 @@
     }
     return out.join('\n');
   }
-  // Split one chapter item into number, title and state. Works on separate
-  // lines, and also on text that was glued together. The date
-  // ("2024.06.04") splits the title part from the state part.
-  function parseItem(raw, href) {
+  // Split one chapter item into its name and state. Works on separate lines,
+  // and also on text that was glued together. The date ("2024.06.04") splits
+  // the name from the state part. The name goes to the app as the site shows
+  // it; chapter_name.rs takes the number and title from it.
+  function parseItem(raw) {
     const s = String(raw || '').replace(/\r/g, '');
     const d = /((?:19|20)\d{2})[.\-/](\d{2})[.\-/](\d{2})(?!\d)/.exec(s);
     const head = (d ? s.slice(0, d.index) : s.split('\n')[0]).split('\n').map(clean).filter(Boolean).join(' ');
     const tail = d ? s.slice(d.index + d[0].length) : s.slice(head.length);
-    const NUM = String.raw`(\d+[A-Za-z]?(?:\s*\([^)]{1,8}\))?)`;
-    const lead = new RegExp(String.raw`^Chapter\s+` + NUM + String.raw`(?![\d.])\s*(?:[-–—:]\s*)?`, 'i').exec(head);
-    const any = lead || new RegExp(String.raw`\bChapter\s+` + NUM + String.raw`(?![\d.])`, 'i').exec(head);
-    const fromHref = /chapter-(\d+[a-z]?)(?:[^\d]|$)/i.exec(href || '');
     return {
-      n: any ? clean(any[1]) : fromHref ? fromHref[1] : '',
-      t: clean(lead ? head.slice(lead[0].length) : head),
+      name: clean(head.replace(/\s*\(Spoiler Title\)\s*$/i, '')),
       date: d ? `${d[1]}.${d[2]}.${d[3]}` : '',
       owned: /\bOwned\b/i.test(tail),
       priced: /·\s*\d+/.test(tail),
@@ -502,11 +498,10 @@
     while (item.parentElement && item.parentElement !== box && item.parentElement.querySelectorAll('a[href*="/novel/"]').length === 1) item = item.parentElement;
     const lines = itemLines(item);
     const spoiler = /\(Spoiler Title\)/i.test(lines) || blurred(item.querySelector('h1,h2,h3,h4,h5,h6,p,span,div') || a);
-    const it = parseItem(lines, a.getAttribute('href') || '');
+    const it = parseItem(lines);
     const priced = it.priced || !!item.querySelector('[data-testid="karma-icon"], [data-testid="voucher-amount"]');
     return {
-      n: it.n,
-      t: spoiler ? '' : it.t,
+      name: it.name,
       sp: spoiler || undefined,
       s: it.owned ? 'o' : priced ? 'l' : 'f',
       p: new URL(a.href).pathname,

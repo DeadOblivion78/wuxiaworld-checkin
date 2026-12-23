@@ -334,7 +334,7 @@ pub struct ChapterRow {
     pub free: bool,
     pub owned: bool,
     pub unlocked: bool,
-    /// The site hides this title; `name` is only "Chapter N" then.
+    /// The site hides this title; `name` is only its label ("Chapter 498.1") then.
     pub spoiler: bool,
 }
 
@@ -344,9 +344,10 @@ fn chapter_row(c: &Msg) -> ChapterRow {
     ChapterRow {
         id: c.uint(1),
         slug: c.str(3),
-        name: match crate::chapters::split_head(&name).0.filter(|_| spoiler) {
-            Some(n) => format!("Chapter {n}"),
-            None => name,
+        name: if spoiler {
+            Some(crate::chapter_name::split(&name).full()).filter(|l| !l.is_empty()).unwrap_or_else(|| "(Spoiler Title)".into())
+        } else {
+            crate::chapter_name::clean(&name)
         },
         free: c.msg(20).is_some_and(|p| p.bool(1)),
         owned: user.wrapped_bool(5).unwrap_or(false),
@@ -1679,12 +1680,19 @@ fn scan_story(app: &AppHandle, api: &Api, st: &state::Story, auto_unlock: bool, 
                 s.chapter_label = Some(label);
             }
         }
+        // The app's own place gets the site's current name for it too.
+        let here = s.chapter_url.as_deref().and_then(chapter_slug);
+        if let Some(c) = groups.iter().flat_map(|g| &g.chapters).find(|c| Some(&c.slug) == here.as_ref()) {
+            s.chapter_label = Some(c.name.clone());
+        }
         s.checked_at_ms = Some(now_ms());
     });
     if let Some(url) = n.cover.as_deref() {
         crate::chapters::cache_cover(app, st, url);
     }
-    if !groups.is_empty() {
+    if groups.is_empty() {
+        crate::chapters::resummarize(app, slug); // the place may have moved
+    } else {
         crate::chapters::apply(app, slug, list_probe(slug, &groups), true);
     }
     Ok(())
@@ -1726,7 +1734,7 @@ fn fetch_together<N, G: Send, P: Send>(
 
 /// The chapter list in the form the chapter map stores.
 fn list_probe(slug: &str, groups: &[ChapterGroup]) -> crate::chapters::ListProbe {
-    use crate::chapters::{split_head, Entry, Group, ListProbe};
+    use crate::chapters::{Entry, Group, ListProbe};
     let groups: Vec<Group> = groups
         .iter()
         .enumerate()
@@ -1737,14 +1745,14 @@ fn list_probe(slug: &str, groups: &[ChapterGroup]) -> crate::chapters::ListProbe
                 g.chapters
                     .iter()
                     .map(|c| {
-                        let (n, t) = split_head(&c.name);
-                        Entry {
-                            n: n.unwrap_or_default(),
-                            t: if c.spoiler { String::new() } else { t },
+                        let mut e = Entry {
                             sp: c.spoiler.then_some(true),
                             s: if c.free { "f" } else if c.owned || c.unlocked { "o" } else { "l" }.into(),
                             p: format!("/novel/{slug}/{}", c.slug),
-                        }
+                            ..Default::default()
+                        };
+                        e.set_name(&c.name);
+                        e
                     })
                     .collect(),
             ),
@@ -2369,6 +2377,57 @@ mod tests {
         let e = renew("not-a-real-token").err().unwrap();
         println!("renew with a bad token: {e}");
         assert!(e.contains("400"), "the identity server refuses a bad refresh token");
+    }
+
+    /// Every chapter of the novels in tests/chapter-names.tsv (the whole site),
+    /// read live and compared with the name the site shows. About a minute:
+    /// cargo test live_names -- --ignored --nocapture
+    /// NOVELS=slug,slug checks only those.
+    #[test]
+    #[ignore]
+    fn live_names() {
+        let slugs: Vec<String> = match std::env::var("NOVELS") {
+            Ok(v) => v.split(',').map(str::to_string).collect(),
+            Err(_) => {
+                let mut v: Vec<String> = include_str!("../tests/chapter-names.tsv").lines().filter_map(|l| Some(l.split_once('\t')?.0.to_string())).collect();
+                v.dedup();
+                v
+            }
+        };
+        let (next, seen) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let bad = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|sc| {
+            for _ in 0..3 {
+                sc.spawn(|| {
+                    let api = Api::new(String::new());
+                    while let Some(slug) = slugs.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                        let groups = match api.novel_info(slug).and_then(|n| api.chapter_groups(n.id)) {
+                            Ok(g) => g,
+                            Err(e) => {
+                                bad.lock().unwrap().push(format!("{slug}: {e}"));
+                                continue;
+                            }
+                        };
+                        let map = crate::chapters::merge(None, list_probe(slug, &groups), true);
+                        for (g, shown) in groups.iter().zip(&map.groups) {
+                            seen.fetch_add(g.chapters.len(), std::sync::atomic::Ordering::SeqCst);
+                            let same_order = g.chapters.iter().map(|c| c.slug.as_str()).eq(shown.chapters.iter().filter_map(|e| e.p.rsplit('/').next()));
+                            if !same_order {
+                                bad.lock().unwrap().push(format!("{slug}: {:?} is in a different order", g.title));
+                            }
+                            for c in &g.chapters {
+                                if let Some(p) = crate::chapter_name::problem(&c.name).filter(|_| !c.spoiler) {
+                                    bad.lock().unwrap().push(format!("{slug}: {:?}: {p}", c.name));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let bad = bad.into_inner().unwrap();
+        println!("{} chapters of {} novels, {} differ from the site", seen.into_inner(), slugs.len(), bad.len());
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     #[test]

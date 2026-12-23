@@ -171,6 +171,12 @@ pub struct Story {
     /// "o" owned, "f" free, "l" locked.
     pub map_status: Option<String>,
     pub next_status: Option<String>,
+    /// The next chapter's label in that list ("Ch. 829.2"), and the current
+    /// chapter's place in it, counted from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<u32>,
     /// Owned or free chapters in a row after the current one.
     pub owned_ahead: Option<u32>,
     /// The next chapters after the current one, in order, one letter each
@@ -712,9 +718,16 @@ pub fn update<R>(app: &AppHandle, f: impl FnOnce(&mut Persisted) -> R) -> R {
 pub fn snapshot(app: &AppHandle) -> serde_json::Value {
     let st = app.state::<AppState>();
     let d = st.data.lock().unwrap();
+    // Each story's chapter label comes split into label and title, so the page
+    // never reads chapter numbers on its own.
+    let mut stories = serde_json::to_value(d.reading_order()).unwrap_or_default();
+    for s in stories.as_array_mut().into_iter().flatten() {
+        let head = crate::chapter_name::split(s["chapterLabel"].as_str().unwrap_or_default());
+        s["chapterName"] = serde_json::json!({ "label": head.short(), "title": head.t });
+    }
     serde_json::json!({
         "settings": d.settings,
-        "stories": d.reading_order(),
+        "stories": stories,
         "status": d.status,
         "now": now_ms(),
         "freeTotal": d.free_total(now_ms()),
