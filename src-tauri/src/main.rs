@@ -3,6 +3,7 @@
 mod automation;
 mod bridge;
 mod chapters;
+mod crash;
 mod creds;
 mod direct;
 mod engine;
@@ -151,6 +152,10 @@ fn may_recover(past: &mut Vec<i64>, now: i64) -> bool {
 /// reports the same thing.
 static LAST_FAILURE: std::sync::Mutex<(i64, String)> = std::sync::Mutex::new((0, String::new()));
 
+/// When the app started: a crash in its first seconds has other causes than
+/// one after hours.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn log_failure(app: &AppHandle, why: &str) {
     {
         let mut last = LAST_FAILURE.lock().unwrap();
@@ -160,7 +165,14 @@ fn log_failure(app: &AppHandle, why: &str) {
         *last = (now_ms(), why.to_string());
     }
     let version = tauri::webview_version().unwrap_or_else(|_| "unknown".into());
-    state::log(app, "warn", format!("The window went blank and is being reopened: {why} (WebView2 {version})"));
+    let up = STARTED.get().map_or(0, |t| t.elapsed().as_secs());
+    let up = if up < 600 { format!("{up} s") } else { format!("{} min", up / 60) };
+    state::log(
+        app,
+        "warn",
+        format!("The window went blank and is being reopened: {why} (WebView2 {version}, {up} after the app started)"),
+    );
+    crash::look(app, 20);
 }
 
 /// Windows: a 1px size change after showing a window that was hidden makes
@@ -1660,6 +1672,7 @@ fn quit(app: AppHandle) {
 // ------------------------------------------------------------------- main --
 
 fn main() {
+    let _ = STARTED.set(std::time::Instant::now());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popup_async(app, None)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
@@ -1737,6 +1750,10 @@ fn main() {
             if fresh {
                 show_popup(app.handle(), None);
             }
+
+            // A crash while no window was watching, or from before the app
+            // was restarted.
+            crash::look(app.handle(), 1);
 
             // The check-in, reset and mission marks, as of the saved state.
             tray::refresh(app.handle());

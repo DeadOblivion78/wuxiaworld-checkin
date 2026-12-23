@@ -5,7 +5,7 @@ The app is not modified or told about the test: this posts the same messages
 Windows sends the tray icon for a hover and a click. Run on a desktop session:
 
     pip install pillow
-    python e2e/windows-blank.py path\\to\\wuxiaworld-checkin.exe [open|reopen|crash|busy|all]
+    python e2e/windows-blank.py path\\to\\wuxiaworld-checkin.exe [open|reopen|crash|fault|restart|busy|all]
 
 It replaces the app's saved state, so don't run it on a PC that uses the app.
 """
@@ -76,14 +76,15 @@ def kill(pid):
     subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
 
 
-def start(mode, minimized=True):
+def start(mode, minimized=True, fresh=True):
     global _pids
     stories = [{"slug": f"novel-{i}", "title": f"Novel number {i}", "enabled": True} for i in range(20)]
     DATA.mkdir(parents=True, exist_ok=True)
-    (DATA / "state.json").write_text(json.dumps({
-        "settings": {"appMode": mode, "startMinimized": minimized, "paused": True, "notifications": False,
-                     "manualUpdates": True, "refreshOnStart": False},
-        "stories": stories, "status": {"loggedIn": True}}))
+    if fresh:
+        (DATA / "state.json").write_text(json.dumps({
+            "settings": {"appMode": mode, "startMinimized": minimized, "paused": True, "notifications": False,
+                         "manualUpdates": True, "refreshOnStart": False},
+            "stories": stories, "status": {"loggedIn": True}}))
     p = subprocess.Popen([str(EXE)])
     _pids = {p.pid}
     for _ in range(100):
@@ -275,6 +276,80 @@ def part_crash():
         crash("gpu-process", when)
 
 
+def make_fault(pid, foreign):
+    """A real access violation inside the process, in ntdll or in a .dll of
+    another program that was loaded into it first."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    for f in ("OpenProcess", "VirtualAllocEx", "GetModuleHandleW", "GetProcAddress", "CreateRemoteThread"):
+        getattr(k, f).restype = ctypes.c_void_p
+    k.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    k.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
+    k.WriteProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
+    k.CreateRemoteThread.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD, ctypes.c_void_p]
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, wt.DWORD]
+    proc = k.OpenProcess(0x1FFFFF, False, pid)
+    if foreign:
+        dll = next(Path(sys.base_prefix, "DLLs").glob("libffi*.dll"))
+        ctypes.WinDLL(str(dll))
+        name = str(dll).encode("utf-16-le") + b"\0\0"
+        mem = k.VirtualAllocEx(proc, None, len(name), 0x3000, 4)
+        k.WriteProcessMemory(proc, mem, name, len(name), None)
+        load = k.GetProcAddress(k.GetModuleHandleW("kernel32.dll"), b"LoadLibraryW")
+        k.WaitForSingleObject(k.CreateRemoteThread(proc, None, 0, load, mem, 0, None), 5000)
+        at = k.GetProcAddress(k.GetModuleHandleW(dll.name), b"ffi_prep_cif")
+    else:
+        at = k.GetProcAddress(k.GetModuleHandleW("ntdll.dll"), b"strlen")
+    k.CreateRemoteThread(proc, None, 0, at, 0x10, 0, None)
+
+
+def messages():
+    log = json.loads((DATA / "state.json").read_text(encoding="utf-8"))["status"].get("log", [])
+    return [e["msg"] for e in log]
+
+
+def part_fault():
+    """The browser process crashes for real: Activity must name whose code it
+    was, and a restarted app must not report it again."""
+    for foreign, module in ((False, "ntdll.dll"), (True, "libffi")):
+        p = start("window")
+        click()
+        check("fault: before", wait=12)
+        make_fault(webviews("browser")[0][0], foreign)
+        time.sleep(1)
+        check(f"fault: crashed in {module}", wait=16)
+        time.sleep(8)
+        app_log()
+        named = [m for m in messages() if m.startswith("WebView2 crashed")]
+        ok = len(named) == 1 and module in named[0].split(", code 0xC0000005")[0] and ("libffi" in named[0]) == foreign
+        results.setdefault(f"fault: Activity names {module}", []).append((ok, 0))
+        stop(p)
+        p = start("window", fresh=False)
+        time.sleep(3)
+        again = [m for m in messages() if m.startswith("WebView2 crashed")]
+        results.setdefault("fault: reported once", []).append((again == named, 0))
+        stop(p)
+
+
+def part_restart():
+    """Quit and start again right away, as after an update, with the window
+    opening by itself. Nothing may crash."""
+    p = start("window", minimized=False)
+    for i in range(12):
+        check("restart: window opens by itself", wait=15)
+        if i % 2:
+            click(right=True)
+            time.sleep(0.5)
+        n = u.GetWindowThreadProcessId(tray(), None)
+        u.PostThreadMessageW(n, 0x12, 0, 0)
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            stop(p)
+        p = start("window", fresh=False)
+    app_log()
+    stop(p)
+
+
 def part_busy():
     """Every core busy, so pages are slow to answer."""
     hogs = [subprocess.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range((os.cpu_count() or 4) * 3)]
@@ -297,9 +372,15 @@ def part_busy():
             h.kill()
 
 
-for name, part in [("open", part_open), ("reopen", part_reopen), ("crash", part_crash), ("busy", part_busy)]:
+for name, part in [("open", part_open), ("reopen", part_reopen), ("crash", part_crash),
+                   ("fault", part_fault), ("restart", part_restart), ("busy", part_busy)]:
     if PART in ("all", name):
         part()
+# Crashes this test didn't cause itself (it kills processes, except in "fault").
+dumps = list(Path(os.environ["LOCALAPPDATA"], APP_ID, "EBWebView").glob("Crashpad/reports/*.dmp"))
+print("crash files:", len(dumps), [d.stat().st_size for d in dumps])
+if PART != "fault":
+    results["no crash files"] = [(not dumps, 0)]
 print("\nSummary (drawn / tries, slowest first paint)")
 bad = 0
 for k, v in results.items():

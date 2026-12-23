@@ -5,7 +5,7 @@ name: Windows blank-window test
 # WebView2 changes, or by hand; releases don't wait for it.
 on:
   pull_request:
-    paths: [src-tauri/src/engine.rs, e2e/windows-blank.py, .github/workflows/windows-blank.yml]
+    paths: [src-tauri/src/engine.rs, src-tauri/src/crash.rs, e2e/windows-blank.py, .github/workflows/windows-blank.yml]
   workflow_dispatch:
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      matrix: { part: [open, reopen, crash, busy] }
+      matrix: { part: [open, reopen, crash, fault, restart, busy] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
