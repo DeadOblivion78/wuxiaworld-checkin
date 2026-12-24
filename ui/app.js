@@ -29,7 +29,9 @@ const now = () => Date.now() + skew;
 
 async function call(cmd, args) {
   try {
-    return await invoke(cmd, args);
+    const res = await invoke(cmd, args);
+    pace.flush(); // show what the click changed right away
+    return res;
   } catch (e) {
     flash(String(e), 'warn');
     throw e;
@@ -776,9 +778,9 @@ function renderLog(log) {
   if (!log.length) ul.innerHTML = '<li><span></span><span class="muted">Nothing yet.</span></li>';
 }
 
-// Live countdowns (once a second, only while the popup is open).
+// Live countdowns (once a second, only while the page can be seen).
 function tick() {
-  if (!S) return;
+  if (!S || document.hidden) return;
   const st = S.status;
   renderPlan(S, now(), fmtTime);
   if (st.resetAtMs) $('reset').textContent = `Resets in ${fmtDur(st.resetAtMs - now())}`;
@@ -977,12 +979,19 @@ if (MENU) {
 }
 
 // -------------------------------------------------------------------- boot --
+const pace = pacer(() => {
+  render();
+  if (grid) renderGrid();
+}, 250, () => document.hidden);
 function apply(snap) {
   S = snap;
   skew = snap.now - Date.now();
-  render();
-  if (grid) renderGrid();
+  pace.changed();
 }
+// Back from being minimized: catch up with what changed meanwhile.
+const catchUp = () => { pace.flush(); tick(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(); });
+window.addEventListener('focus', catchUp);
 // Bringing the app to the front, or clicking or typing in it, counts as
 // seeing the new day: the tray's red diamond goes away.
 const seen = () => {
@@ -999,6 +1008,7 @@ invoke('get_state').then(apply);
 window.__wwAlive = (shown) => {
   invoke('ui_alive').catch(() => {});
   if (!shown) return;
+  catchUp();
   let drew = false;
   requestAnimationFrame(() => (drew = true));
   setTimeout(() => invoke('ui_drawn', { drew, visible: document.visibilityState === 'visible' }).catch(() => {}), 1000);

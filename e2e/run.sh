@@ -20,6 +20,7 @@ node e2e/story-view.mjs
 node e2e/run-plan.mjs
 node e2e/log-view.mjs
 node e2e/forecast.mjs
+node e2e/pace.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
