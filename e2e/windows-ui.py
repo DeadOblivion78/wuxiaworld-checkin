@@ -8,10 +8,11 @@ in the windows. Run on a desktop session:
 
     pip install pillow
     python e2e/windows-ui.py path\\to\\wuxiaworld-checkin.exe [open|use|fault|restart|busy|all]
+    python e2e/windows-ui.py path\\to\\wuxiaworld-checkin.exe update path\\to\\setup.exe
 
 It replaces the app's saved state, so don't run it on a PC that uses the app.
 """
-import base64, ctypes, io, json, os, subprocess, sys, time
+import base64, ctypes, io, json, os, subprocess, sys, time, urllib.request
 from ctypes import wintypes as wt
 from pathlib import Path
 from PIL import ImageGrab
@@ -399,9 +400,51 @@ def part_busy():
             h.kill()
 
 
+def part_update():
+    """The published version is installed and used, then this one goes over
+    it the way the app updates itself (setup.exe /S once it has quit)."""
+    global EXE
+    feed = "https://github.com/DeadOblivion78/wuxiaworld-checkin-releases/releases/latest/download/latest.json"
+    old = json.load(urllib.request.urlopen(feed))
+    urllib.request.urlretrieve(old["windows"]["url"], "old-setup.exe")
+    subprocess.run([str(Path("old-setup.exe").resolve()), "/S"], check=True)
+    EXE = next(Path(os.environ["LOCALAPPDATA"]).glob("Wuxia*/wuxiaworld-checkin.exe"))
+    print("installed", old["version"], EXE, flush=True)
+    version = lambda: subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item '{EXE}').VersionInfo.ProductVersion"],
+                                     capture_output=True, text=True).stdout.strip()
+    p = start("window")
+    click()
+    check(f"update: v{old['version']} before", wait=40, keep=True)
+    memory(f"v{old['version']} open")
+    before, was = state(), version()
+    n = u.GetWindowThreadProcessId(tray(), None)
+    u.PostThreadMessageW(n, 0x12, 0, 0)
+    p.wait(15)
+    for _ in range(40):
+        if not webviews():
+            break
+        time.sleep(0.5)
+    subprocess.run([str(Path(sys.argv[3]).resolve()), "/S"], check=True)
+    expect("update: the program was replaced", version() != was, f"{was} -> {version()}")
+    p = start("window", fresh=False)
+    click()
+    check("update: the new window opens", keep=True)
+    memory("after the update, open")
+    after = state()
+    expect("update: every novel is kept", [s["slug"] for s in after["stories"]] == [s["slug"] for s in before["stories"]])
+    lost = {k: v for k, v in before["settings"].items() if after["settings"].get(k) != v}
+    expect("update: every setting is kept", not lost, str(lost or ""))
+    expect("update: still signed in", after["status"].get("loggedIn") == before["status"].get("loggedIn"))
+    expect("update: no WebView2 process", not webviews())
+    app_log()
+    stop(p)
+
+
 for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy)]:
     if PART in ("all", name):
         part()
+if PART == "update":
+    part_update()
 print("\nSummary (good / tries, slowest first paint)")
 bad = 0
 for k, v in results.items():
