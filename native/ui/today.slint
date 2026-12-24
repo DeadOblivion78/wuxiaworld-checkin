@@ -362,11 +362,13 @@ component Count inherits HorizontalLayout {
 
 // The row of tiles in the wide window.
 export component Tiles inherits HorizontalLayout {
+    // The cards share the row by weight, whatever is in them.
+    property <length> unit: (root.width - root.padding-left - root.padding-right - 4 * root.spacing) / 7.2;
     in property <bool> roomy;
     in property <bool> tight;
     spacing: 12px;
     Tile {
-        horizontal-stretch: 1.8;
+        width: root.unit * 1.8;
         HorizontalLayout {
             Caps { text: "TODAY'S MISSIONS"; horizontal-stretch: 1; }
             if S.all-done : Label { text: "all redeemed"; color: T.good; }
@@ -384,7 +386,7 @@ export component Tiles inherits HorizontalLayout {
         Bar { share: S.prog-share; fill: S.all-done ? @linear-gradient(90deg, #22c58b, T.good) : @linear-gradient(90deg, T.accent, T.accent2); }
     }
     Tile {
-        horizontal-stretch: 2.4;
+        width: root.unit * 2.4;
         HorizontalLayout {
             spacing: 5px;
             Caps { text: "CHECK-IN STREAK"; horizontal-stretch: 1; }
@@ -402,7 +404,7 @@ export component Tiles inherits HorizontalLayout {
         Rectangle { height: 0px; }
     }
     Tile {
-        horizontal-stretch: 1;
+        width: root.unit * 1;
         Caps { text: "KEYS EARNED TODAY"; }
         HorizontalLayout {
             spacing: 8px;
@@ -436,7 +438,7 @@ export component Tiles inherits HorizontalLayout {
         Goal { narrow: true; }
     }
     Tile {
-        horizontal-stretch: 1;
+        width: root.unit * 1;
         Caps { text: "FREE CHAPTERS"; }
         HorizontalLayout {
             spacing: 6px;
@@ -449,13 +451,13 @@ export component Tiles inherits HorizontalLayout {
             height: 6px;
             for on in S.stack : Rectangle { horizontal-stretch: 1; preferred-width: 0px; border-radius: 3px; background: on ? T.accent2 : #7fb0ff47; }
         }
-        Label { text: S.free-next; color: T.muted; }
+        Label { text: S.free-next; color: T.muted; wrap: word-wrap; }
     }
     Tile {
-        horizontal-stretch: 1;
+        width: root.unit * 1;
         Caps { text: "DAILY RESET"; }
         Label { text: S.reset; font-size: 24px; font-weight: 700; }
         Bar { share: S.reset-share; }
-        Label { text: S.reset-sub; color: T.muted; }
+        Label { text: S.reset-sub; color: T.muted; wrap: word-wrap; }
     }
 }
