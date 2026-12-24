@@ -1,0 +1,272 @@
+import { T, S, A, Tip, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine } from "theme.slint";
+import { Label, Icon, Btn, Card, Scroller } from "widgets.slint";
+import { TodayCard, Tiles, Picks, Plan, RunButtons, KeyIcon } from "today.slint";
+import { WideStories, CompactStories } from "stories.slint";
+import { Settings, Activity } from "panels.slint";
+import { Grid } from "grid.slint";
+
+export { S, A, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine }
+
+component Header inherits HorizontalLayout {
+    in property <bool> wide;
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 27px;
+            height: 27px;
+            border-radius: 8px;
+            background: @linear-gradient(160deg, #4f8cff, #2849a8);
+            Icon { d: T.key; size: 18px; tint: white; stroke: 1.5px; }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Label { text: "Check-In"; font-size: 13px; font-weight: 650; }
+        Label { text: S.who; font-size: 11.5px; color: T.muted; }
+    }
+    if root.wide : VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 3;
+        Label { text: S.phase; color: T.muted; horizontal-alignment: right; min-width: 0px; }
+        Plan { one-line: true; align: right; }
+    }
+    if root.wide : VerticalLayout { alignment: center; horizontal-stretch: 0; RunButtons { Picks { } } }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+        Rectangle {
+            height: 32px;
+            max-width: self.preferred-width;
+            border-radius: 16px;
+            background: T.glass;
+            border-width: 1px;
+            border-color: T.edge;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 11px;
+                spacing: 6px;
+                VerticalLayout { alignment: center; KeyIcon { size: 18px; } }
+                Label { text: S.keys; font-size: 15px; font-weight: 700; overflow: clip; }
+            }
+        }
+    }
+}
+
+component Banner inherits Rectangle {
+    property <color> tone: S.banner-kind == "bad" ? T.bad : T.warn;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.tone.with-alpha(20%);
+    background: root.tone.with-alpha(10%);
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Label { text: S.banner; color: root.tone; wrap: word-wrap; horizontal-stretch: 1; }
+        if S.banner-button != "" : VerticalLayout {
+            alignment: center;
+            Btn { text: S.banner-button; kind: S.banner-kind == "bad" ? "ghost" : "primary"; clicked => { A.act(S.banner-action, ""); } }
+        }
+    }
+}
+
+component Tabs inherits Rectangle {
+    in property <[string]> keys;
+    in property <[string]> names;
+    in property <string> current;
+    height: 38px;
+    border-radius: 11px;
+    background: T.glass;
+    border-width: 1px;
+    border-color: T.edge;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for k[i] in root.keys : Rectangle {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            border-radius: 8px;
+            background: k == root.current ? T.glass-hi : transparent;
+            accessible-role: tab;
+            accessible-label: root.names[i];
+            accessible-item-selectable: true;
+            accessible-item-selected: k == root.current;
+            accessible-action-default => { S.tab = k; }
+            Label { width: 100%; height: 100%; text: root.names[i]; font-size: 13px; font-weight: 550; horizontal-alignment: center; color: k == root.current ? T.text : T.muted; }
+            TouchArea { mouse-cursor: pointer; clicked => { S.tab = k; } }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <bool> frameless;
+    in property <bool> on-top;
+    out property <bool> wide: self.width >= 1000px;
+    // Changed from Rust to focus the search box, and to go back to the top.
+    in property <int> search-now;
+    in property <int> top-now;
+    public function focus-keys() { keys.focus(); }
+    callback escape();
+    callback find() -> bool;
+    // The window became wide or narrow, which changes what the list shows.
+    changed wide => { A.act("wide", ""); }
+    title: S.menu ? "Wuxiaworld stories" : "Wuxiaworld Check-In";
+    icon: @image-url("../../src-tauri/icons/128x128.png");
+    no-frame: root.frameless;
+    always-on-top: root.on-top;
+    background: T.bg;
+    default-font-family: S.font;
+    default-font-size: 13px;
+    min-width: 360px;
+    min-height: root.frameless ? 300px : 520px;
+    preferred-width: 380px;
+    preferred-height: 600px;
+    // A soft blue light in the top left corner and a green one bottom right.
+    Rectangle {
+        property <length> rx: root.width * 1.2;
+        property <length> ry: root.height * 0.6;
+        background: @radial-gradient(ellipse self.rx self.ry at 0px 0px, #4f8cff2e 0%, #4f8cff00 60%);
+    }
+    Rectangle {
+        property <length> rx: root.width * 0.9;
+        property <length> ry: root.height * 0.5;
+        background: @radial-gradient(ellipse self.rx self.ry at root.width root.height, #3ee0a114 0%, #3ee0a100 60%);
+    }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        capture-key-pressed(e) => {
+            if e.modifiers.control && (e.text == "f" || e.text == "F") && root.find() { return accept; }
+            reject
+        }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escape(); return accept; }
+            reject
+        }
+
+        if root.wide : VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+            HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { wide: true; } }
+            if S.banner != "" : VerticalLayout { padding-bottom: 10px; Banner { } }
+            Tiles { roomy: root.width >= 1760px; tight: root.width < 1200px; }
+            Rectangle { height: 14px; }
+            HorizontalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                list := WideStories {
+                    horizontal-stretch: 1;
+                    property <int> find-now: root.search-now;
+                    property <int> top-now: root.top-now;
+                    changed find-now => { self.search(); }
+                    changed top-now => { self.to-top(); }
+                }
+                VerticalLayout {
+                    width: 380px;
+                    spacing: 8px;
+                    Tabs { keys: ["settings", "activity"]; names: ["Settings", "Activity"]; current: S.tab == "settings" ? "settings" : "activity"; }
+                    Card {
+                        vertical-stretch: 1;
+                        if S.tab == "settings" : Scroller {
+                            x: 12px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            content: se.preferred-height + 12px;
+                            se := Settings { x: 0; y: 6px; width: parent.width - 8px; height: self.preferred-height; }
+                        }
+                        if S.tab != "settings" : Activity { x: 12px; y: 6px; width: parent.width - 16px; height: parent.height - 12px; }
+                    }
+                }
+            }
+        }
+
+        if !root.wide : VerticalLayout {
+            page := Scroller {
+                // The card, then the tab, all in one column that scrolls.
+                vertical-stretch: 1;
+                content: col.preferred-height;
+                property <int> top-now: root.top-now;
+                changed top-now => { self.top(); }
+                col := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { } }
+                    if S.banner != "" : VerticalLayout { padding-bottom: 8px; Banner { } }
+                    TodayCard { }
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 10px;
+                        Tabs { keys: ["stories", "settings", "activity"]; names: ["Stories", "Settings", "Activity"]; current: S.tab; }
+                    }
+                    if S.tab == "stories" : CompactStories {
+                        property <int> find-now: root.search-now;
+                        changed find-now => { self.search(); }
+                    }
+                    if S.tab == "settings" : Settings { }
+                    if S.tab == "activity" : Activity { height: max(320px, page.height - 60px); }
+                }
+            }
+            if S.menu : Rectangle {
+                height: 53px;
+                background: T.bg;
+                Rectangle { y: 0; height: 1px; background: T.line; }
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Btn { text: "Open app"; horizontal-stretch: 1; clicked => { A.act("open-app", ""); } }
+                    Btn { text: "Quit"; kind: "danger"; horizontal-stretch: 1; clicked => { A.act("quit", ""); } }
+                }
+            }
+        }
+
+        if S.grid-open : Grid { }
+        if root.frameless : Rectangle { border-width: 1px; border-color: T.edge; }
+    }
+
+    // The tooltip, after a short rest.
+    property <string> tip: Tip.text;
+    property <bool> tip-on;
+    changed tip => { root.tip-on = false; wait.restart(); }
+    wait := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => { root.tip-on = Tip.text != ""; self.stop(); }
+    }
+    if root.tip-on && Tip.text != "" : Rectangle {
+        property <length> w: min(330px, min(root.width - 16px, one.preferred-width + 18px));
+        property <bool> below: Tip.y + Tip.h + 6px + self.height < root.height - 6px;
+        x: Tip.x.clamp(8px, max(8px, root.width - self.w - 8px));
+        y: self.below ? Tip.y + Tip.h + 6px : max(6px, Tip.y - self.height - 6px);
+        width: self.w;
+        height: body.preferred-height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #ffffff2e;
+        background: #202634;
+        // Its width on one line, to size the box.
+        one := Text { visible: false; text: Tip.text; font-size: 12px; }
+        body := VerticalLayout {
+            padding: 9px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Text { text: Tip.text; font-size: 12px; color: T.text; wrap: word-wrap; }
+        }
+    }
+}

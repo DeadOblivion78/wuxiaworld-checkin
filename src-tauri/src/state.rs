@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 
 pub fn now_ms() -> i64 {
@@ -180,7 +180,7 @@ pub struct Story {
     /// Owned or free chapters in a row after the current one.
     pub owned_ahead: Option<u32>,
     /// The next chapters after the current one, in order, one letter each
-    /// ("o" owned, "f" free, "l" locked), for the run preview (ui/plan.js).
+    /// ("o" owned, "f" free, "l" locked), for the run preview (native/src/plan.rs).
     /// Ten are enough: a run never reads more than that from one novel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upcoming: Option<String>,
@@ -715,7 +715,7 @@ pub fn update<R>(app: &AppHandle, f: impl FnOnce(&mut Persisted) -> R) -> R {
         f(&mut d)
     };
     st.save();
-    emit(app);
+    crate::ui::changed();
     crate::tray::refresh(app);
     r
 }
@@ -740,20 +740,6 @@ pub fn snapshot(app: &AppHandle) -> serde_json::Value {
         "hasCredentials": crate::creds::has(),
         "version": app.package_info().version.to_string(),
     })
-}
-
-pub fn emit(app: &AppHandle) {
-    let popup = app.get_webview_window("popup").is_some();
-    let overlay = app.get_webview_window("overlay").is_some();
-    if popup || overlay {
-        let snap = snapshot(app);
-        if popup {
-            let _ = app.emit_to("popup", "state", snap.clone());
-        }
-        if overlay {
-            let _ = app.emit_to("overlay", "state", snap);
-        }
-    }
 }
 
 /// The run whose lines are being written now (start, kind).
@@ -799,7 +785,7 @@ fn push_log(app: &AppHandle, level: &str, msg: String, end: bool) {
 pub fn set_phase(app: &AppHandle, phase: Option<&str>) {
     let st = app.state::<AppState>();
     st.data.lock().unwrap().status.phase = phase.map(String::from);
-    emit(app);
+    crate::ui::changed();
 }
 
 #[cfg(test)]

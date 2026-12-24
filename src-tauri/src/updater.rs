@@ -229,7 +229,7 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
     // The restart must not put a window over whatever the user is doing: it
     // opens again only if it was the window in use.
-    let in_use = app.get_webview_window("popup").is_some_and(|w| w.is_focused().unwrap_or(false));
+    let in_use = crate::ui::in_use();
     state::update(app, |d| d.status.reopen_after_update = Some(in_use));
     app.state::<AppState>().save();
     if let Err(e) = launch_installer(&file) {

@@ -654,51 +654,6 @@ pub fn cache_badge(app: &AppHandle, url: &str) {
     });
 }
 
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-/// Cached covers as data URLs, by slug.
-pub fn covers(app: &AppHandle) -> serde_json::Map<String, serde_json::Value> {
-    let dir = data_dir(app).join("covers");
-    let files: Vec<(String, String)> = {
-        let st = app.state::<AppState>();
-        let d = st.data.lock().unwrap();
-        let mut f: Vec<(String, String)> = d.stories.iter().filter_map(|s| Some((s.slug.clone(), s.cover_file.clone()?))).collect();
-        // The streak rank's badge rides along under "_streak".
-        if let Some(b) = d.status.streak_badge_file.clone() {
-            f.push(("_streak".into(), b));
-        }
-        f
-    };
-    let mut out = serde_json::Map::new();
-    for (slug, f) in files {
-        if !safe(&slug) || f.contains('/') || f.contains('\\') || f.contains("..") {
-            continue;
-        }
-        let mime = match f.rsplit('.').next() {
-            Some("png") => "image/png",
-            Some("svg") => "image/svg+xml",
-            Some("webp") => "image/webp",
-            Some("gif") => "image/gif",
-            _ => "image/jpeg",
-        };
-        if let Ok(b) = std::fs::read(dir.join(&f)) {
-            out.insert(slug, format!("data:{mime};base64,{}", b64(&b)).into());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,13 +676,6 @@ mod tests {
         });
         let agent = crate::updater::http_agent(std::time::Duration::from_secs(5), "test");
         assert!(agent.get(&format!("https://127.0.0.1:{port}/cover.png")).call().is_err());
-    }
-
-    #[test]
-    fn base64() {
-        assert_eq!(b64(b"hello"), "aGVsbG8=");
-        assert_eq!(b64(b"hi!"), "aGkh");
-        assert_eq!(b64(b"a"), "YQ==");
     }
 
     #[test]

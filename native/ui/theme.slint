@@ -1,0 +1,236 @@
+// Colors and shared data. Everything the window shows comes from Rust through
+// `S` (present.rs); everything the user does goes back through `A` (lib.rs).
+
+export global T {
+    out property <color> bg: #0b0e15;
+    out property <color> glass: #ffffff0e;
+    out property <color> glass2: #ffffff17;
+    out property <color> glass-hi: #ffffff24;
+    out property <color> edge: #ffffff17;
+    out property <color> line: #ffffff14;
+    out property <color> text: #eef1f7;
+    out property <color> muted: #969ba5;
+    out property <color> accent: #4f8cff;
+    out property <color> accent2: #7fb0ff;
+    out property <color> good: #3ee0a1;
+    out property <color> warn: #fbbf24;
+    out property <color> bad: #ff8080;
+    out property <color> gold: #fcd34d;
+    out property <color> lock: #ff9a6b;
+    out property <color> field: #0000002e;
+    out property <color> panel: #1a1f2b;
+    out property <brush> card: @linear-gradient(160deg, #ffffff17, #ffffff0e);
+    // Icons, on a 24 x 24 board.
+    out property <string> key: "M 11.2 12 A 3.2 3.2 0 1 1 4.8 12 A 3.2 3.2 0 1 1 11.2 12 M 11.2 12 L 20 12 M 16.5 12 L 16.5 14.5 M 19.5 12 L 19.5 14";
+    out property <string> check: "M 5 12.6 L 9.6 17 L 19 7";
+    out property <string> star: "M 12 2.85 L 14.85 8.7 L 21.15 9.6 L 16.575 14.1 L 17.655 20.4 L 12 17.4 L 6.345 20.4 L 7.425 14.1 L 2.85 9.6 L 9.15 8.7 Z";
+    out property <string> search: "M 17.25 10.5 A 6.75 6.75 0 1 1 3.75 10.5 A 6.75 6.75 0 1 1 17.25 10.5 M 15.75 15.75 L 21 21";
+    out property <string> cross: "M 6 6 L 18 18 M 18 6 L 6 18";
+    out property <string> down: "M 6 9 L 12 15 L 18 9";
+    out property <string> up-chevron: "M 6 15 L 12 9 L 18 15";
+    out property <string> right: "M 9 6 L 15 12 L 9 18";
+    out property <string> up-arrow: "M 12 19 L 12 5 M 6 11 L 12 5 L 18 11";
+    out property <string> down-arrow: "M 12 5 L 12 19 M 6 13 L 12 19 L 18 13";
+    out property <string> pencil: "M 4 20 L 5 16 L 16 5 L 19 8 L 8 19 Z";
+    out property <string> shuffle: "M 3 7 L 7 7 L 16 17 L 21 17 M 3 17 L 7 17 L 10 13.6 M 13 10.4 L 16 7 L 21 7 M 18 4 L 21 7 L 18 10 M 18 14 L 21 17 L 18 20";
+}
+
+export struct Mission { goal: int, count: string, state: string, tip: string, done: bool, claim: bool, reward: string, share: float }
+export struct StreakDay { day: string, keys: string, label: string, now: bool, bonus: bool, tip: string }
+export struct Choice { key: string, label: string, header: bool }
+export struct LogLine { text: string, level: string, tip: string }
+export struct LogRow {
+    day: bool, stamp: string, stamp-tip: string, kind: string, text: string, tip: string, level: string,
+    run: string, can-open: bool, open: bool, lines: [LogLine], odd: bool,
+}
+export struct Story {
+    slug: string, title: string, title-tip: string,
+    initials: string, c1: color, c2: color, cover: image, has-cover: bool,
+    enabled: bool, favorite: bool, fav-tip: string, pick: bool,
+    per: string, per-short: string, per-tip: string,
+    total: string, free-count: string, owned-count: string, locked-count: string,
+    has-shares: bool, free-share: float, owned-share: float, place: float, pct: string, pct-tip: string,
+    eta: string, eta-tip: string,
+    cur: string, ch-label: string, ch-title: string, ch-tip: string, pinned: bool,
+    next-icon: string, next-ahead: string, free-tip: string,
+    today: string, today-tip: string, note: string,
+    gaps: bool, gaps-stopped: bool, gaps-on: bool, gaps-a: string, gaps-b: string, gaps-c: string, gaps-tip: string,
+    complete: bool, can-up: bool, up-tip: string,
+}
+// The parts of a row that change every second, apart from the rest so that
+// only they are redrawn.
+export struct Ticks { next: string, free: string, free-ready: bool, free-bar: float }
+export struct Tile { text: string, sub: string, state: string, cur: bool, gap: bool, spoiler: bool, tip: string }
+export struct GridLine {
+    // "head", "squares" or "tiles"
+    kind: string, last: bool,
+    group: int, index: string, name: string, open: bool, info: string, share: string, none: bool, free-share: float, owned-share: float,
+    squares: image, squares-w: length, squares-h: length,
+    tiles: [Tile],
+}
+
+export global S {
+    in property <string> font: "Segoe UI";
+    in property <bool> menu;
+    // header
+    in property <string> who: "Not signed in";
+    in property <string> keys: "–";
+    in property <string> banner;
+    in property <string> banner-kind: "warn";
+    in property <string> banner-button;
+    in property <string> banner-action;
+    in property <bool> running;
+    in property <bool> paused;
+    in property <string> phase: "Idle";
+    // missions
+    in property <int> prog;
+    in property <int> goal: 10;
+    in property <float> prog-share;
+    in property <bool> all-done;
+    in property <[Mission]> missions;
+    in property <bool> checked-in;
+    in property <string> checkin: "Check-in pending";
+    in property <string> checkin-short: "pending";
+    in property <string> streak;
+    // streak
+    in property <bool> has-streak;
+    in property <string> streak-tier;
+    in property <string> streak-day;
+    in property <string> streak-of;
+    in property <float> streak-share;
+    in property <string> streak-sub;
+    in property <[StreakDay]> streak-days;
+    in property <image> badge;
+    in property <bool> has-badge;
+    // keys
+    in property <string> keys-today: "–";
+    in property <string> keys-week;
+    in property <[float]> spark;
+    in property <[string]> spark-tips;
+    in property <string> goal-text: "Set a key goal";
+    in property <string> goal-tip;
+    in property <bool> goal-set;
+    in property <bool> goal-reached;
+    in property <float> goal-share;
+    in property <string> goal-value;
+    // free chapters and the reset
+    in property <int> free-total;
+    in property <string> free-line;
+    in property <string> free-sub: "ready";
+    in property <string> free-next;
+    in property <string> next-unlock: "–";
+    in property <[bool]> stack;
+    in property <string> reset: "–";
+    in property <float> reset-share;
+    in property <string> reset-sub;
+    // run preview
+    in property <[int]> picks: [2, 5, 10];
+    in property <int> pick: 10;
+    in property <string> plan;
+    in property <string> plan-tip;
+    in property <string> plan-kind;
+    // stories
+    in property <[Story]> stories;
+    in property <[Ticks]> ticks;
+    in property <int> story-count;
+    in property <string> no-match;
+    in-out property <string> query;
+    in-out property <string> add-text;
+    in property <[Choice]> filters;
+    in property <string> filter: "all";
+    in property <string> filter-label;
+    in property <[Choice]> sorts;
+    in property <string> sort: "order";
+    in property <string> sort-label;
+    in property <bool> sort-up: true;
+    in property <string> dir-tip;
+    in property <string> view-info;
+    in property <bool> narrowed;
+    in property <string> list-eta;
+    in property <string> list-eta-tip;
+    in property <bool> scan-selected;
+    in property <int> picked;
+    in property <bool> shuffle;
+    in property <bool> importing;
+    in-out property <string> editing;
+    in-out property <string> replacing;
+    in-out property <string> edit-text;
+    // settings
+    in property <bool> window-mode;
+    in property <string> interval;
+    in property <string> unit: "minutes";
+    in property <string> dwell;
+    in property <bool> launch;
+    in property <bool> start-min;
+    in property <bool> refresh-start;
+    in property <bool> reset-check;
+    in property <bool> notify;
+    in property <bool> show-reader;
+    in property <bool> fill-gaps;
+    in property <bool> auto-update;
+    in property <bool> direct;
+    in property <bool> signed-in;
+    in property <string> account;
+    in property <bool> has-creds;
+    in property <string> update-text;
+    in property <string> version;
+    in property <string> direct-text;
+    in property <bool> testing;
+    in property <bool> checking;
+    // activity
+    in property <[LogRow]> log;
+    // chapter grid
+    in property <bool> grid-open;
+    in property <string> grid-slug;
+    in property <string> grid-title;
+    in property <image> grid-cover;
+    in property <bool> grid-has-cover;
+    in property <string> grid-initials;
+    in property <color> grid-c1;
+    in property <color> grid-c2;
+    in property <string> grid-count;
+    in property <string> grid-free;
+    in property <string> grid-owned;
+    in property <string> grid-locked;
+    in property <string> grid-reading;
+    in property <string> grid-eta;
+    in property <string> grid-eta-tip;
+    in property <float> grid-free-share;
+    in property <float> grid-owned-share;
+    in property <string> grid-pct;
+    in property <string> grid-pct-sub;
+    in property <string> grid-locked-pct;
+    in property <bool> grid-newest: true;
+    in property <bool> grid-can-fill;
+    in property <bool> grid-fill;
+    in property <[GridLine]> grid-lines;
+    in-out property <length> grid-width;
+    in-out property <length> grid-y;
+    in-out property <string> tab: "stories";
+}
+
+export global A {
+    // What the user did: a name and one argument (usually a novel's slug).
+    callback act(name: string, arg: string);
+    callback flag(name: string, arg: string, on: bool);
+    callback text(name: string, arg: string, text: string);
+    // The chapter under the pointer in a closed group's squares.
+    pure callback square-tip(group: int, x: length, y: length) -> string;
+}
+
+// One tooltip for the whole window; app.slint draws it.
+export global Tip {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> h;
+    public function show(text: string, x: length, y: length, h: length) {
+        self.text = text;
+        self.x = x;
+        self.y = y;
+        self.h = h;
+    }
+    public function hide(text: string) {
+        if self.text == text { self.text = ""; }
+    }
+}

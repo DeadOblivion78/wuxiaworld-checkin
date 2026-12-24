@@ -20,7 +20,7 @@ Download the latest installer from
 (or this repo's Releases):
 
 - **Windows:** run the `.exe` (or `.msi`) installer. Windows 10/11 already
-  include the WebView2 runtime it uses.
+  include the WebView2 runtime it uses for signing in.
 - **macOS:** open the `.dmg` and drag the app to Applications. The build isn't
   signed, so the first time right-click the app → **Open** → **Open** (or run
   `xattr -dr com.apple.quarantine "/Applications/Wuxiaworld Check-In.app"`).
@@ -206,25 +206,33 @@ One-time setup:
 
 ## Light by design
 
-- Rust + the system's own webview ([Tauri 2](https://tauri.app)); no bundled
-  browser. The installer is a few MB.
+- Rust throughout ([Tauri 2](https://tauri.app)). The window, the popup and the
+  right-click menu are drawn natively with [Slint](https://slint.dev), without
+  a browser or the graphics card. The system's webview opens only for signing
+  in, and as a fallback if direct requests to the site stop working.
 - When idle it's just a tray icon and a timer: no web pages are loaded. On
   Linux the idle process uses about 20 MB of private memory and ~0% CPU.
-- The popup and the reader window are created when needed and destroyed when
-  done, so their memory is given back.
+- The app's windows run in a second process of the same exe (`native/`), which
+  starts when you open one and ends 5 minutes after you close it, so their
+  memory is given back. If it fails, check-ins carry on.
 - Requests are polite: one page at a time, a few seconds per chapter, about
   25–40 page loads per day.
 
 ## Develop
 
 Needs Node 22+ and Rust (stable). On Linux also install the Tauri system
-packages (`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev`).
+packages (`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev
+libxkbcommon-x11-0`).
 
 ```sh
 npm install
-npm run dev      # run with hot reload of ui/
+npm run dev
 npm run build    # installers in src-tauri/target/release/bundle/
 ```
+
+To see a screen without running the app:
+`cargo run -p checkin-ui --example preview -- snap.json 1280x820 out.png`, from
+`src-tauri/`, where `snap.json` is what `state::snapshot` returns.
 
 End-to-end test (Linux, needs `xvfb`): `./e2e/run.sh`. It runs the app against
 `e2e/mock-site.mjs`, a stand-in for the site that includes a novel with Auto

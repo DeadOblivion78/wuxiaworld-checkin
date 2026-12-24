@@ -1,0 +1,229 @@
+import { T, S, A, Tip, LogRow, Choice } from "theme.slint";
+import { Label, Icon, TipArea, Btn, Link, Toggle, Seg, Field, Select, Caps } from "widgets.slint";
+import { ListView, AboutSlint } from "std-widgets.slint";
+
+component Switch inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <string> name;
+    in property <bool> on;
+    height: 26px;
+    TipArea { tip: root.tip; mouse-cursor: pointer; clicked => { A.flag(root.name, "", !root.on); } }
+    HorizontalLayout {
+        spacing: 10px;
+        Label { text: root.text; font-size: 13px; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Toggle { label: root.text; on: root.on; toggled(on) => { A.flag(root.name, "", on); } } }
+    }
+}
+
+component Group inherits Rectangle {
+    in property <string> title;
+    background: T.glass;
+    border-width: 1px;
+    border-color: T.edge;
+    border-radius: 14px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Caps { text: root.title; }
+        @children
+    }
+}
+
+component Note inherits Label {
+    color: T.muted;
+    wrap: word-wrap;
+}
+
+component Row inherits HorizontalLayout {
+    spacing: 8px;
+}
+
+// A number that is saved when you press Enter or leave the box.
+component Num inherits Field {
+    in property <string> name;
+    in property <string> value;
+    width: 76px;
+    input-type: number;
+    // Follows the saved value, except while it's being typed in.
+    changed value => { if !self.has-focus { self.text = self.value; } }
+    init => { self.text = self.value; }
+    accepted(t) => { A.text(root.name, "", t); }
+    left => { if self.text != self.value { A.text(root.name, "", self.text); } }
+}
+
+export component Settings inherits VerticalLayout {
+    property <bool> creds-open;
+    spacing: 9px;
+    alignment: start;
+    Row {
+        Label { text: "App style"; font-size: 13px; horizontal-stretch: 1; }
+        Seg {
+            items: ["Tray", "Window"];
+            tips: ["Lives in the system tray; opens as a popup", "A regular window with a taskbar icon; closing it keeps checking in from the tray"];
+            current: S.window-mode ? 1 : 0;
+            picked(i) => { A.act("mode", i == 1 ? "window" : "tray"); }
+        }
+    }
+    Row {
+        Rectangle {
+            horizontal-stretch: 1;
+            Label { x: 0; width: 100%; text: "Check every"; font-size: 13px; }
+            TipArea { tip: "Each time, only the daily rewards page is opened: check-in, mission progress, and redeeming finished missions. Chapters are read only when you click Run now. At most once a minute."; }
+        }
+        Num { name: "interval"; value: S.interval; }
+        Select {
+            title: "Unit";
+            height: 33px;
+            min-width: 100px;
+            menu-width: 110px;
+            options: [{ key: "seconds", label: "seconds" }, { key: "minutes", label: "minutes" }, { key: "hours", label: "hours" }];
+            current: S.unit;
+            label: S.unit;
+            picked(k) => { A.act("unit", k); }
+        }
+    }
+    Row {
+        Label { text: "Seconds on each chapter"; font-size: 13px; horizontal-stretch: 1; }
+        Num { name: "dwell"; value: S.dwell; }
+    }
+    VerticalLayout {
+        Switch { text: "Launch at login"; name: "launch"; on: S.launch; }
+        if S.window-mode : Switch { text: "Start minimized to the tray"; name: "start-min"; on: S.start-min; tip: "The window stays closed when the app starts; it keeps checking in from the tray. Click the tray icon to open it."; }
+        Switch { text: "Refresh stories when the app starts"; name: "refresh-start"; on: S.refresh-start; tip: "Off: the app shows your saved stories and chapter grids when it starts, without re-reading the site. The schedule and the Refresh button still update them."; }
+        Switch { text: "Check rewards right after the reset"; name: "reset-check"; on: S.reset-check; tip: "Once after each daily reset, the app wakes up, checks the daily rewards page (check-in and missions) and shows the red diamond on the tray icon, even if 'Check every' is long. Only once per reset."; }
+        Switch { text: "Notifications"; name: "notify"; on: S.notify; }
+        Switch { text: "Show the reader window while it runs"; name: "show-reader"; on: S.show-reader; }
+        Switch { text: "Fill gaps first (oldest locked chapter)"; name: "fill-gaps"; on: S.fill-gaps; tip: "Uses each novel's free chapters on its oldest locked chapter (from the chapter grid) instead of the next one after where you are. Each novel can be switched off on its own."; }
+    }
+    Group {
+        title: "ACCOUNT";
+        Row {
+            Label { text: S.account; horizontal-stretch: 1; }
+            Btn { text: S.signed-in ? "Switch" : "Sign in"; clicked => { A.act("sign-in", ""); } }
+            if S.signed-in : Btn { text: "Sign out"; kind: "danger"; clicked => { A.act("sign-out", ""); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            VerticalLayout { alignment: center; Icon { d: root.creds-open ? T.down : T.right; size: 11px; tint: T.accent2; } }
+            Link { text: "Sign back in automatically"; clicked => { root.creds-open = !root.creds-open; } }
+        }
+        if root.creds-open : VerticalLayout {
+            spacing: 7px;
+            Note { text: "Optional. Saved only in your system keychain, used if Wuxiaworld logs you out. If your account uses an authenticator app, you'll be asked to sign in by hand for the code instead."; }
+            if !S.has-creds : VerticalLayout {
+                spacing: 6px;
+                user := Field { placeholder: "Email or username"; }
+                pass := Field { placeholder: "Password"; input-type: password; }
+                Btn {
+                    text: "Save to keychain";
+                    kind: "primary";
+                    clicked => {
+                        A.text("credentials", user.text, pass.text);
+                        pass.text = "";
+                    }
+                }
+            }
+            if S.has-creds : Row {
+                Label { text: "Saved in keychain"; horizontal-stretch: 1; }
+                Btn { text: "Remove"; kind: "danger"; clicked => { A.act("clear-credentials", ""); } }
+            }
+        }
+    }
+    Group {
+        title: "UPDATES";
+        Switch { text: "Install updates automatically"; name: "auto-update"; on: S.auto-update; }
+        Row {
+            Label { text: S.update-text; color: T.muted; horizontal-stretch: 1; }
+            Btn { text: "Check now"; enabled: !S.checking; clicked => { A.act("check-updates", ""); } }
+        }
+    }
+    Group {
+        title: "RUN WITHOUT WINDOWS";
+        Switch { text: "Run and refresh without a window"; name: "direct"; on: S.direct; tip: "Check-ins, reward checks, chapter reads, mission redeems, Refresh and the scans go straight to Wuxiaworld's own API, with no browser window. If that fails, the hidden window is used as before."; }
+        Note { text: "Checks whether runs can skip the browser window and use Wuxiaworld's own requests. It renews your login once without the window, and reads your next owned or free chapter once to see if it counts toward the missions. It never spends keys or karma. Results go to Activity."; }
+        Row {
+            Label { text: S.direct-text; wrap: word-wrap; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Btn { text: "Run test"; enabled: !S.testing; clicked => { A.act("test-direct", ""); } } }
+        }
+    }
+    Group {
+        title: "SAFETY";
+        Note { text: "This app never spends keys or karma. It only reads chapters you own or that a story's free timer unlocks, and it stops if your key balance ever drops."; }
+    }
+    Row {
+        Label { text: S.version; color: T.muted; horizontal-stretch: 1; }
+        Btn { text: "Quit"; kind: "danger"; clicked => { A.act("quit", ""); } }
+    }
+    // The toolkit's license asks for this mark.
+    HorizontalLayout { alignment: center; AboutSlint { width: 110px; height: 62px; } }
+}
+
+component Entry inherits Rectangle {
+    in property <LogRow> e;
+    property <color> tone: root.e.level == "error" ? T.bad : root.e.level == "warn" ? T.warn : T.text;
+    if root.e.day : VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 3px;
+        Rectangle {
+            height: 27px;
+            border-radius: 8px;
+            background: T.glass2;
+            Caps { x: 8px; width: parent.width - 16px; font-weight: 700; text: root.e.text; }
+        }
+    }
+    if !root.e.day : Rectangle {
+        border-radius: 8px;
+        background: root.e.odd ? T.glass : transparent;
+        if root.e.can-open : TouchArea {
+            mouse-cursor: pointer;
+            clicked => { A.act("log", root.e.run); }
+            accessible-role: button;
+            accessible-label: root.e.kind + " " + root.e.text;
+            accessible-expandable: true;
+            accessible-expanded: root.e.open;
+            accessible-action-default => { A.act("log", root.e.run); }
+        }
+        HorizontalLayout {
+            padding: 6px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            VerticalLayout {
+                width: 96px;
+                alignment: start;
+                Label { text: root.e.stamp; color: T.muted; }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 5px;
+                    if root.e.kind != "" : StyledText { text: @markdown("**\{root.e.kind}** · \{root.e.text}"); default-font-size: 12px; default-color: root.tone; horizontal-stretch: 1; }
+                    if root.e.kind == "" : Label { text: root.e.text; color: root.tone; wrap: word-wrap; horizontal-stretch: 1; }
+                    if root.e.can-open : VerticalLayout { alignment: start; padding-top: 3px; Icon { d: root.e.open ? T.up-chevron : T.down; size: 11px; tint: T.muted; } }
+                }
+                if root.e.lines.length > 0 : HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { width: 2px; background: T.line; }
+                    VerticalLayout {
+                        spacing: 3px;
+                        for l in root.e.lines : Label { text: l.text; font-size: 11.5px; wrap: word-wrap; color: l.level == "error" ? T.bad : l.level == "warn" ? T.warn : T.muted; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Activity inherits Rectangle {
+    clip: true;
+    if S.log.length == 0 : Label { y: 14px; height: 20px; text: "Nothing yet."; color: T.muted; horizontal-alignment: center; }
+    if S.log.length > 0 : ListView {
+        width: 100%;
+        height: 100%;
+        mouse-drag-pan-enabled: false;
+        for e in S.log : Entry { e: e; }
+    }
+}

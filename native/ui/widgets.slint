@@ -1,0 +1,534 @@
+import { T, S, A, Tip, Choice } from "theme.slint";
+
+export component Label inherits Text {
+    color: T.text;
+    font-size: 12px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Icon inherits Rectangle {
+    in property <string> d;
+    in property <brush> tint: T.text;
+    in property <brush> fill: transparent;
+    in property <length> size: 14px;
+    in property <length> stroke: 1.5px;
+    width: root.size;
+    height: root.size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.d;
+        stroke: root.tint;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: root.fill;
+    }
+}
+
+// Shows `tip` while the pointer rests on whatever it covers. Put it under
+// anything clickable in the same place.
+export component TipArea inherits TouchArea {
+    in property <string> tip;
+    changed has-hover => {
+        if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+        else { Tip.hide(root.tip); }
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    // "primary", "ghost", "danger"
+    in property <string> kind: "ghost";
+    in property <bool> enabled: true;
+    in property <string> tip;
+    in property <bool> small;
+    callback clicked();
+    height: root.small ? 26px : 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.kind == "primary" ? (area.has-hover && root.enabled ? @linear-gradient(180deg, #6aa0ff, #4a86f5) : @linear-gradient(180deg, #5b95ff, #3f7cf0)) : area.has-hover ? T.glass-hi : T.glass;
+    border-width: root.kind == "primary" ? 0px : 1px;
+    border-color: area2.has-focus ? T.accent : T.edge;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    area2 := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { Tip.hide(root.tip); root.clicked(); }
+            changed has-hover => {
+                if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+                else { Tip.hide(root.tip); }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: root.small ? 9px : 12px;
+        padding-right: root.small ? 9px : 12px;
+        Label {
+            text: root.text;
+            font-size: root.small ? 12px : 13px;
+            horizontal-alignment: center;
+            color: root.kind == "primary" ? white : root.kind == "danger" ? T.bad : T.text;
+            font-weight: root.kind == "primary" ? 600 : 400;
+        }
+    }
+}
+
+export component Link inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <color> tint: T.accent2;
+    in property <bool> enabled: true;
+    in property <bool> bold;
+    in property <length> size: 12px;
+    in property <TextWrap> wrap: no-wrap;
+    callback clicked();
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { Tip.hide(root.tip); root.clicked(); }
+        changed has-hover => {
+            if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.tip); }
+        }
+    }
+    HorizontalLayout {
+        t := Label {
+            text: root.text;
+            wrap: root.wrap;
+            overflow: root.wrap == TextWrap.no-wrap ? TextOverflow.clip : TextOverflow.elide;
+            font-size: root.size;
+            font-weight: root.bold ? 600 : 400;
+            color: area.has-hover && root.enabled ? root.tint.brighter(20%) : root.tint;
+        }
+    }
+    if area.has-hover && root.enabled && root.wrap == TextWrap.no-wrap : Rectangle {
+        y: root.height / 2 + root.size * 0.62;
+        height: 1px;
+        background: root.tint;
+    }
+}
+
+export component IconBtn inherits Rectangle {
+    in property <string> d;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <color> tint: T.muted;
+    in property <brush> fill: transparent;
+    in property <length> size: 24px;
+    in property <length> icon: 13px;
+    in property <bool> plain;
+    out property <bool> has-hover: area.has-hover;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: 6px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: area.has-hover && root.enabled && !root.plain ? T.glass-hi : transparent;
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { Tip.hide(root.tip); root.clicked(); }
+        changed has-hover => {
+            if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.tip); }
+        }
+    }
+    Icon { d: root.d; size: root.icon; tint: area.has-hover ? root.tint.brighter(25%) : root.tint; fill: root.fill; }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    in property <bool> mini;
+    in property <string> tip;
+    in property <string> label;
+    callback toggled(on: bool);
+    width: root.mini ? 28px : 34px;
+    height: root.mini ? 16px : 20px;
+    border-radius: self.height / 2;
+    background: root.on ? T.accent : #ffffff24;
+    animate background { duration: 150ms; }
+    accessible-role: switch;
+    accessible-label: root.label != "" ? root.label : root.tip;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(!root.on); }
+    Rectangle {
+        width: parent.height - 6px;
+        height: self.width;
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        border-radius: self.width / 2;
+        background: white;
+        animate x { duration: 150ms; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Tip.hide(root.tip); root.toggled(!root.on); }
+        changed has-hover => {
+            if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.tip); }
+        }
+    }
+}
+
+export component Tick inherits Rectangle {
+    in property <bool> on;
+    in property <string> tip;
+    callback toggled(on: bool);
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border-width: root.on ? 0px : 1px;
+    border-color: #ffffff60;
+    background: root.on ? T.accent : T.field;
+    accessible-role: checkbox;
+    accessible-label: root.tip;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(!root.on); }
+    if root.on : Icon { d: T.check; size: 12px; tint: white; stroke: 1.8px; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Tip.hide(root.tip); root.toggled(!root.on); }
+        changed has-hover => {
+            if self.has-hover { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.tip); }
+        }
+    }
+}
+
+// A row of choices, one of them on.
+export component Seg inherits Rectangle {
+    in property <[string]> items;
+    in property <[string]> tips;
+    in property <int> current;
+    in property <bool> mini;
+    in property <bool> enabled: true;
+    callback picked(i: int);
+    horizontal-stretch: 0;
+    height: root.mini ? 26px : 32px;
+    background: T.field;
+    border-width: 1px;
+    border-color: T.edge;
+    border-radius: 9px;
+    HorizontalLayout {
+        padding: 3px;
+        for t[i] in root.items : Rectangle {
+            border-radius: 7px;
+            background: i == root.current ? T.accent : transparent;
+            opacity: root.enabled ? 1 : 0.55;
+            accessible-role: radio-button;
+            accessible-label: t;
+            accessible-checkable: true;
+            accessible-checked: i == root.current;
+            accessible-action-default => { root.picked(i); }
+            HorizontalLayout {
+                padding-left: root.mini ? 9px : 12px;
+                padding-right: root.mini ? 9px : 12px;
+                Label {
+                    text: t;
+                    font-size: root.mini ? 11.5px : 13px;
+                    font-weight: i == root.current ? 600 : 400;
+                    color: i == root.current ? white : area.has-hover ? T.text : T.muted;
+                }
+            }
+            area := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                property <string> tip: i < root.tips.length ? root.tips[i] : "";
+                clicked => { Tip.hide(self.tip); root.picked(i); }
+                changed has-hover => {
+                    if self.has-hover && self.tip != "" { Tip.show(self.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+                    else { Tip.hide(self.tip); }
+                }
+            }
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> search;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(text: string);
+    callback edited(text: string);
+    callback escaped() -> bool;
+    callback left();
+    public function grab() { input.focus(); }
+    public function select() { input.focus(); input.select-all(); }
+    height: 33px;
+    min-width: 40px;
+    horizontal-stretch: 1;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: input.has-focus ? T.accent : T.edge;
+    background: T.field;
+    clip: true;
+    accessible-role: text-input;
+    accessible-label: root.placeholder;
+    accessible-value: root.input-type == InputType.password ? "" : input.text;
+    accessible-action-set-value(v) => { input.text = v; root.edited(v); }
+    if root.search : Icon { x: 10px; d: T.search; size: 14px; tint: T.muted; }
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    clip := Rectangle {
+        x: root.search ? 31px : 10px;
+        width: parent.width - self.x - (root.search ? 30px : 10px);
+        clip: true;
+        if input.text == "" && input.preedit-text == "" : Label {
+            x: 0;
+            width: parent.width;
+            height: 100%;
+            text: root.placeholder;
+            font-size: 13px;
+            color: #757b86;
+        }
+        input := TextInput {
+            accessible-role: none;
+            property <length> caret;
+            // Long links scroll sideways to keep the caret in view.
+            x: min(0px, max(clip.width - self.width, clip.width - self.caret - 6px));
+            width: max(clip.width, self.preferred-width + 4px);
+            height: 100%;
+            vertical-alignment: center;
+            font-size: 13px;
+            color: T.text;
+            selection-background-color: T.accent;
+            selection-foreground-color: white;
+            input-type: root.input-type;
+            cursor-position-changed(p) => { self.caret = p.x; }
+            accepted => { root.accepted(self.text); }
+            edited => { root.edited(self.text); }
+            changed has-focus => { if !self.has-focus { root.left(); } }
+            key-pressed(e) => {
+                if e.text == Key.Escape && root.escaped() { return accept; }
+                reject
+            }
+        }
+    }
+}
+
+export component Select inherits Rectangle {
+    in property <[Choice]> options;
+    in property <string> current;
+    in property <string> label;
+    in property <length> menu-width: 230px;
+    in property <string> title;
+    callback picked(key: string);
+    height: 28px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: area.has-hover ? #ffffff40 : T.edge;
+    background: T.field;
+    accessible-role: combobox;
+    accessible-label: root.title;
+    accessible-value: root.label;
+    accessible-action-default => { menu.show(); }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 7px;
+        spacing: 8px;
+        Label { text: root.label; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Icon { d: T.down; size: 12px; tint: T.muted; } }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.menu-width;
+        height: rows.preferred-height;
+        close-policy: close-on-click;
+        Rectangle {
+            background: #1b202c;
+            border-width: 1px;
+            border-color: #ffffff2a;
+            border-radius: 9px;
+            rows := VerticalLayout {
+                padding: 5px;
+                for o in root.options : Rectangle {
+                    height: o.header ? 24px : 27px;
+                    border-radius: 6px;
+                    background: o.key == root.current && !o.header ? T.accent : row.has-hover && !o.header ? T.glass-hi : transparent;
+                    Label {
+                        x: 9px;
+                        width: parent.width - 18px;
+                        height: 100%;
+                        text: o.label;
+                        color: o.header ? T.muted : T.text;
+                        font-size: o.header ? 11px : 12px;
+                        font-weight: o.header ? 600 : 400;
+                    }
+                    row := TouchArea {
+                        enabled: !o.header;
+                        clicked => { root.picked(o.key); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A progress line. `free` is drawn before `share`, on `track`.
+export component Bar inherits Rectangle {
+    in property <float> share;
+    in property <float> free;
+    in property <brush> fill: @linear-gradient(90deg, T.accent, T.accent2);
+    in property <brush> free-fill: #ffffffd9;
+    in property <brush> track: #ffffff12;
+    in property <length> thick: 5px;
+    height: root.thick;
+    vertical-stretch: 0;
+    border-radius: root.thick / 2;
+    background: root.track;
+    clip: true;
+    if root.free > 0 : Rectangle { x: 0; width: parent.width * min(1, root.free); background: root.free-fill; }
+    if root.share > 0 : Rectangle {
+        x: parent.width * min(1, root.free);
+        width: parent.width * min(1, root.share);
+        border-radius: root.free > 0 ? 0px : root.thick / 2;
+        background: root.fill;
+    }
+}
+
+// The small round owned / free / locked mark.
+export component Mark inherits Rectangle {
+    in property <string> state;
+    in property <length> size: 14px;
+    width: root.size;
+    height: root.size;
+    border-radius: self.width / 2;
+    background: root.state == "o" ? #3ee0a12e : root.state == "l" ? #ff7a452e : root.state == "f" ? #ffffffcc : transparent;
+    if root.state == "o" || root.state == "f" : Icon {
+        size: root.size * 0.68;
+        d: T.check;
+        stroke: 1.6px;
+        tint: root.state == "o" ? T.good : #0b0e15;
+    }
+    if root.state == "l" : Rectangle {
+        width: root.size * 0.5;
+        height: root.size * 0.56;
+        Rectangle { y: parent.height * 0.42; height: parent.height * 0.58; border-radius: 1px; background: T.lock; }
+        Rectangle {
+            y: 0;
+            width: parent.width * 0.68;
+            height: parent.height * 0.75;
+            border-top-left-radius: self.width / 2;
+            border-top-right-radius: self.width / 2;
+            border-width: 1px;
+            border-color: T.lock;
+        }
+    }
+}
+
+export component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <string> initials;
+    in property <color> c1;
+    in property <color> c2;
+    in property <length> radius: 5px;
+    in property <length> font: 11px;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: root.radius;
+    clip: true;
+    background: root.has-image ? #111111 : @linear-gradient(160deg, root.c1, root.c2);
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.clicked(); }
+    if root.has-image : Image { width: 100%; height: 100%; source: root.source; image-fit: cover; }
+    if !root.has-image : Label { text: root.initials; font-size: root.font; font-weight: 700; color: white; }
+    Rectangle { border-radius: root.radius; border-width: area.has-hover ? 2px : 1px; border-color: area.has-hover ? T.accent2 : #ffffff1f; }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { Tip.hide(root.tip); root.clicked(); }
+        changed has-hover => {
+            if self.has-hover && root.tip != "" { Tip.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.tip); }
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: T.card;
+    border-width: 1px;
+    border-color: T.edge;
+    border-radius: 14px;
+}
+
+export component Caps inherits Label {
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.6px;
+    color: T.muted;
+}
+
+// A scrolling column with a thin bar that shows when there's more to see.
+export component Scroller inherits Rectangle {
+    in property <length> content;
+    in property <length> bar-inset: 2px;
+    out property <bool> scrolls: root.content > root.height + 1px;
+    in-out property <length> pos <=> f.content-y;
+    public function top() { f.content-y = 0; }
+    clip: true;
+    // Placed by hand, so the size never depends on what's inside.
+    f := Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-height: max(root.content, self.height);
+        content-width: self.width;
+        @children
+    }
+    if root.scrolls : Rectangle {
+        x: parent.width - 8px - root.bar-inset + 2px;
+        width: 8px;
+        thumb := Rectangle {
+            property <length> room: root.height - self.height;
+            property <length> range: root.content - root.height;
+            property <length> grabbed;
+            width: 6px;
+            height: max(28px, root.height * (root.height / root.content));
+            y: self.room * (-f.content-y / self.range).clamp(0, 1);
+            border-radius: 3px;
+            background: bar.has-hover || bar.pressed ? #ffffff4d : #ffffff24;
+            bar := TouchArea {
+                moved => {
+                    if self.pressed {
+                        f.content-y = -((thumb.y + self.mouse-y - self.pressed-y) / thumb.room).clamp(0, 1) * thumb.range;
+                    }
+                }
+            }
+        }
+    }
+}

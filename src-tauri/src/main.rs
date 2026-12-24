@@ -12,6 +12,7 @@ mod plan;
 mod state;
 mod tray;
 mod tray_art;
+mod ui;
 mod updater;
 
 use automation::{Mode, Outcome};
@@ -20,469 +21,43 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 
-const POPUP_W: f64 = 380.0;
-const POPUP_H: f64 = 600.0;
-
-// ------------------------------------------------------------------ popup --
-
-fn window_mode(app: &AppHandle) -> bool {
-    app.state::<AppState>().data.lock().unwrap().settings.window_mode()
-}
-
-fn toggle_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
-    *LAST_ANCHOR.lock().unwrap() = anchor;
-    if let Some(w) = app.get_webview_window("popup") {
-        if window_mode(app) {
-            bring_back_popup(app, &w);
-        } else {
-            let _ = w.destroy();
-        }
-        return;
-    }
-    show_popup_async(app, anchor);
-}
-
-// ----------------------------------------------------------- blank guard --
-// Why a window could come up blank on Windows, and what handles each cause:
-//
-// 1. Chromium's own "is this window covered?" tracking (native window
-//    occlusion) can decide a hidden or minimized window is still hidden
-//    after it's shown again, so it never paints. Every webview now starts
-//    with that tracking and the backgrounding of hidden windows turned off
-//    (browser_args).
-// 2. A WebView2 process behind the window can die at any time. The window
-//    stays, empty, until it's reloaded or rebuilt. This is the one cause
-//    reproduced on real Windows (e2e/windows-blank.py). engine::watch hears
-//    of it the moment it happens and popup_failed / overlay_failed bring the
-//    page back; Activity says what died and why.
-//    As a fallback the app also asks the page to answer when it's shown or
-//    focused (window.__wwAlive -> ui_alive), and whether it's drawing
-//    (ui_drawn).
-// 3. Overlay build, reveal, drop and rebuild used to run on separate tasks
-//    and could cross (showing a window that was being destroyed). They now
-//    take turns (OVERLAY_LOCK).
-// 4. Right after an update the old copy's webview helpers can still hold the
-//    data folder, so a new window can fail to build. It's tried again.
-
-/// WebView2 browser flags, the same for every window: all webviews in the
-/// app share one browser process, which refuses a window with different
-/// flags. Starts from wry's defaults (they're replaced, not added to).
+/// WebView2 browser flags, the same for every window that opens the site
+/// (sign-in, and the reader when direct requests fail): they share one
+/// browser process, which refuses a window with different flags. Starts from
+/// wry's defaults (they're replaced, not added to), without Chromium's
+/// "is this window covered?" tracking, which can leave a window blank.
 pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
 --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
-
-/// Answers from each UI page: [popup, overlay]. get_state (page loaded) and
-/// ui_alive (page still running) both count.
-static PONGS: [std::sync::atomic::AtomicU64; 2] =
-    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
-
-fn pong_slot(label: &str) -> Option<usize> {
-    match label {
-        "popup" => Some(0),
-        "overlay" => Some(1),
-        _ => None,
-    }
-}
-
-fn pongs(label: &str) -> u64 {
-    pong_slot(label).map_or(0, |i| PONGS[i].load(Ordering::SeqCst))
-}
-
-fn note_pong(label: &str) {
-    if let Some(i) = pong_slot(label) {
-        PONGS[i].fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// Waits up to `wait` for the page to answer after the count was `since`.
-async fn answered_since(label: &str, since: u64, wait: Duration) -> bool {
-    let t0 = std::time::Instant::now();
-    loop {
-        if pongs(label) != since {
-            return true;
-        }
-        if t0.elapsed() >= wait {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Asks a page that already loaded whether it's still running. `shown`: the
-/// window is on screen, so it also reports whether it's drawing (ui_drawn).
-async fn page_answers(app: &AppHandle, label: &str, shown: bool, wait: Duration) -> bool {
-    let Some(w) = app.get_webview_window(label) else { return false };
-    let since = pongs(label);
-    if w.eval(format!("window.__wwAlive && window.__wwAlive({shown})")).is_err() {
-        return false;
-    }
-    answered_since(label, since, wait).await
-}
-
-/// Waits (up to 3s) until a destroyed window's label is free again.
-async fn wait_gone(app: &AppHandle, label: &str) {
-    for _ in 0..30 {
-        if app.get_webview_window(label).is_none() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Where the tray icon was at the last click, to put a rebuilt popup or tray
-/// list back beside it.
-static LAST_ANCHOR: std::sync::Mutex<Option<tauri::Rect>> = std::sync::Mutex::new(None);
-
-/// When windows were last brought back (ms). A page that dies again and
-/// again would otherwise be rebuilt forever.
-static RECOVERIES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
-
-/// Notes a recovery; false after 4 within a minute.
-fn may_recover(past: &mut Vec<i64>, now: i64) -> bool {
-    past.retain(|t| now - t < 60_000);
-    let ok = past.len() < 4;
-    if ok {
-        past.push(now);
-    }
-    ok
-}
-
-/// The last failure logged: when the browser process dies, every window
-/// reports the same thing.
-static LAST_FAILURE: std::sync::Mutex<(i64, String)> = std::sync::Mutex::new((0, String::new()));
 
 /// When the app started: a crash in its first seconds has other causes than
 /// one after hours.
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-fn log_failure(app: &AppHandle, why: &str) {
-    {
-        let mut last = LAST_FAILURE.lock().unwrap();
-        if last.1 == why && now_ms() - last.0 < 5_000 {
-            return;
-        }
-        *last = (now_ms(), why.to_string());
+/// When the sign-in window was last brought back (ms).
+static RECOVERIES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+/// A WebView2 process behind the sign-in window died, which leaves it empty:
+/// say why, and open it again.
+async fn login_failed(app: AppHandle, gen: u64, failure: engine::Failure, why: String) {
+    // One that only hangs may still recover.
+    if failure == engine::Failure::Hung || LOGIN_GEN.load(Ordering::SeqCst) != gen {
+        return;
     }
     let version = tauri::webview_version().unwrap_or_else(|_| "unknown".into());
     let up = STARTED.get().map_or(0, |t| t.elapsed().as_secs());
     let up = if up < 600 { format!("{up} s") } else { format!("{} min", up / 60) };
-    state::log(
-        app,
-        "warn",
-        format!("The window went blank and is being reopened: {why} (WebView2 {version}, {up} after the app started)"),
-    );
-    crash::look(app, 20);
-}
-
-/// Windows: a 1px size change after showing a window that was hidden makes
-/// WebView2 lay out and paint a fresh frame.
-fn repaint(win: &tauri::WebviewWindow) {
-    #[cfg(target_os = "windows")]
-    {
-        let (Ok(size), Ok(false)) = (win.inner_size(), win.is_maximized()) else { return };
-        let _ = win.set_size(tauri::PhysicalSize::new(size.width, size.height + 1));
-        let _ = win.set_size(size);
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = win;
-}
-
-// ---------------------------------------------------------------- overlay --
-// Right-click on the tray shows the popup's page (index.html) with an Open and
-// Quit bar; window.__trayMenu tells the page which one it is. The
-// window is built ahead of time (when the pointer reaches the tray icon) and
-// only hidden between uses, so it appears instantly. After a few idle minutes
-// it's dropped again to keep the app light.
-
-const OVERLAY_W: f64 = 400.0;
-const OVERLAY_H: f64 = 960.0;
-const OVERLAY_MIN_H: f64 = 420.0;
-const OVERLAY_IDLE: Duration = Duration::from_secs(5 * 60);
-static OVERLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Building, showing, dropping and rebuilding the overlay take turns.
-static OVERLAY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// Each opening gets a number, so an older check leaves a newer opening alone.
-static OVERLAY_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Each overlay built gets a number, so news about an older one is ignored.
-static OVERLAY_BUILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// As tall as the design, or as much as fits in `room` (both logical px).
-fn overlay_height(room: f64) -> f64 {
-    room.clamp(OVERLAY_MIN_H, OVERLAY_H)
-}
-
-/// Builds the hidden overlay window, or returns the one there is. Must not
-/// run inside an event handler on Windows (WebView2 deadlock): callers are
-/// async tasks holding OVERLAY_LOCK. Also returns the answer count from
-/// before the build, to tell when the new page has loaded.
-fn build_overlay(app: &AppHandle) -> Option<(tauri::WebviewWindow, Option<u64>)> {
-    if let Some(w) = app.get_webview_window("overlay") {
-        return Some((w, None));
-    }
-    let since = pongs("overlay");
-    // Solid, not frosted glass: a hidden, unfocused window can come back
-    // without its Acrylic backdrop on Windows, which left a blank white box
-    // (the page's light text on white) in v0.2.x.
-    let built = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("index.html".into()))
-        .initialization_script("window.__trayMenu = true;")
-        .additional_browser_args(BROWSER_ARGS)
-        .background_color(tauri::window::Color(11, 14, 21, 255))
-        .title("Wuxiaworld stories")
-        .inner_size(OVERLAY_W, OVERLAY_H)
-        .resizable(false)
-        .decorations(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .visible(false)
-        .focused(false)
-        .build();
-    let win = match built {
-        Ok(w) => w,
-        Err(e) => {
-            state::log(app, "warn", format!("Couldn't build the tray list: {e}"));
-            return None;
-        }
-    };
-    let build = OVERLAY_BUILD.fetch_add(1, Ordering::SeqCst) + 1;
-    let app2 = app.clone();
-    engine::watch(app, &win, move |failure, why| {
-        tauri::async_runtime::spawn(overlay_failed(app2.clone(), build, failure, why));
-    });
-    let app2 = app.clone();
-    win.on_window_event(move |e| {
-        if let WindowEvent::Focused(true) = e {
-            clear_reset_badge(&app2);
-        }
-        if let WindowEvent::Focused(false) = e {
-            let app3 = app2.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                if let Some(w) = app3.get_webview_window("overlay") {
-                    if !w.is_focused().unwrap_or(false) {
-                        hide_overlay(&app3);
-                    }
-                }
-            });
-        }
-    });
-    schedule_overlay_drop(app);
-    Some((win, Some(since)))
-}
-
-/// Builds the overlay again from scratch (holding OVERLAY_LOCK).
-async fn rebuild_overlay(app: &AppHandle) -> Option<(tauri::WebviewWindow, Option<u64>)> {
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.destroy();
-    }
-    wait_gone(app, "overlay").await;
-    build_overlay(app)
-}
-
-/// A WebView2 process behind the overlay died: open it again if it's on
-/// screen, otherwise just drop it (the next hover builds a fresh one).
-async fn overlay_failed(app: AppHandle, build: u64, failure: engine::Failure, why: String) {
-    if failure == engine::Failure::Hung && page_answers(&app, "overlay", false, Duration::from_secs(3)).await {
-        return;
-    }
-    let _turn = OVERLAY_LOCK.lock().await;
-    if OVERLAY_BUILD.load(Ordering::SeqCst) != build {
-        return;
-    }
-    let Some(w) = app.get_webview_window("overlay") else { return };
-    let shown = w.is_visible().unwrap_or(false);
-    if shown {
-        log_failure(&app, &why);
-    }
-    if shown && may_recover(&mut RECOVERIES.lock().unwrap(), now_ms()) {
-        if let Some((w, _)) = rebuild_overlay(&app).await {
-            let anchor = *LAST_ANCHOR.lock().unwrap();
-            place_and_show_overlay(&app, &w, anchor);
+    state::log(&app, "warn", format!("The sign-in window went blank and is being reopened: {why} (WebView2 {version}, {up} after the app started)"));
+    crash::look(&app, 20);
+    if ui::may_recover(&mut RECOVERIES.lock().unwrap(), now_ms()) {
+        if let Err(e) = open_login(&app) {
+            state::log(&app, "warn", format!("Couldn't reopen the sign-in window: {e}"));
         }
     } else {
-        let _ = w.destroy();
-        wait_gone(&app, "overlay").await;
-    }
-}
-
-/// Drop the hidden overlay after a few idle minutes.
-fn schedule_overlay_drop(app: &AppHandle) {
-    let gen = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(OVERLAY_IDLE).await;
-        let _turn = OVERLAY_LOCK.lock().await;
-        if OVERLAY_GEN.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        if let Some(w) = app.get_webview_window("overlay") {
-            if !w.is_visible().unwrap_or(false) {
-                let _ = w.destroy();
-                wait_gone(&app, "overlay").await;
-            }
-        }
-    });
-}
-
-fn hide_overlay(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.hide();
-        // Next time it opens on the stories again, not where it was left.
-        let _ = w.eval("window.__menuReset && window.__menuReset()");
-        schedule_overlay_drop(app);
-    }
-}
-
-fn place_and_show_overlay(app: &AppHandle, win: &tauri::WebviewWindow, anchor: Option<tauri::Rect>) {
-    clear_reset_badge(app);
-    let mon = anchor
-        .and_then(|r| {
-            let p: PhysicalPosition<f64> = r.position.to_physical(1.0);
-            win.monitor_from_point(p.x, p.y).ok().flatten()
-        })
-        .or_else(|| win.current_monitor().ok().flatten());
-    if let (Some(rect), Some(mon)) = (anchor, mon) {
-        let scale = mon.scale_factor();
-        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
-        let size: tauri::PhysicalSize<f64> = rect.size.to_physical(scale);
-        let (mx, my) = (mon.position().x as f64, mon.position().y as f64);
-        let (mw, mh) = (mon.size().width as f64, mon.size().height as f64);
-        // Tray at the top of the screen: open below it; otherwise above.
-        let below = pos.y < my + mh / 2.0;
-        let room = if below { my + mh - pos.y - size.height } else { pos.y - my } - 14.0;
-        let height = overlay_height(room / scale);
-        let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, height));
-        let (w, h) = (OVERLAY_W * scale, height * scale);
-        let mut x = pos.x + size.width / 2.0 - w / 2.0;
-        let mut y = if below { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
-        x = x.clamp(mx + 8.0, mx + mw - w - 8.0);
-        y = y.clamp(my + 8.0, my + mh - h - 8.0);
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-    } else {
-        let _ = win.set_size(tauri::LogicalSize::new(OVERLAY_W, overlay_height(OVERLAY_H)));
-        let _ = win.center();
-    }
-    OVERLAY_GEN.fetch_add(1, Ordering::SeqCst); // cancel a pending drop
-    let _ = win.show();
-    repaint(win);
-    let _ = win.set_focus();
-}
-
-/// Shows the overlay by the tray icon and makes sure its page is alive:
-/// a new page must load within 3s, a kept one must answer within 1.5s.
-/// Otherwise reload it, and if that doesn't help, build it again, once
-/// per opening so it can't loop.
-async fn open_overlay(app: AppHandle, anchor: Option<tauri::Rect>) {
-    let open = OVERLAY_OPEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let current = || OVERLAY_OPEN.load(Ordering::SeqCst) == open;
-    let since = {
-        let _turn = OVERLAY_LOCK.lock().await;
-        let Some((w, since)) = build_overlay(&app) else { return };
-        place_and_show_overlay(&app, &w, anchor);
-        since
-    };
-    let alive = match since {
-        Some(n) => answered_since("overlay", n, Duration::from_secs(3)).await,
-        None => page_answers(&app, "overlay", true, Duration::from_millis(1500)).await,
-    };
-    if alive || !current() {
-        return;
-    }
-    let shown = |app: &AppHandle| app.get_webview_window("overlay").is_some_and(|w| w.is_visible().unwrap_or(false));
-    if !shown(&app) {
-        return;
-    }
-    state::log(&app, "warn", "The tray list didn't respond; reloading it");
-    let n = pongs("overlay");
-    if let Some(w) = app.get_webview_window("overlay") {
-        let _ = w.reload();
-    }
-    if answered_since("overlay", n, Duration::from_secs(4)).await || !current() || !shown(&app) {
-        return;
-    }
-    state::log(&app, "warn", "The tray list still didn't load; opening it again");
-    let _turn = OVERLAY_LOCK.lock().await;
-    if !current() {
-        return;
-    }
-    if let Some((w, _)) = rebuild_overlay(&app).await {
-        place_and_show_overlay(&app, &w, anchor);
-    }
-}
-
-fn toggle_overlay(app: &AppHandle, anchor: Option<tauri::Rect>) {
-    *LAST_ANCHOR.lock().unwrap() = anchor;
-    if let Some(w) = app.get_webview_window("overlay") {
-        if w.is_visible().unwrap_or(false) {
-            hide_overlay(app);
-            return;
-        }
-    }
-    tauri::async_runtime::spawn(open_overlay(app.clone(), anchor));
-}
-
-/// The pointer reached the tray icon: get the overlay ready, or check that
-/// the hidden one is still alive (and quietly build a fresh one if not).
-fn prewarm_overlay(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let had = {
-            let _turn = OVERLAY_LOCK.lock().await;
-            match app.get_webview_window("overlay") {
-                Some(w) => !w.is_visible().unwrap_or(false),
-                None => {
-                    build_overlay(&app);
-                    false
-                }
-            }
-        };
-        if !had || page_answers(&app, "overlay", false, Duration::from_millis(1500)).await {
-            return;
-        }
-        let _turn = OVERLAY_LOCK.lock().await;
-        // Not shown meanwhile: swap the dead page for a fresh one.
-        if app.get_webview_window("overlay").is_some_and(|w| !w.is_visible().unwrap_or(true)) {
-            state::log(&app, "info", "The hidden tray list stopped responding; rebuilt it");
-            rebuild_overlay(&app).await;
-        }
-    });
-}
-
-#[tauri::command]
-fn overlay_action(app: AppHandle, action: String) {
-    hide_overlay(&app);
-    if action == "open" {
-        show_popup_async(&app, None);
-    }
-}
-
-/// Frosted-glass window background: Acrylic (popups) or Mica (the regular
-/// window, which stays smooth while dragging) on Windows, vibrancy on macOS.
-/// The page gets a `glass` class so it lets the blur show through.
-fn glass<'a, M: Manager<tauri::Wry>>(
-    b: WebviewWindowBuilder<'a, tauri::Wry, M>,
-    regular_window: bool,
-) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    {
-        use tauri::window::{Effect, EffectState, EffectsBuilder};
-        let fx = if cfg!(target_os = "macos") {
-            EffectsBuilder::new().effect(Effect::HudWindow).state(EffectState::Active)
-        } else if regular_window {
-            EffectsBuilder::new().effect(Effect::MicaDark)
-        } else {
-            EffectsBuilder::new().effect(Effect::Acrylic).color(tauri::window::Color(12, 15, 22, 120))
-        };
-        b.transparent(true)
-            .effects(fx.build())
-            .initialization_script("document.documentElement.classList.add('glass');")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = regular_window;
-        b
+        state::log(&app, "warn", "The sign-in window keeps going blank; click Sign in to try again");
     }
 }
 
@@ -490,337 +65,11 @@ fn glass<'a, M: Manager<tauri::Wry>>(
 fn apply_activation_policy(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
-        let policy = if window_mode(app) { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
-        let _ = app.set_activation_policy(policy);
+        // The windows are in a process of their own, with its own dock icon.
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
-}
-
-/// Each popup window built gets a new number, so an old check leaves a
-/// newer window alone.
-static POPUP_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The number of a window that died while minimized. It's rebuilt when it's
-/// next brought up, so it doesn't pop up by itself.
-static POPUP_DEAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// Only one rebuild at a time.
-static POPUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// When the open window was last checked (ms), so focus changes don't ask
-/// over and over.
-static POPUP_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// A WebView2 process behind the popup / app window died.
-async fn popup_failed(app: AppHandle, gen: u32, failure: engine::Failure, why: String) {
-    if failure == engine::Failure::Hung && page_answers(&app, "popup", false, Duration::from_secs(3)).await {
-        return;
-    }
-    if POPUP_GEN.load(Ordering::SeqCst) == gen && app.get_webview_window("popup").is_some() {
-        log_failure(&app, &why);
-        recover_popup(app, gen, failure).await;
-    }
-}
-
-/// Fallback for a window nobody reported on: a new page must load (ask for
-/// the state) within 10s, an open one must answer within 2s.
-async fn heal_popup(app: AppHandle, gen: u32, since: Option<u64>) {
-    let alive = match since {
-        Some(n) => answered_since("popup", n, Duration::from_secs(10)).await,
-        None => page_answers(&app, "popup", true, Duration::from_secs(2)).await,
-    };
-    if alive || POPUP_GEN.load(Ordering::SeqCst) != gen || app.get_webview_window("popup").is_none() {
-        return;
-    }
-    log_failure(&app, "its page didn't answer");
-    recover_popup(app, gen, engine::Failure::Page).await;
-}
-
-/// Brings an empty window back: reload its page if that can work, otherwise
-/// build the window again where it was.
-async fn recover_popup(app: AppHandle, gen: u32, failure: engine::Failure) {
-    let _turn = POPUP_LOCK.lock().await;
-    let current = || if POPUP_GEN.load(Ordering::SeqCst) == gen { app.get_webview_window("popup") } else { None };
-    let Some(w) = current() else { return };
-    if !may_recover(&mut RECOVERIES.lock().unwrap(), now_ms()) {
-        state::log(&app, "warn", "The window keeps going blank; click the tray icon to try again");
-        POPUP_DEAD.store(gen, Ordering::SeqCst);
-        return;
-    }
-    if failure != engine::Failure::Browser {
-        let n = pongs("popup");
-        if w.reload().is_ok() && answered_since("popup", n, Duration::from_secs(5)).await {
-            return;
-        }
-    }
-    // Closed or replaced meanwhile: nothing to bring back.
-    let Some(w) = current() else { return };
-    if w.is_minimized().unwrap_or(false) {
-        POPUP_DEAD.store(gen, Ordering::SeqCst);
-        return;
-    }
-    let focus = w.is_focused().unwrap_or(false);
-    rebuild_popup(&app, w, focus).await;
-}
-
-/// Builds the window again (holding POPUP_LOCK).
-async fn rebuild_popup(app: &AppHandle, w: tauri::WebviewWindow, focus: bool) {
-    let _ = w.destroy();
-    wait_gone(app, "popup").await;
-    let anchor = *LAST_ANCHOR.lock().unwrap();
-    show_popup_try(app, anchor, focus, 1);
-}
-
-/// If the window died while minimized, build it again now that it's wanted.
-fn revive_popup(app: &AppHandle) -> bool {
-    let gen = POPUP_GEN.load(Ordering::SeqCst);
-    if POPUP_DEAD.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() || gen == 0 {
-        return false;
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _turn = POPUP_LOCK.lock().await;
-        if POPUP_GEN.load(Ordering::SeqCst) == gen {
-            if let Some(w) = app.get_webview_window("popup") {
-                rebuild_popup(&app, w, true).await;
-            }
-        }
-    });
-    true
-}
-
-/// The user asked for the window that's already open: bring it to the front
-/// and make sure there's something in it.
-fn bring_back_popup(app: &AppHandle, w: &tauri::WebviewWindow) {
-    if revive_popup(app) {
-        return;
-    }
-    let _ = w.unminimize();
-    let _ = w.set_focus();
-    POPUP_CHECKED.store(now_ms() as u64, Ordering::SeqCst);
-    tauri::async_runtime::spawn(heal_popup(app.clone(), POPUP_GEN.load(Ordering::SeqCst), None));
-}
-
-/// The open window got the focus: check its page, at most every 20 seconds.
-fn check_popup(app: &AppHandle) {
-    if revive_popup(app) {
-        return;
-    }
-    let now = now_ms() as u64;
-    let last = POPUP_CHECKED.load(Ordering::SeqCst);
-    if now.saturating_sub(last) < 20_000 || POPUP_CHECKED.compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        return;
-    }
-    tauri::async_runtime::spawn(heal_popup(app.clone(), POPUP_GEN.load(Ordering::SeqCst), None));
-}
-
-/// Tray, menu and single-instance callbacks are event handlers. On Windows,
-/// building a webview inside one deadlocks WebView2, so do it on another thread.
-fn show_popup_async(app: &AppHandle, anchor: Option<tauri::Rect>) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move { show_popup(&app, anchor) });
-}
-
-fn show_popup(app: &AppHandle, anchor: Option<tauri::Rect>) {
-    show_popup_try(app, anchor, true, 1);
-}
-
-/// A window that couldn't be built (the data folder still held by the
-/// previous copy right after an update) is tried again a few times.
-fn popup_build_failed(app: &AppHandle, anchor: Option<tauri::Rect>, focus: bool, attempt: u32, e: &tauri::Error) {
-    state::log(app, "warn", format!("Couldn't open the window: {e}"));
-    if attempt >= 4 {
-        return;
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
-        if app.get_webview_window("popup").is_none() {
-            show_popup_try(&app, anchor, focus, attempt + 1);
-        }
-    });
-}
-
-/// Starts the blank guard for a window that was just built.
-fn guard_new_popup(app: &AppHandle, win: &tauri::WebviewWindow, since: u64) {
-    let gen = POPUP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let app2 = app.clone();
-    engine::watch(app, win, move |failure, why| {
-        tauri::async_runtime::spawn(popup_failed(app2.clone(), gen, failure, why));
-    });
-    POPUP_CHECKED.store(now_ms() as u64, Ordering::SeqCst);
-    tauri::async_runtime::spawn(heal_popup(app.clone(), gen, Some(since)));
-}
-
-/// `focus` is off when a window the user wasn't in is rebuilt.
-fn show_popup_try(app: &AppHandle, anchor: Option<tauri::Rect>, focus: bool, attempt: u32) {
-    clear_reset_badge(app);
-    if let Some(w) = app.get_webview_window("popup") {
-        bring_back_popup(app, &w);
-        return;
-    }
-    let since = pongs("popup");
-    if window_mode(app) {
-        // Regular app window: title bar, taskbar/dock entry, stays open.
-        // Closing it keeps the app checking in from the tray.
-        // The size and place it had last time, if that place is still on a screen.
-        let saved = app.state::<AppState>().data.lock().unwrap().status.window;
-        let mut b = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), true)
-            .additional_browser_args(BROWSER_ARGS)
-            .title("Wuxiaworld Check-In")
-            .inner_size(1280.0, 820.0)
-            .min_inner_size(360.0, 520.0)
-            .resizable(true)
-            .visible(false)
-            .focused(focus);
-        if let Some(g) = saved.filter(|g| g.width >= 360.0 && g.height >= 520.0) {
-            b = b.inner_size(g.width, g.height).maximized(g.maximized);
-        }
-        let win = match b.build() {
-            Ok(w) => w,
-            Err(e) => return popup_build_failed(app, anchor, focus, attempt, &e),
-        };
-        guard_new_popup(app, &win, since);
-        match saved.filter(|g| on_screen(&win, g)) {
-            Some(g) => {
-                let _ = win.set_position(PhysicalPosition::new(g.x, g.y));
-            }
-            None => {
-                let _ = win.center();
-            }
-        }
-        let app2 = app.clone();
-        win.on_window_event(move |e| {
-            if matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
-                remember_window(&app2);
-                // Restored from the taskbar after its webview died: a dead
-                // webview never reports the focus, so this is the only sign.
-                if app2.get_webview_window("popup").is_some_and(|w| !w.is_minimized().unwrap_or(true)) {
-                    revive_popup(&app2);
-                }
-            }
-            // Switching to the open window counts as seeing the new day,
-            // and is a good moment to check its page is still alive.
-            if let WindowEvent::Focused(true) = e {
-                clear_reset_badge(&app2);
-                check_popup(&app2);
-            }
-        });
-        let _ = win.show();
-        if focus {
-            let _ = win.set_focus();
-        }
-        return;
-    }
-    let built = glass(WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("index.html".into())), false)
-        .additional_browser_args(BROWSER_ARGS)
-        .title("Wuxiaworld Check-In")
-        .inner_size(POPUP_W, POPUP_H)
-        .resizable(false)
-        .decorations(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .visible(false)
-        .focused(focus)
-        .build();
-    let win = match built {
-        Ok(w) => w,
-        Err(e) => return popup_build_failed(app, anchor, focus, attempt, &e),
-    };
-    guard_new_popup(app, &win, since);
-
-    // Place it next to the tray icon, kept on screen.
-    if let (Some(rect), Ok(Some(mon))) = (anchor, win.current_monitor()) {
-        let scale = mon.scale_factor();
-        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
-        let size: tauri::PhysicalSize<f64> = rect.size.to_physical(scale);
-        let (w, h) = (POPUP_W * scale, POPUP_H * scale);
-        let m_pos = mon.position();
-        let m_size = mon.size();
-        let (mx, my) = (m_pos.x as f64, m_pos.y as f64);
-        let (mw, mh) = (m_size.width as f64, m_size.height as f64);
-        let mut x = pos.x + size.width / 2.0 - w / 2.0;
-        // Tray at the top of the screen (macOS menu bar) → below it; otherwise above.
-        let mut y = if pos.y < my + mh / 2.0 { pos.y + size.height + 6.0 } else { pos.y - h - 6.0 };
-        x = x.clamp(mx + 8.0, mx + mw - w - 8.0);
-        y = y.clamp(my + 8.0, my + mh - h - 8.0);
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-    } else {
-        let _ = win.center();
-    }
-
-    let app2 = app.clone();
-    win.on_window_event(move |e| {
-        if let WindowEvent::Focused(true) = e {
-            clear_reset_badge(&app2);
-        }
-        if let WindowEvent::Focused(false) = e {
-            if window_mode(&app2) {
-                return;
-            }
-            // Close on click-away; destroying it frees the webview's memory.
-            let app3 = app2.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                if let Some(w) = app3.get_webview_window("popup") {
-                    if !w.is_focused().unwrap_or(false) {
-                        let _ = w.destroy();
-                    }
-                }
-            });
-        }
-    });
-    let _ = win.show();
-    if focus {
-        let _ = win.set_focus();
-    }
-}
-
-// ------------------------------------------------------- window geometry --
-
-/// Whether a saved window's title bar would land on one of the screens now
-/// connected (a monitor may have been unplugged since).
-fn on_screen(win: &tauri::WebviewWindow, g: &state::WindowGeom) -> bool {
-    let (x, y) = (g.x + 60, g.y + 15);
-    win.available_monitors().unwrap_or_default().iter().any(|m| {
-        let (p, s) = (m.position(), m.size());
-        x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
-    })
-}
-
-static GEOM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Save the app window's size and place half a second after it stops
-/// moving, so a drag isn't written to disk on every pixel.
-fn remember_window(app: &AppHandle) {
-    let gen = GEOM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if GEOM_GEN.load(Ordering::SeqCst) != gen || !window_mode(&app) {
-            return;
-        }
-        let Some(w) = app.get_webview_window("popup") else { return };
-        if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
-            return;
-        }
-        let maximized = w.is_maximized().unwrap_or(false);
-        let scale = w.scale_factor().unwrap_or(1.0);
-        let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else { return };
-        let size = size.to_logical::<f64>(scale);
-        state::update(&app, |d| {
-            let mut g = d.status.window.unwrap_or_default();
-            g.maximized = maximized;
-            // A maximized window keeps the size and place it goes back to.
-            if !maximized {
-                g.x = pos.x;
-                g.y = pos.y;
-                g.width = size.width;
-                g.height = size.height;
-            }
-            if d.status.window != Some(g) {
-                d.status.window = Some(g);
-            }
-        });
-    });
 }
 
 // ---------------------------------------------------------- notifications --
@@ -1157,12 +406,16 @@ fn open_login(app: &AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("login") {
         let _ = w.destroy();
     }
-    if let Some(p) = app.get_webview_window("popup") {
-        let _ = p.destroy();
-    }
+    ui::close_main();
     let win = bridge::build_site_window(app, "login", &format!("{}/", *bridge::SITE), "Sign in to Wuxiaworld", true, false, false)
         .map_err(|e| e.to_string())?;
     let gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let app2 = app.clone();
+        engine::watch(app, &win, move |failure, why| {
+            tauri::async_runtime::spawn(login_failed(app2.clone(), gen, failure, why));
+        });
+    }
     {
         // Record why the window goes away, so a surprise close shows up in Activity.
         let app = app.clone();
@@ -1223,35 +476,6 @@ static LOGIN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 // --------------------------------------------------------------- commands --
 
-#[tauri::command]
-fn get_state(app: AppHandle, webview: tauri::Webview) -> serde_json::Value {
-    note_pong(webview.label());
-    state::snapshot(&app)
-}
-
-/// The popup or overlay page answering the blank-window check.
-#[tauri::command]
-fn ui_alive(webview: tauri::Webview) {
-    note_pong(webview.label());
-}
-
-/// Whether the page drew a frame while its window was up. A page that runs
-/// but doesn't draw is as blank as a dead one: note it, and have WebView2
-/// hide and show it, which starts it drawing again. `visible` is what the
-/// page was told about itself.
-#[tauri::command]
-fn ui_drawn(app: AppHandle, window: tauri::WebviewWindow, drew: bool, visible: bool) {
-    if drew || !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true) {
-        return;
-    }
-    let told = if visible { "visible" } else { "hidden" };
-    state::log(&app, "warn", format!("The window was open but not drawing (WebView2 had it as {told}); redrew it"));
-    let view: &tauri::Webview = window.as_ref();
-    let _ = view.hide();
-    let _ = view.show();
-}
-
-#[tauri::command]
 async fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), String> {
     let autostart = settings.launch_at_login;
     let mode_changed = state::update(&app, |d| {
@@ -1261,12 +485,7 @@ async fn save_settings(app: AppHandle, settings: state::Settings) -> Result<(), 
     });
     if mode_changed {
         // Reopen the UI in the new style.
-        apply_activation_policy(&app);
-        if let Some(w) = app.get_webview_window("popup") {
-            let _ = w.destroy();
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        show_popup(&app, None);
+        ui::show(&app, None);
     }
     let al = app.autolaunch();
     let _ = if autostart { al.enable() } else { al.disable() };
@@ -1321,7 +540,6 @@ fn pin_start(story: &mut Story, slug: &str, chapter: &str, name: Option<&str>) {
     story.note = None;
 }
 
-#[tauri::command]
 fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<String, String> {
     let (slug, chapter) =
         parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared/og-chapter-21")?;
@@ -1359,7 +577,6 @@ fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<Str
 
 /// Set where a story starts: a chapter link, or None to follow the site's
 /// Continue Reading again.
-#[tauri::command]
 fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Result<String, String> {
     let chapter = match input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
@@ -1397,25 +614,16 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
     Ok(msg)
 }
 
-#[tauri::command]
 fn remove_story(app: AppHandle, slug: String) {
     state::update(&app, |d| d.stories.retain(|s| s.slug != slug));
     chapters::remove(&app, &slug);
 }
 
-/// Cached cover images, as data URLs by story slug.
-#[tauri::command]
-fn story_covers(app: AppHandle) -> serde_json::Map<String, serde_json::Value> {
-    chapters::covers(&app)
-}
-
 /// One story's chapter list (free / owned / locked), as last read.
-#[tauri::command]
 fn chapter_map(app: AppHandle, slug: String) -> Option<chapters::ChapterMap> {
     chapters::load(&app, &slug)
 }
 
-#[tauri::command]
 fn set_story_enabled(app: AppHandle, slug: String, enabled: bool) {
     state::update(&app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
@@ -1426,7 +634,6 @@ fn set_story_enabled(app: AppHandle, slug: String, enabled: bool) {
 
 /// Fill the gaps for one novel: on, or off. Turning it on also clears a stop
 /// from an unlock that couldn't be confirmed, so the next run tries again.
-#[tauri::command]
 fn set_story_fill_gaps(app: AppHandle, slug: String, on: bool) {
     state::update(&app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
@@ -1440,7 +647,6 @@ fn set_story_fill_gaps(app: AppHandle, slug: String, on: bool) {
 
 /// Swap a finished novel for another one, in the same place in the list.
 /// The old novel's chapter map and cover are removed.
-#[tauri::command]
 fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, String> {
     let (new_slug, chapter) =
         parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared")?;
@@ -1468,36 +674,30 @@ fn replace_story(app: AppHandle, slug: String, input: String) -> Result<String, 
     Ok(msg)
 }
 
-#[tauri::command]
 fn move_story(app: AppHandle, slug: String, up: bool) {
     state::update(&app, |d| d.move_story(&slug, up));
 }
 
-#[tauri::command]
 fn run_now(app: AppHandle) {
     app.state::<AppState>().request_run();
 }
 
-#[tauri::command]
 fn refresh_stories(app: AppHandle) -> Result<(), String> {
     app.state::<AppState>().request_scan(false, false)
 }
 
 /// Refresh that also re-reads every chapter group, even fully owned ones.
-#[tauri::command]
 fn full_scan_stories(app: AppHandle) -> Result<(), String> {
     app.state::<AppState>().request_scan(true, false)
 }
 
 /// Full scan that skips nothing: every chapter group of every novel, even
 /// the free-ready novels a Refresh only times once the missions are done.
-#[tauri::command]
 fn deep_scan_stories(app: AppHandle) -> Result<(), String> {
     app.state::<AppState>().request_scan(true, true)
 }
 
 /// Star or unstar a novel: favorites are read first.
-#[tauri::command]
 fn set_story_favorite(app: AppHandle, slug: String, on: bool) {
     state::update(&app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
@@ -1507,7 +707,6 @@ fn set_story_favorite(app: AppHandle, slug: String, on: bool) {
 }
 
 /// Tick or untick a novel for Refresh, Full scan and Deep scan.
-#[tauri::command]
 fn set_story_scan(app: AppHandle, slug: String, on: bool) {
     state::update(&app, |d| {
         if let Some(s) = d.stories.iter_mut().find(|s| s.slug == slug) {
@@ -1518,13 +717,11 @@ fn set_story_scan(app: AppHandle, slug: String, on: bool) {
 
 /// Direct mode test (v0.2.24): checks Wuxiaworld's own API with your login
 /// and reads at most one owned or free chapter through it. See direct.rs.
-#[tauri::command]
 async fn test_direct(app: AppHandle) -> Result<String, String> {
     direct::run_test(&app).await
 }
 
 /// Open a story's listed chapter (or its novel page) in the default browser.
-#[tauri::command]
 fn open_story(app: AppHandle, slug: String) -> Result<(), String> {
     let url = {
         let st = app.state::<AppState>();
@@ -1566,7 +763,6 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
     cmd.spawn().map(|_| ())
 }
 
-#[tauri::command]
 fn clear_halt(app: AppHandle) {
     state::update(&app, |d| d.status.halted = None);
     state::log(&app, "info", "Halt cleared by you");
@@ -1574,12 +770,10 @@ fn clear_halt(app: AppHandle) {
 
 // Async on purpose: on Windows, creating a webview window from a synchronous
 // command (or an event handler) deadlocks WebView2.
-#[tauri::command]
 async fn sign_in(app: AppHandle) -> Result<(), String> {
     open_login(&app)
 }
 
-#[tauri::command]
 async fn sign_out(app: AppHandle) -> Result<(), String> {
     let _guard = automation::WORKER_LOCK.lock().await;
     let win = bridge::open_site_window(&app, "worker", "about:blank", "Wuxiaworld reader", false, true, true)
@@ -1599,7 +793,6 @@ async fn sign_out(app: AppHandle) -> Result<(), String> {
     res
 }
 
-#[tauri::command]
 fn save_credentials(app: AppHandle, username: String, password: String) -> Result<(), String> {
     if username.trim().is_empty() || password.is_empty() {
         return Err("Enter both your email/username and password".into());
@@ -1609,13 +802,11 @@ fn save_credentials(app: AppHandle, username: String, password: String) -> Resul
     Ok(())
 }
 
-#[tauri::command]
 fn clear_credentials(app: AppHandle) {
     creds::clear();
     state::update(&app, |d| d.settings.auto_relogin = false);
 }
 
-#[tauri::command]
 async fn import_bookmarks(app: AppHandle) -> Result<u32, String> {
     let items = automation::import_bookmarks(&app).await?;
     let added = state::update(&app, |d| {
@@ -1637,7 +828,6 @@ async fn import_bookmarks(app: AppHandle) -> Result<u32, String> {
     Ok(added)
 }
 
-#[tauri::command]
 async fn check_updates(app: AppHandle) -> Result<String, String> {
     match updater::check(&app).await? {
         Some(v) => {
@@ -1658,37 +848,71 @@ async fn check_updates(app: AppHandle) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     updater::install(&app).await
 }
 
-/// The app's page saw the user click, type or bring it to the front. This
-/// covers a window that was already in front when the reset came, which
-/// gets no new focus event.
-#[tauri::command]
-fn app_seen(app: AppHandle) {
-    clear_reset_badge(&app);
-}
-
-#[tauri::command]
-fn hide_popup(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("popup") {
-        let _ = w.destroy();
-    }
-}
-
-#[tauri::command]
 fn quit(app: AppHandle) {
     app.exit(0);
+}
+
+/// One of a command's arguments, by name.
+fn arg<T: serde::de::DeserializeOwned>(args: &serde_json::Value, name: &str) -> Result<T, String> {
+    serde_json::from_value(args[name].clone()).map_err(|e| format!("{name}: {e}"))
+}
+
+fn to_json(v: impl serde::Serialize) -> Result<serde_json::Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// What the app's window can ask for (native/src/ui.rs).
+pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let app = app.clone();
+    match cmd {
+        "save_settings" => to_json(save_settings(app, arg(&args, "settings")?).await?),
+        "add_story" => to_json(add_story(app, arg(&args, "input")?, arg(&args, "title")?)?),
+        "set_story_start" => to_json(set_story_start(app, arg(&args, "slug")?, arg(&args, "input")?)?),
+        "remove_story" => to_json(remove_story(app, arg(&args, "slug")?)),
+        "chapter_map" => to_json(chapter_map(app, arg(&args, "slug")?)),
+        "set_story_enabled" => to_json(set_story_enabled(app, arg(&args, "slug")?, arg(&args, "enabled")?)),
+        "set_story_fill_gaps" => to_json(set_story_fill_gaps(app, arg(&args, "slug")?, arg(&args, "on")?)),
+        "replace_story" => to_json(replace_story(app, arg(&args, "slug")?, arg(&args, "input")?)?),
+        "move_story" => to_json(move_story(app, arg(&args, "slug")?, arg(&args, "up")?)),
+        "run_now" => to_json(run_now(app)),
+        "refresh_stories" => to_json(refresh_stories(app)?),
+        "full_scan_stories" => to_json(full_scan_stories(app)?),
+        "deep_scan_stories" => to_json(deep_scan_stories(app)?),
+        "set_story_favorite" => to_json(set_story_favorite(app, arg(&args, "slug")?, arg(&args, "on")?)),
+        "set_story_scan" => to_json(set_story_scan(app, arg(&args, "slug")?, arg(&args, "on")?)),
+        "test_direct" => to_json(test_direct(app).await?),
+        "open_story" => to_json(open_story(app, arg(&args, "slug")?)?),
+        "clear_halt" => to_json(clear_halt(app)),
+        "sign_in" => to_json(sign_in(app).await?),
+        "sign_out" => to_json(sign_out(app).await?),
+        "save_credentials" => to_json(save_credentials(app, arg(&args, "username")?, arg(&args, "password")?)?),
+        "clear_credentials" => to_json(clear_credentials(app)),
+        "import_bookmarks" => to_json(import_bookmarks(app).await?),
+        "check_updates" => to_json(check_updates(app).await?),
+        "install_update" => to_json(install_update(app).await?),
+        "quit" => to_json(quit(app)),
+        _ => Err(format!("unknown command {cmd}")),
+    }
 }
 
 // ------------------------------------------------------------------- main --
 
 fn main() {
+    // The app's own windows are this same exe, started by the app itself.
+    if std::env::args().nth(1).as_deref() == Some(ui::FLAG) {
+        if let Err(e) = checkin_ui::run() {
+            eprintln!("the window failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let _ = STARTED.set(std::time::Instant::now());
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_popup_async(app, None)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| ui::show(app, None)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -1712,7 +936,7 @@ fn main() {
             let tray = TrayIconBuilder::with_id("main")
                 .icon(tray::image(tray::Look::default(), tray::icon_size()));
 
-            // Right-click opens the stories overlay. Linux tray icons can't
+            // Right-click opens the menu window. Linux tray icons can't
             // report clicks, so they keep a plain menu instead.
             #[cfg(target_os = "linux")]
             let tray = tray.menu(&menu).show_menu_on_left_click(false);
@@ -1721,7 +945,7 @@ fn main() {
             tray
                 .tooltip("Wuxiaworld Check-In")
                 .on_menu_event(|app, e| match e.id.as_ref() {
-                    "open" => show_popup_async(app, None),
+                    "open" => ui::show(app, None),
                     "run" => run_now(app.clone()),
                     "pause" => {
                         state::update(app, |d| d.settings.paused = !d.settings.paused);
@@ -1732,14 +956,13 @@ fn main() {
                 })
                 .on_tray_icon_event(|tray, e| match e {
                     TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
-                        hide_overlay(tray.app_handle());
-                        toggle_popup(tray.app_handle(), Some(rect));
+                        ui::toggle(tray.app_handle(), Some(rect));
                     }
                     TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, rect, .. } => {
-                        toggle_overlay(tray.app_handle(), Some(rect));
+                        ui::toggle_menu(tray.app_handle(), Some(rect));
                     }
-                    // Get the overlay ready while the pointer is on its way.
-                    TrayIconEvent::Enter { .. } => prewarm_overlay(tray.app_handle()),
+                    // Get the window process ready while the pointer is on its way.
+                    TrayIconEvent::Enter { .. } => ui::prewarm(tray.app_handle()),
                     _ => {}
                 })
                 .build(app)?;
@@ -1762,7 +985,7 @@ fn main() {
                     || (d.settings.window_mode() && reopen.unwrap_or(!d.settings.start_minimized))
             };
             if fresh {
-                show_popup(app.handle(), None);
+                ui::show(app.handle(), None);
             }
 
             // A crash while no window was watching, or from before the app
@@ -1775,46 +998,14 @@ fn main() {
             tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            bridge::automation_report,
-            get_state,
-            ui_alive,
-            ui_drawn,
-            save_settings,
-            add_story,
-            set_story_start,
-            remove_story,
-            set_story_enabled,
-            set_story_fill_gaps,
-            replace_story,
-            move_story,
-            run_now,
-            refresh_stories,
-            full_scan_stories,
-            deep_scan_stories,
-            set_story_scan,
-            set_story_favorite,
-            test_direct,
-            open_story,
-            clear_halt,
-            sign_in,
-            sign_out,
-            save_credentials,
-            clear_credentials,
-            import_bookmarks,
-            hide_popup,
-            app_seen,
-            overlay_action,
-            story_covers,
-            chapter_map,
-            check_updates,
-            install_update,
-            quit,
-        ])
+        .invoke_handler(tauri::generate_handler![bridge::automation_report])
         .build(tauri::generate_context!())
         .expect("error while building the app");
 
     app.run(|_app, event| {
+        if let RunEvent::Exit = event {
+            ui::stop();
+        }
         // Closing every window must not quit a tray app.
         if let RunEvent::ExitRequested { api, code: None, .. } = event {
             api.prevent_exit();
@@ -1824,13 +1015,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    /// Every UI command must be registered for the ACL (build.rs) and allowed
-    /// for the popup/overlay (capabilities/popup.json), or clicking it fails
-    /// with "not allowed by ACL" (v0.1.12's open_story).
-    /// Every reader window must be allowed to report probe results, in the
-    /// app and in the e2e config, or its probes time out.
-    /// Every webview window must start with the same browser flags: WebView2
-    /// refuses (an empty window) one whose flags differ from the others'.
     #[test]
     fn daily_read_takes_only_the_novels_that_are_due() {
         let (h, now) = (3_600_000, 100 * 86_400_000);
@@ -1851,15 +1035,8 @@ mod tests {
         assert!(chapters_due(&d, now).is_empty());
     }
 
-    #[test]
-    fn a_page_that_keeps_dying_isnt_rebuilt_forever() {
-        let mut past = Vec::new();
-        assert!((0..4).all(|i| may_recover(&mut past, i * 1000)));
-        assert!(!may_recover(&mut past, 5_000));
-        // A minute later it may try again.
-        assert!(may_recover(&mut past, 60_500));
-    }
-
+    /// Every webview window must start with the same browser flags: WebView2
+    /// refuses (an empty window) one whose flags differ from the others'.
     #[test]
     fn every_window_uses_the_shared_browser_args() {
         for (name, src) in [("main.rs", include_str!("main.rs")), ("bridge.rs", include_str!("bridge.rs"))] {
@@ -1878,6 +1055,8 @@ mod tests {
         assert_eq!(conf["identifier"], crate::updater::WEBVIEW_DIR_MARK);
     }
 
+    /// Every reader window must be allowed to report probe results, in the
+    /// app and in the e2e config, or its probes time out.
     #[test]
     fn reader_windows_can_report() {
         let caps = include_str!("../capabilities/wuxiaworld.json");
@@ -1889,28 +1068,21 @@ mod tests {
         }
     }
 
+    /// Every command the window sends is one the app knows, with the
+    /// arguments it takes.
     #[test]
-    fn ui_commands_are_allowed() {
+    fn window_commands_are_known() {
+        let ui = include_str!("../../native/src/ui.rs");
         let main = include_str!("main.rs");
-        let build = include_str!("../build.rs");
-        let caps = include_str!("../capabilities/popup.json");
-        let mut lines = main.lines();
+        let table = &main[main.find("pub async fn dispatch").unwrap()..];
         let mut n = 0;
-        while let Some(l) = lines.next() {
-            if l.trim() != "#[tauri::command]" {
-                continue;
+        for how in ["call(\"", "call_then(\"", "scan(\""] {
+            for cmd in ui.split(how).skip(1).map(|r| r.split('"').next().unwrap()) {
+                n += 1;
+                assert!(table.contains(&format!("\n        \"{cmd}\" => ")), "{cmd} is missing from dispatch");
             }
-            let sig = lines.next().unwrap_or_default();
-            let name = sig.split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or_default().trim();
-            if name.is_empty() || name == "automation_report" {
-                continue;
-            }
-            n += 1;
-            assert!(build.contains(&format!("\"{name}\"")), "{name} missing from build.rs COMMANDS");
-            let perm = format!("\"allow-{}\"", name.replace('_', "-"));
-            assert!(caps.contains(&perm), "{name} not allowed in capabilities/popup.json");
         }
-        assert!(n > 10, "found only {n} commands");
+        assert!(n > 20, "found only {n} commands");
     }
 
     use super::*;

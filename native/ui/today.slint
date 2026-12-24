@@ -1,0 +1,463 @@
+import { T, S, A, Mission, StreakDay } from "theme.slint";
+import { Label, Icon, TipArea, Btn, Link, Seg, Field, Bar, Card, Caps } from "widgets.slint";
+
+export component KeyIcon inherits Icon {
+    d: T.key;
+    tint: T.gold;
+    stroke: 1.6px;
+}
+
+component Dot inherits Rectangle {
+    width: 13px;
+    height: 13px;
+    border-radius: 6.5px;
+    background: S.checked-in && !S.running ? #3ee0a129 : transparent;
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: S.running ? T.accent : S.checked-in ? T.good : T.muted;
+    }
+}
+
+component Done inherits Rectangle {
+    in property <Mission> m;
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    border-width: root.m.done || root.m.claim ? 0px : 2px;
+    border-color: T.line;
+    background: root.m.done ? T.good : root.m.claim ? T.gold : transparent;
+    if root.m.done : Icon { d: T.check; size: root.size * 0.62; stroke: 2px; tint: #0b0e15; }
+    if root.m.claim && !root.m.done : Icon { d: T.star; size: root.size * 0.62; stroke: 1px; tint: #0b0e15; fill: #0b0e15; }
+}
+
+export component Picks inherits HorizontalLayout {
+    property <[string]> labels: [S.picks[0], S.picks[1], S.picks[2]];
+    spacing: 7px;
+    Label { text: "Read up to"; color: T.muted; overflow: clip; }
+    VerticalLayout {
+        alignment: center;
+        Seg {
+            mini: true;
+            enabled: !S.running;
+            items: root.labels;
+            tips: [
+                "Run now stops once \{S.picks[0]} chapters are read today, after using up the last novel's free chapters",
+                "Run now stops once \{S.picks[1]} chapters are read today, after using up the last novel's free chapters",
+                "Run now stops once \{S.picks[2]} chapters are read today, after using up the last novel's free chapters",
+            ];
+            current: S.pick == S.picks[0] ? 0 : S.pick == S.picks[1] ? 1 : 2;
+            picked(i) => { A.act("pick-goal", S.picks[i]); }
+        }
+    }
+}
+
+export component Plan inherits Rectangle {
+    in property <bool> one-line;
+    in property <TextHorizontalAlignment> align: left;
+    HorizontalLayout {
+        Label {
+            text: S.plan;
+            wrap: root.one-line ? no-wrap : word-wrap;
+            horizontal-alignment: root.align;
+            color: S.plan-kind == "ok" ? T.accent2 : S.plan-kind == "short" ? T.warn : T.muted;
+        }
+    }
+    TipArea { tip: S.plan-tip; }
+}
+
+export component RunButtons inherits HorizontalLayout {
+    spacing: 8px;
+    Btn { text: S.paused ? "Resume" : "Pause"; tip: "Pause or resume automation"; clicked => { A.act("pause", ""); } }
+    @children
+    Btn { text: S.running ? "Running…" : "Run now"; kind: "primary"; enabled: !S.running; tip: "Read chapters for today's missions and redeem them"; clicked => { A.act("run", ""); } }
+}
+
+component GoalButtons inherits HorizontalLayout {
+    in property <string> value;
+    callback done();
+    spacing: 6px;
+    Btn { small: true; kind: "primary"; text: "Save"; clicked => { A.text("key-goal", "", root.value); root.done(); } }
+    Btn { small: true; text: S.goal-set ? "Remove" : "Cancel"; clicked => { if S.goal-set { A.text("key-goal", "", ""); } root.done(); } }
+}
+
+component Goal inherits VerticalLayout {
+    // In a card: the buttons go below the number.
+    in property <bool> narrow;
+    property <bool> editing;
+    spacing: 5px;
+    if !root.editing : HorizontalLayout {
+        Link {
+            text: S.goal-text;
+            tip: S.goal-tip;
+            wrap: word-wrap;
+            tint: S.goal-reached ? T.good : S.goal-set ? T.muted : T.accent2;
+            horizontal-stretch: 1;
+            clicked => { root.editing = true; }
+        }
+    }
+    if !root.editing && S.goal-set : Bar { share: S.goal-share; thick: 4px; fill: T.gold; }
+    if root.editing : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            f := Field {
+                placeholder: "10000";
+                input-type: number;
+                height: 27px;
+                text: S.goal-value;
+                init => { self.select(); }
+                accepted(t) => { A.text("key-goal", "", t); root.editing = false; }
+                escaped => { root.editing = false; true }
+            }
+            if !root.narrow : GoalButtons { value: f.text; done => { root.editing = false; } }
+        }
+        if root.narrow : HorizontalLayout {
+            alignment: start;
+            GoalButtons { value: f.text; done => { root.editing = false; } }
+        }
+    }
+}
+
+component Rank inherits HorizontalLayout {
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            border-radius: 20px;
+            clip: true;
+            border-width: 2px;
+            border-color: #fcd34d59;
+            background: @linear-gradient(135deg, #fcd34d59, #b4642840);
+            if S.has-badge : Image { width: 36px; height: 36px; source: S.badge; image-fit: cover; }
+            if !S.has-badge : KeyIcon { size: 20px; }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            Label { text: S.streak-tier; font-weight: 650; horizontal-stretch: 1; min-width: 0px; }
+            Label { text: S.streak-day; font-size: 14px; font-weight: 700; overflow: clip; }
+            Label { text: "/" + S.streak-of + " days"; color: T.muted; overflow: clip; }
+        }
+        Bar { share: S.streak-share; fill: T.accent; track: #ffffff1a; }
+        Label { text: S.streak-sub; font-size: 10.5px; color: T.muted; }
+    }
+}
+
+component Days inherits HorizontalLayout {
+    spacing: 5px;
+    if S.streak-days.length == 0 : Label { text: "Streak rewards show after the next check-in"; font-size: 11px; color: T.muted; horizontal-alignment: center; horizontal-stretch: 1; min-height: 30px; }
+    for d in S.streak-days : Rectangle {
+        horizontal-stretch: 1;
+        preferred-width: 0px;
+        border-radius: 8px;
+        border-width: d.now ? 1px : 0px;
+        border-color: #ffffff47;
+        background: d.now ? #ffffff17 : #ffffff0d;
+        VerticalLayout {
+            padding: 4px;
+            spacing: 1px;
+            Label { text: d.day; font-size: 10px; horizontal-alignment: center; color: d.now ? T.text : T.muted; font-weight: d.now ? 650 : 400; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 2px;
+                VerticalLayout { alignment: center; KeyIcon { size: 12px; stroke: 1.2px; } }
+                Label { text: d.keys; font-size: 13px; font-weight: 700; color: d.bonus ? T.gold : T.text; overflow: clip; }
+            }
+            Label { text: d.label; font-size: 9px; letter-spacing: 0.5px; horizontal-alignment: center; color: d.now ? T.text : T.muted; font-weight: d.now ? 650 : 400; }
+        }
+        TipArea { tip: d.tip; }
+    }
+}
+
+component NoStreak inherits Label {
+    text: "Read on the next check-in";
+    color: T.muted;
+}
+
+component Mini inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <color> tint: T.text;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: T.edge;
+    background: T.glass;
+    VerticalLayout {
+        padding: 6px;
+        padding-left: 9px;
+        padding-right: 9px;
+        Label { text: root.value; font-size: 13.5px; font-weight: 700; color: root.tint; }
+        Label { text: root.label; font-size: 10.5px; color: T.muted; }
+    }
+}
+
+// The card at the top of the popup.
+export component TodayCard inherits Card {
+    VerticalLayout {
+        padding: 14px;
+        padding-bottom: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                alignment: end;
+                HorizontalLayout {
+                    Label { text: S.prog; font-size: 34px; font-weight: 700; overflow: clip; }
+                    VerticalLayout { alignment: end; padding-bottom: 4px; Label { text: "/" + S.goal; font-size: 18px; font-weight: 600; color: T.muted; overflow: clip; } }
+                    Rectangle { min-width: 0px; }
+                }
+                Label { text: S.all-done ? "all missions redeemed" : "chapters today"; color: S.all-done ? T.good : T.muted; }
+            }
+            for m in S.missions : VerticalLayout {
+                alignment: end;
+                Rectangle {
+                    width: 44px;
+                    height: 49px;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: T.edge;
+                    background: T.glass;
+                    VerticalLayout {
+                        padding-top: 6px;
+                        padding-bottom: 5px;
+                        HorizontalLayout { alignment: center; Done { m: m; } }
+                        Label { text: m.count; font-size: 10.5px; horizontal-alignment: center; color: m.done ? T.good : m.claim ? T.gold : T.muted; }
+                    }
+                    TipArea { tip: m.tip; }
+                }
+            }
+        }
+        Bar { share: S.prog-share; fill: S.all-done ? @linear-gradient(90deg, #22c58b, T.good) : @linear-gradient(90deg, T.accent, T.accent2); }
+        HorizontalLayout {
+            spacing: 5px;
+            VerticalLayout { alignment: center; Dot { } }
+            Label { text: S.checkin; overflow: clip; }
+            Rectangle { width: 4px; }
+            Label { text: S.streak; color: T.muted; overflow: clip; }
+            Rectangle { min-width: 0px; }
+            Label { text: S.reset == "–" ? "" : "Resets in " + S.reset; color: T.muted; overflow: clip; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Mini { value: S.keys-today; label: "keys today"; tint: T.gold; }
+            Mini { value: S.free-total; label: "free ready"; }
+            Mini { value: S.next-unlock; label: "next unlock"; }
+        }
+        Goal { }
+        Rectangle {
+            border-radius: 10px;
+            background: #ffffff0a;
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 6px;
+                if S.has-streak : Rank { }
+                if S.has-streak : Days { }
+                if !S.has-streak : NoStreak { }
+            }
+        }
+        if S.free-line != "" : Label { text: S.free-line; color: S.all-done ? T.muted : T.accent2; }
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout { alignment: start; Picks { } }
+            if S.plan != "" : Plan { }
+        }
+        Rectangle { height: 1px; background: T.line; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Label { x: 0; width: 100%; text: S.phase; color: T.muted; }
+                TipArea { tip: S.phase; }
+            }
+            RunButtons { }
+        }
+    }
+}
+
+component Tile inherits Card {
+    in property <string> title;
+    in property <length> pad: 15px;
+    preferred-width: 0px;
+    min-width: 0px;
+    VerticalLayout {
+        padding: 13px;
+        padding-left: 15px;
+        padding-right: 15px;
+        spacing: 8px;
+        alignment: space-between;
+        @children
+    }
+}
+
+component Reward inherits HorizontalLayout {
+    in property <Mission> m;
+    spacing: 3px;
+    VerticalLayout { alignment: center; KeyIcon { size: 12px; stroke: 1.2px; } }
+    Label { text: root.m.reward; font-size: 11px; font-weight: 600; color: T.gold; overflow: clip; }
+}
+
+component MissionCard inherits Rectangle {
+    in property <Mission> m;
+    in property <bool> roomy;
+    in property <bool> tight;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: T.edge;
+    background: T.glass;
+    clip: true;
+    VerticalLayout {
+        padding: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 5px;
+            VerticalLayout { alignment: center; Done { m: m; size: 15px; } }
+            Label { text: (root.tight ? "" : "Read ") + root.m.goal; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; }
+            if root.roomy && root.m.reward != "" : Reward { m: root.m; }
+        }
+        Bar { share: root.m.share; thick: 3px; fill: root.m.done ? T.good : T.accent; track: #ffffff1a; }
+        HorizontalLayout {
+            Label { text: root.m.count; font-size: 10px; color: T.muted; overflow: clip; }
+            Rectangle { min-width: 0px; }
+            if !root.roomy && root.m.reward != "" : Reward { m: root.m; }
+            if root.roomy : Label { text: root.m.claim ? "Ready" : root.m.state; font-size: 10px; color: root.m.done ? T.good : T.muted; }
+        }
+    }
+    TipArea { tip: root.m.tip; }
+}
+
+component Count inherits HorizontalLayout {
+    in property <bool> stacked;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: start;
+            Label { text: S.prog; font-size: 34px; font-weight: 700; overflow: clip; }
+            VerticalLayout { alignment: end; padding-bottom: 4px; Label { text: "/" + S.goal; font-size: 18px; font-weight: 600; color: T.muted; overflow: clip; } }
+        }
+        if root.stacked : Label { text: "chapters today"; color: T.muted; overflow: clip; }
+    }
+    if !root.stacked : VerticalLayout { alignment: end; padding-bottom: 6px; Label { text: "chapters today"; color: T.muted; } }
+    if !root.stacked : Rectangle { min-width: 0px; horizontal-stretch: 1; }
+}
+
+// The row of tiles in the wide window.
+export component Tiles inherits HorizontalLayout {
+    // The cards share the row by weight, whatever is in them.
+    property <length> unit: (root.width - root.padding-left - root.padding-right - 4 * root.spacing) / 7.2;
+    in property <bool> roomy;
+    in property <bool> tight;
+    spacing: 12px;
+    Tile {
+        width: root.unit * 1.8;
+        HorizontalLayout {
+            Caps { text: "TODAY'S MISSIONS"; horizontal-stretch: 1; }
+            if S.all-done : Label { text: "all redeemed"; color: T.good; }
+        }
+        if !root.roomy : Count { }
+        HorizontalLayout {
+            spacing: 14px;
+            if root.roomy : Count { stacked: true; }
+            HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                for m in S.missions : MissionCard { m: m; roomy: root.roomy; tight: root.tight; }
+            }
+        }
+        Bar { share: S.prog-share; fill: S.all-done ? @linear-gradient(90deg, #22c58b, T.good) : @linear-gradient(90deg, T.accent, T.accent2); }
+    }
+    Tile {
+        width: root.unit * 2.4;
+        HorizontalLayout {
+            spacing: 5px;
+            Caps { text: "CHECK-IN STREAK"; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Dot { } }
+            Label { text: S.checkin-short; overflow: clip; }
+        }
+        if !S.has-streak : NoStreak { }
+        if S.has-streak && !root.roomy : Rank { }
+        if S.has-streak && !root.roomy : Days { }
+        if S.has-streak && root.roomy : HorizontalLayout {
+            spacing: 14px;
+            Rank { horizontal-stretch: 1; preferred-width: 0px; }
+            Days { horizontal-stretch: 1.35; preferred-width: 0px; }
+        }
+        Rectangle { height: 0px; }
+    }
+    Tile {
+        width: root.unit * 1;
+        Caps { text: "KEYS EARNED TODAY"; }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: end;
+                horizontal-stretch: 1;
+                min-width: 48px;
+                Label { text: S.keys-today; font-size: 24px; font-weight: 700; color: T.gold; overflow: clip; }
+                Label { text: S.keys-week; color: T.muted; wrap: word-wrap; }
+            }
+            HorizontalLayout {
+                spacing: 3px;
+                height: 40px;
+                horizontal-stretch: 1;
+                min-width: 44px;
+                max-width: 110px;
+                for k[i] in S.spark : Rectangle {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    Rectangle {
+                        y: parent.height - self.height;
+                        height: max(2px, parent.height * k);
+                        border-top-left-radius: 3px;
+                        border-top-right-radius: 3px;
+                        background: i == S.spark.length - 1 ? T.gold : #fcd34d4d;
+                    }
+                    TipArea { tip: S.spark-tips[i]; }
+                }
+            }
+        }
+        Goal { narrow: true; }
+    }
+    Tile {
+        width: root.unit * 1;
+        Caps { text: "FREE CHAPTERS"; }
+        HorizontalLayout {
+            spacing: 6px;
+            Label { text: S.free-total; font-size: 24px; font-weight: 700; overflow: clip; }
+            VerticalLayout { alignment: end; padding-bottom: 5px; Label { text: S.free-sub; color: T.muted; min-width: 0px; } }
+            Rectangle { min-width: 0px; }
+        }
+        HorizontalLayout {
+            spacing: 3px;
+            height: 6px;
+            for on in S.stack : Rectangle { horizontal-stretch: 1; preferred-width: 0px; border-radius: 3px; background: on ? T.accent2 : #7fb0ff47; }
+        }
+        Label { text: S.free-next; color: T.muted; wrap: word-wrap; }
+    }
+    Tile {
+        width: root.unit * 1;
+        Caps { text: "DAILY RESET"; }
+        Label { text: S.reset; font-size: 24px; font-weight: 700; }
+        Bar { share: S.reset-share; }
+        Label { text: S.reset-sub; color: T.muted; wrap: word-wrap; }
+    }
+}

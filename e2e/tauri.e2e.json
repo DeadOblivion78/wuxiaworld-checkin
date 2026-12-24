@@ -2,7 +2,6 @@
   "app": {
     "security": {
       "capabilities": [
-        "popup",
         "wuxiaworld-pages",
         {
           "identifier": "e2e-mock-site",

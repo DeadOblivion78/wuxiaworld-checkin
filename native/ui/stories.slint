@@ -1,0 +1,588 @@
+import { T, S, A, Tip, Story, Ticks } from "theme.slint";
+import { Label, Icon, TipArea, Btn, Link, IconBtn, Toggle, Tick, Seg, Field, Select, Bar, Mark, Cover, Caps, Scroller } from "widgets.slint";
+
+component Fav inherits IconBtn {
+    in property <Story> s;
+    size: 18px;
+    icon: 15px;
+    plain: true;
+    d: T.star;
+    tip: root.s.fav-tip;
+    tint: root.s.favorite || self.has-hover ? T.gold : #6c727d;
+    fill: root.s.favorite ? T.gold : transparent;
+    clicked => { A.flag("favorite", root.s.slug, !root.s.favorite); }
+}
+
+component Per inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    height: 17px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: #4f8cff1f;
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        Label { text: root.text; font-size: 10.5px; font-weight: 600; color: T.accent2; }
+    }
+    TipArea { tip: root.tip; }
+}
+
+component Badge inherits Rectangle {
+    in property <string> state;
+    height: 19px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.state == "o" ? #3ee0a121 : root.state == "l" ? #ff7a4524 : root.state == "f" ? #4f8cff2e : T.glass2;
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        Label {
+            text: root.state == "o" ? "OWNED" : root.state == "l" ? "LOCKED" : root.state == "f" ? "FREE" : "NOT CHECKED";
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: root.state == "o" ? T.good : root.state == "l" ? T.lock : root.state == "f" ? T.accent2 : T.muted;
+        }
+    }
+}
+
+// Current chapter, the one after it, gap filling, and the forms that open
+// under them. A form makes its row taller, so it never covers the next one.
+component Chapters inherits VerticalLayout {
+    in property <Story> s;
+    in property <Ticks> k;
+    in property <length> big: 12.5px;
+    in property <length> font: 11.5px;
+    spacing: 3px;
+    alignment: center;
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout { alignment: center; Mark { state: root.s.cur; } }
+        chapter := Rectangle {
+            height: 19px;
+            horizontal-stretch: 1;
+            border-radius: 5px;
+            background: open.has-hover ? T.glass-hi : transparent;
+            HorizontalLayout {
+                padding-left: 3px;
+                padding-right: 3px;
+                spacing: 5px;
+                if root.s.ch-label != "" : Label { text: root.s.ch-label; font-size: root.big; font-weight: 600; horizontal-stretch: 0; overflow: root.s.ch-title == "" ? elide : clip; }
+                Label { text: root.s.ch-title; font-size: root.big; color: open.has-hover ? T.text : T.muted; horizontal-stretch: root.s.pinned ? 0 : 1; min-width: 0px; }
+                if root.s.pinned : Label { text: "•"; color: T.accent2; horizontal-stretch: 1; }
+            }
+            open := TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: "Change start chapter of " + root.s.title;
+                accessible-action-default => { A.act("edit", root.s.slug); }
+                clicked => { Tip.hide(root.s.ch-tip); A.act("edit", root.s.slug); }
+                changed has-hover => {
+                    if self.has-hover { Tip.show(root.s.ch-tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+                    else { Tip.hide(root.s.ch-tip); }
+                }
+            }
+        }
+    }
+    if root.k.next != "" : HorizontalLayout {
+        spacing: 9px;
+        VerticalLayout { alignment: center; Mark { state: root.s.next-icon; } }
+        Label { text: root.k.next; font-size: root.font; color: T.muted; horizontal-stretch: root.s.next-ahead == "" ? 1 : 0; min-width: 0px; }
+        if root.s.next-ahead != "" : Label { text: "· " + root.s.next-ahead; font-size: root.font; color: T.good; horizontal-stretch: 1; }
+    }
+    if S.editing == root.s.slug : VerticalLayout {
+        padding-top: 3px;
+        padding-bottom: 2px;
+        spacing: 6px;
+        edit := Field {
+            placeholder: "Paste a chapter link to start from";
+            text <=> S.edit-text;
+            init => { self.select(); }
+            accepted(t) => { A.text("start", root.s.slug, t); }
+            escaped => { S.editing = ""; true }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Link { text: "Use Continue Reading"; clicked => { A.act("follow", root.s.slug); } }
+            Rectangle { }
+            Btn { small: true; text: "Cancel"; clicked => { S.editing = ""; } }
+            Btn { small: true; kind: "primary"; text: "Save"; clicked => { A.text("start", root.s.slug, S.edit-text); } }
+        }
+    }
+    if root.s.gaps && !root.s.complete : HorizontalLayout {
+        spacing: 8px;
+        gap-text := HorizontalLayout {
+            spacing: 4px;
+            horizontal-stretch: 0;
+            if root.s.gaps-a != "" : Label {
+                text: root.s.gaps-a;
+                font-size: root.font;
+                color: root.s.gaps-stopped ? T.warn : T.muted;
+                wrap: root.s.gaps-stopped ? word-wrap : no-wrap;
+                min-width: 0px;
+            }
+            if root.s.gaps-b != "" : Label { text: root.s.gaps-b; font-size: root.font; font-weight: 600; color: #6cb6ff; overflow: clip; }
+            if root.s.gaps-c != "" : Label { text: root.s.gaps-c; font-size: root.font; color: T.muted; min-width: 0px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle { mini: true; on: root.s.gaps-on; tip: "Fill the gaps in this novel: use free chapters on the oldest locked chapter first"; toggled(on) => { A.flag("gaps", root.s.slug, on); } }
+        }
+        Rectangle { min-width: 0px; }
+    }
+    if root.s.complete : HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout { alignment: center; Mark { state: "o"; } }
+        Label { text: "Complete: every chapter is owned"; font-size: root.font; color: T.good; min-width: 0px; }
+        Link { text: "Replace"; size: 11.5px; clicked => { S.edit-text = ""; S.editing = ""; S.replacing = root.s.slug; } }
+        Link { text: "Remove"; size: 11.5px; tint: T.bad; clicked => { A.act("remove", root.s.slug); } }
+        Rectangle { min-width: 0px; }
+    }
+    if root.s.complete && S.replacing == root.s.slug : VerticalLayout {
+        padding-top: 3px;
+        spacing: 6px;
+        Field {
+            placeholder: "Paste the novel that takes its place";
+            text <=> S.edit-text;
+            init => { self.grab(); }
+            accepted(t) => { A.text("replace", root.s.slug, t); }
+            escaped => { S.replacing = ""; true }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { }
+            Btn { small: true; text: "Cancel"; clicked => { S.replacing = ""; } }
+            Btn { small: true; kind: "primary"; text: "Replace"; clicked => { A.text("replace", root.s.slug, S.edit-text); } }
+        }
+    }
+    if root.s.note != "" : Label { text: root.s.note; font-size: 11.5px; color: T.warn; wrap: word-wrap; }
+}
+
+component More inherits Rectangle {
+    in property <Story> s;
+    width: 78px;
+    height: 26px;
+    border-radius: 7px;
+    background: #181d28;
+    border-width: 1px;
+    border-color: T.edge;
+    HorizontalLayout {
+        padding: 1px;
+        spacing: 2px;
+        alignment: center;
+        IconBtn { d: T.pencil; tip: "Change start chapter"; clicked => { A.act("edit", root.s.slug); } }
+        IconBtn { d: T.up-arrow; tip: root.s.up-tip; enabled: root.s.can-up; clicked => { A.act("up", root.s.slug); } }
+        IconBtn { d: T.cross; tip: "Remove"; clicked => { A.act("remove", root.s.slug); } }
+    }
+}
+
+component Title inherits Rectangle {
+    in property <Story> s;
+    in property <length> font: 13px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    HorizontalLayout {
+        t := Label {
+            text: root.s.title;
+            font-size: root.font;
+            font-weight: 600;
+            color: area.has-hover ? T.accent2 : T.text;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+    }
+    area := TouchArea {
+        width: min(parent.width, t.preferred-width);
+        x: 0;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.s.title-tip;
+        accessible-action-default => { A.act("open", root.s.slug); }
+        clicked => { Tip.hide(root.s.title-tip); A.act("open", root.s.slug); }
+        changed has-hover => {
+            if self.has-hover { Tip.show(root.s.title-tip, self.absolute-position.x, self.absolute-position.y, self.height); }
+            else { Tip.hide(root.s.title-tip); }
+        }
+    }
+}
+
+component Counts inherits Rectangle {
+    in property <Story> s;
+    in property <length> font: 11.5px;
+    height: 17px;
+    min-width: 0px;
+    clip: true;
+    // The locked count goes first when there isn't room for all of it.
+    all := Label { visible: false; x: 0; text: root.s.total + " · " + root.s.free-count + " · " + root.s.owned-count + " · " + root.s.locked-count; font-size: root.font; }
+    HorizontalLayout {
+        x: 0;
+        width: parent.width;
+        if root.s.total != "" : Label { text: root.s.total; font-size: root.font; overflow: clip; }
+        if root.s.has-shares : Label { text: " · " + root.s.free-count; font-size: root.font; color: T.accent2; overflow: clip; }
+        if root.s.has-shares : Label { text: " · " + root.s.owned-count; font-size: root.font; color: T.good; min-width: 0px; }
+        if root.s.has-shares && all.preferred-width <= root.width : Label { text: " · " + root.s.locked-count; font-size: root.font; color: T.muted; overflow: clip; }
+        Rectangle { min-width: 0px; horizontal-stretch: 1; }
+    }
+}
+
+// Which columns fit. The countdown is also on the chapter's second line, and
+// the status is its icon, so those can go when the window isn't very wide.
+struct Cols { next: bool, today: bool, status: bool, per: bool }
+
+// A table row in the wide window.
+component WideRow inherits Rectangle {
+    in property <Story> s;
+    in property <Ticks> k;
+    in property <length> row-h;
+    in property <length> w-novel;
+    in property <length> w-chapter;
+    in property <bool> big;
+    in property <Cols> cols;
+    property <length> cover-h: root.row-h - 16px;
+    property <length> cover-w: root.cover-h * 0.72;
+    property <length> font: root.big ? 12.5px : 11.5px;
+    background: hover.has-hover ? #ffffff08 : transparent;
+    hover := TouchArea {
+        HorizontalLayout {
+            padding-left: S.scan-selected ? 28px : 0px; // and the strut's gap
+            padding-right: 14px;
+            padding-top: 7px;
+            padding-bottom: 7px;
+            spacing: 14px;
+            opacity: root.s.enabled ? 1 : 0.5;
+            Rectangle { width: 0px; min-height: root.row-h - 14px; }
+            HorizontalLayout {
+                width: root.w-novel - 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Cover {
+                        width: root.cover-w;
+                        height: root.cover-h;
+                        source: root.s.cover;
+                        has-image: root.s.has-cover;
+                        initials: root.s.initials;
+                        c1: root.s.c1;
+                        c2: root.s.c2;
+                        tip: "Show all chapters";
+                        clicked => { A.act("grid", root.s.slug); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: root.big ? 5px : 3px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Fav { s: root.s; } }
+                        Title { s: root.s; font: root.big ? 14.5px : 13px; }
+                    }
+                    Counts { s: root.s; font: root.font; }
+                    if root.s.has-shares : HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            max-width: 180px;
+                            horizontal-stretch: 1;
+                            line := Rectangle {
+                                height: 9px;
+                                Bar { y: 3px; thick: 3px; free: root.s.free-share; share: root.s.owned-share; fill: T.good; track: #ff7a4559; }
+                                if root.s.place >= 0 : Rectangle { x: min(parent.width - 2px, parent.width * root.s.place); width: 2px; height: 9px; border-radius: 1px; background: white; }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            HorizontalLayout { Label { text: root.s.eta; font-size: 11px; color: T.muted; overflow: clip; } }
+                            TipArea { tip: root.s.eta-tip; }
+                        }
+                    }
+                }
+            }
+            Chapters { width: root.w-chapter; s: root.s; k: root.k; big: root.big ? 13.5px : 12.5px; font: root.font; }
+            if root.cols.status : HorizontalLayout { width: 92px; alignment: start; VerticalLayout { alignment: center; Badge { state: root.s.cur; } } }
+            if root.cols.per : HorizontalLayout { width: 62px; alignment: start; VerticalLayout { alignment: center; if root.s.per-short != "" : Per { text: root.s.per-short; tip: root.s.per-tip; } } }
+            if root.cols.next : Rectangle {
+                width: 200px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Bar { width: 60px; thick: 4px; share: root.k.free-bar; } }
+                    Label { text: root.k.free; font-size: root.big ? 12.5px : 12px; color: root.k.free-ready ? T.accent2 : T.muted; font-weight: root.k.free-ready ? 600 : 400; horizontal-stretch: 1; }
+                }
+                TipArea { tip: root.s.free-tip; }
+            }
+            if root.cols.today : Rectangle {
+                width: 64px;
+                Label { x: 0; width: 100%; text: root.s.today; font-size: root.big ? 12.5px : 12px; color: T.muted; }
+                TipArea { tip: root.s.today-tip; }
+            }
+            HorizontalLayout { width: 44px; alignment: end; VerticalLayout { alignment: center; Toggle { mini: true; on: root.s.enabled; tip: "Read this story"; toggled(on) => { A.flag("enabled", root.s.slug, on); } } } }
+        }
+        if S.scan-selected : Tick { x: 14px; on: root.s.pick; tip: "Include in Refresh, Full scan and Deep scan"; toggled(on) => { A.flag("pick", root.s.slug, on); } }
+        if hover.has-hover : More { x: parent.width - self.width - 14px; y: 3px; s: root.s; }
+    }
+    if root.s.complete : Rectangle { x: 0; width: 3px; background: T.good; }
+    Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
+}
+
+// A card in the popup and in a small window.
+component CompactRow inherits Rectangle {
+    in property <Story> s;
+    in property <Ticks> k;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: T.edge;
+    background: hover.has-hover ? T.glass2 : T.glass;
+    clip: true;
+    hover := TouchArea {
+        HorizontalLayout {
+            padding-left: S.scan-selected ? 34px : 10px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+            opacity: root.s.enabled ? 1 : 0.5;
+            VerticalLayout {
+                alignment: start;
+                Cover {
+                    width: 30px;
+                    height: 41px;
+                    font: 10px;
+                    source: root.s.cover;
+                    has-image: root.s.has-cover;
+                    initials: root.s.initials;
+                    c1: root.s.c1;
+                    c2: root.s.c2;
+                    tip: "Show all chapters";
+                    clicked => { A.act("grid", root.s.slug); }
+                }
+            }
+            VerticalLayout {
+                spacing: 3px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; Fav { s: root.s; } }
+                    Title { s: root.s; font: 12.5px; }
+                    if root.s.per != "" : VerticalLayout { alignment: center; Per { text: root.s.per; tip: root.s.per-tip; } }
+                }
+                Chapters { s: root.s; k: root.k; big: 11.5px; font: 11px; }
+            }
+            VerticalLayout {
+                spacing: 7px;
+                horizontal-stretch: 0;
+                alignment: start;
+                if root.s.has-shares : Rectangle {
+                    height: 14px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        VerticalLayout { alignment: center; Bar { width: 46px; thick: 4px; free: root.s.free-share; share: root.s.owned-share; fill: T.good; track: #ff7a4573; } }
+                        Label { text: root.s.pct; min-width: 27px; horizontal-alignment: right; font-size: 10.5px; font-weight: 650; color: T.good; overflow: clip; }
+                    }
+                    TipArea { tip: root.s.pct-tip; }
+                }
+                HorizontalLayout { alignment: end; Toggle { mini: true; on: root.s.enabled; tip: "Read this story"; toggled(on) => { A.flag("enabled", root.s.slug, on); } } }
+                if hover.has-hover : HorizontalLayout { alignment: end; More { s: root.s; } }
+            }
+        }
+        if S.scan-selected : Tick { x: 10px; on: root.s.pick; tip: "Include in Refresh, Full scan and Deep scan"; toggled(on) => { A.flag("pick", root.s.slug, on); } }
+    }
+    if root.s.complete : Rectangle { x: 0; width: 3px; background: T.good; }
+}
+
+component ScanLinks inherits HorizontalLayout {
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Seg {
+            mini: true;
+            items: ["All", S.scan-selected ? "Selected (\{S.picked})" : "Selected"];
+            tips: ["Refresh, Full scan and Deep scan read every novel that's switched on", "Refresh, Full scan and Deep scan read only the novels you tick, switched on or not"];
+            current: S.scan-selected ? 1 : 0;
+            picked(i) => { A.flag("scan-selected", "", i == 1); }
+        }
+    }
+    Rectangle { width: 2px; }
+    Link { text: "Refresh"; clicked => { A.act("refresh", ""); } }
+    Label { text: "·"; color: T.muted; }
+    Link { text: "Full scan"; tip: "Re-read every chapter group, including ones you fully own"; clicked => { A.act("full-scan", ""); } }
+    Label { text: "·"; color: T.muted; }
+    Link { text: "Deep scan"; tip: "Full scan that skips nothing: also reads the chapter list of novels with a free chapter waiting after the missions are done"; clicked => { A.act("deep-scan", ""); } }
+}
+
+component ImportLinks inherits HorizontalLayout {
+    spacing: 6px;
+    Link { text: S.importing ? "Importing…" : "Import from bookmarks"; enabled: !S.importing; clicked => { A.act("import", ""); } }
+    Label { text: "·"; color: T.muted; }
+    if S.shuffle : VerticalLayout { alignment: center; Icon { d: T.shuffle; size: 13px; tint: T.accent; } }
+    Link {
+        text: S.shuffle ? "Shuffle: on" : "Shuffle: off";
+        bold: S.shuffle;
+        tint: S.shuffle ? T.accent : T.accent2;
+        tip: "On: each run picks the novels to read and use free chapters on in a random order, to spread them out. Novels with a free chapter left over, then favorites, are still read first. Chapters inside a novel are still read in order.";
+        clicked => { A.act("shuffle", ""); }
+    }
+}
+
+component SearchBox inherits Rectangle {
+    public function select() { f.select(); }
+    height: 33px;
+    f := Field {
+        search: true;
+        placeholder: "Search your novels";
+        text <=> S.query;
+        edited(t) => { A.text("search", "", t); }
+        // Escape clears the search first; pressed again, it closes the popup.
+        escaped => {
+            if S.query == "" { return false; }
+            S.query = "";
+            A.text("search", "", "");
+            true
+        }
+    }
+    if S.query != "" : IconBtn { x: parent.width - 28px; d: T.cross; tip: "Clear search"; clicked => { S.query = ""; A.text("search", "", ""); f.grab(); } }
+}
+
+component AddBox inherits HorizontalLayout {
+    spacing: 8px;
+    f := Field {
+        placeholder: "Paste a novel or chapter link";
+        accepted(t) => { A.text("add", "", t); }
+        text <=> S.add-text;
+    }
+    Btn { text: "Add"; kind: "primary"; height: 33px; clicked => { A.text("add", "", S.add-text); } }
+}
+
+component Empty inherits HorizontalLayout {
+    height: self.preferred-height;
+    padding: 20px;
+    alignment: center;
+    Label {
+        width: min(parent.width - 20px, 460px);
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        color: T.muted;
+        text: S.no-match != "" ? S.no-match : "Add the stories you want read for the daily missions. They're read in this order, favorites first (Shuffle mixes the rest), each from where you left off.";
+    }
+}
+
+export component WideStories inherits Rectangle {
+    public function search() { box.select(); }
+    public function to-top() { list.top(); }
+    background: T.card;
+    border-width: 1px;
+    border-color: T.edge;
+    border-radius: 14px;
+    clip: true;
+    property <length> inner: root.width - 14px * 2 - (S.scan-selected ? 28px : 0px) - 8px;
+    // What's left after the novel, the chapter and the switch.
+    property <length> spare: root.inner - 480px - 44px - 14px * 3;
+    property <Cols> cols: { next: self.spare >= 214px, today: self.spare >= 292px, status: self.spare >= 398px, per: self.spare >= 474px };
+    property <length> room: root.inner - 44px - 14px * 3
+        - (root.cols.next ? 214px : 0px) - (root.cols.today ? 78px : 0px) - (root.cols.status ? 106px : 0px) - (root.cols.per ? 76px : 0px);
+    property <length> w-novel: root.room * 0.52;
+    property <length> w-chapter: root.room - root.w-novel + 14px;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 6px;
+                Label { text: "Stories"; font-size: 15px; font-weight: 650; }
+                Label { text: S.story-count > 0 ? S.story-count : ""; font-size: 15px; color: T.muted; }
+            }
+            box := SearchBox { max-width: 360px; visible: S.story-count > 0; horizontal-stretch: 2; }
+            Rectangle { min-width: 0px; horizontal-stretch: 1; }
+            AddBox { max-width: 520px; horizontal-stretch: 3; }
+        }
+        Rectangle { height: 1px; background: T.line; }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 8px;
+            ImportLinks { horizontal-stretch: 0; }
+            Rectangle { horizontal-stretch: 1; }
+            ScanLinks { horizontal-stretch: 0; max-width: self.preferred-width; }
+        }
+        if S.story-count > 0 : HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 7px;
+            spacing: 8px;
+            Label { text: "Show"; color: T.muted; overflow: clip; }
+            Select { title: "Show"; min-width: 180px; options: S.filters; current: S.filter; label: S.filter-label; picked(k) => { A.act("filter", k); } }
+            Rectangle { width: 2px; }
+            Label { text: "Sort by"; color: T.muted; overflow: clip; }
+            Select { title: "Sort by"; min-width: 150px; menu-width: 170px; options: S.sorts; current: S.sort; label: S.sort-label; picked(k) => { A.act("sort", k); } }
+            if S.sort != "order" : VerticalLayout { alignment: center; IconBtn { size: 26px; d: S.sort-up ? T.up-arrow : T.down-arrow; tip: S.dir-tip; clicked => { A.act("sort-dir", ""); } } }
+            if S.view-info != "" : Label { text: S.view-info; color: T.muted; overflow: S.view-info.character-count < 24 ? TextOverflow.clip : TextOverflow.elide; }
+            if S.narrowed : Link { text: "Clear"; clicked => { A.act("clear-view", ""); } }
+            Rectangle { min-width: 0px; }
+            Rectangle {
+                horizontal-stretch: 0;
+                HorizontalLayout { Label { text: S.list-eta; color: T.muted; min-width: 0px; } }
+                TipArea { tip: S.list-eta-tip; }
+            }
+        }
+        Rectangle {
+            height: 32px;
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 32px;
+                padding-left: S.scan-selected ? 28px : 0px;
+                padding-right: 14px;
+                spacing: 14px;
+                Rectangle { width: 0px; }
+                Caps { width: root.w-novel - 14px; text: "NOVEL"; }
+                Caps { width: root.w-chapter; text: "CURRENT CHAPTER"; }
+                if root.cols.status : Caps { width: 92px; text: "STATUS"; }
+                if root.cols.per : Caps { width: 62px; text: "FREE"; }
+                if root.cols.next : Caps { width: 200px; text: "NEXT FREE"; }
+                if root.cols.today : Caps { width: 64px; text: "TODAY"; }
+                Rectangle { }
+            }
+        }
+        Rectangle { height: 1px; background: T.line; }
+        list := Scroller {
+            vertical-stretch: 1;
+            min-height: 100px;
+            content: rows.preferred-height;
+            rows := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width - 8px;
+                height: self.preferred-height;
+                // About 10 novels fit, then the list scrolls.
+                for s[i] in S.stories : WideRow {
+                    s: s;
+                    k: S.ticks[i];
+                    row-h: (list.height / 10).clamp(72px, 120px);
+                    big: list.height >= 880px;
+                    cols: root.cols;
+                    w-novel: root.w-novel;
+                    w-chapter: root.w-chapter;
+                }
+            }
+        }
+    }
+    if S.no-match != "" || S.story-count == 0 : Empty { y: 170px; }
+}
+
+export component CompactStories inherits VerticalLayout {
+    public function search() { box.select(); }
+    spacing: 8px;
+    alignment: start;
+    box := SearchBox { visible: S.story-count > 0; height: S.story-count > 0 ? 33px : 0px; }
+    AddBox { }
+    HorizontalLayout { alignment: start; ImportLinks { } }
+    HorizontalLayout { alignment: start; ScanLinks { } }
+    VerticalLayout {
+        spacing: 6px;
+        for s[i] in S.stories : CompactRow { s: s; k: S.ticks[i]; }
+    }
+    if S.no-match != "" || S.story-count == 0 : Empty { }
+}
