@@ -258,7 +258,7 @@ impl Shell {
             w.set_theme(Some(winit::window::Theme::Dark));
             // The size and place it had last time, if that's still on a screen.
             let g = geom.filter(|g| g.width >= 360.0 && g.height >= 520.0);
-            let (gw, gh) = g.map_or((1280.0, 820.0), |g| (g.width, g.height));
+            let (gw, gh) = g.map_or_else(|| place::first_size(all.first()), |g| (g.width, g.height));
             match g.filter(|g| place::on_screen(&all, g.x, g.y)) {
                 Some(g) => ui.win.window().set_position(slint::PhysicalPosition::new(g.x, g.y)),
                 None => {

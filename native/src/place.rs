@@ -38,6 +38,15 @@ const MENU_W: f64 = 400.0;
 const MENU_H: f64 = 960.0;
 const MENU_MIN_H: f64 = 420.0;
 
+/// The window's size the first time: smaller on a small screen, with room for
+/// its title bar and the taskbar.
+pub fn first_size(s: Option<&Screen>) -> (f64, f64) {
+    let room = |len: f64, scale: f64, keep: f64| len / scale - keep;
+    s.map_or((1280.0, 820.0), |s| {
+        (room(s.w, s.scale, 20.0).clamp(380.0, 1280.0), room(s.h, s.scale, 100.0).clamp(520.0, 820.0))
+    })
+}
+
 pub fn center(s: &Screen, size: (f64, f64)) -> (i32, i32) {
     let at = |start: f64, room: f64, len: f64| (start + ((room - len * s.scale) / 2.0).max(0.0)) as i32;
     (at(s.x, s.w, size.0), at(s.y, s.h, size.1))
@@ -99,6 +108,14 @@ mod tests {
         // At the top (macOS), below the icon.
         let p = popup(Some(Rect { y: 0.0, x: 900.0, ..icon }), &[ONE], None, (380.0, 600.0));
         assert_eq!(p.at, Some((722, 46)));
+    }
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        assert_eq!(first_size(Some(&ONE)), (1280.0, 820.0));
+        assert_eq!(first_size(Some(&TWO)), (1280.0, 820.0));
+        assert_eq!(first_size(Some(&Screen { w: 1024.0, h: 768.0, ..ONE })), (1004.0, 668.0));
+        assert_eq!(first_size(None), (1280.0, 820.0));
     }
 
     #[test]

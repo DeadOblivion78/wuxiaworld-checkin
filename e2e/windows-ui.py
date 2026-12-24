@@ -291,7 +291,6 @@ def part_use():
     check("use: open")
     mouse(500, 380)  # nothing there: only gives it the focus
     before = state()["settings"].get("paused")
-    _, img = look(WINDOW)
     # Resume is the leftmost of the buttons at the top; its place depends on
     # the font, so find where a click changes it.
     for x in range(-420, -300, 20):
@@ -323,21 +322,15 @@ def part_use():
     p = start("tray", logged_in=False)
     click()
     check("sign-in: popup", keep=True)
-    for y in range(80, 260, 20):
-        mouse(190, y)
-        for _ in range(30 if find(LOGIN) else 5):
-            if find(LOGIN):
-                break
-            time.sleep(0.1)
-        if find(LOGIN):
-            break
-    for _ in range(100):
+    mouse(-55, 80)  # Sign in, at the right of the notice
+    for _ in range(200):  # a new PC's first WebView2 start is slow
         if find(LOGIN):
             break
         time.sleep(0.1)
     expect("sign-in: Wuxiaworld's page opens in a window", find(LOGIN))
     time.sleep(6)
     memory("signing in")
+    expect("sign-in: it's WebView2", webviews())
     shot("sign-in window", look(LOGIN)[1])
     app_log()
     stop(p)
