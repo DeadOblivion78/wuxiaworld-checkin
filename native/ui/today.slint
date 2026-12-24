@@ -75,7 +75,17 @@ export component RunButtons inherits HorizontalLayout {
     Btn { text: S.running ? "Running…" : "Run now"; kind: "primary"; enabled: !S.running; tip: "Read chapters for today's missions and redeem them"; clicked => { A.act("run", ""); } }
 }
 
+component GoalButtons inherits HorizontalLayout {
+    in property <string> value;
+    callback done();
+    spacing: 6px;
+    Btn { small: true; kind: "primary"; text: "Save"; clicked => { A.text("key-goal", "", root.value); root.done(); } }
+    Btn { small: true; text: S.goal-set ? "Remove" : "Cancel"; clicked => { if S.goal-set { A.text("key-goal", "", ""); } root.done(); } }
+}
+
 component Goal inherits VerticalLayout {
+    // In a card: the buttons go below the number.
+    in property <bool> narrow;
     property <bool> editing;
     spacing: 5px;
     if !root.editing : HorizontalLayout {
@@ -89,19 +99,25 @@ component Goal inherits VerticalLayout {
         }
     }
     if !root.editing && S.goal-set : Bar { share: S.goal-share; thick: 4px; fill: T.gold; }
-    if root.editing : HorizontalLayout {
+    if root.editing : VerticalLayout {
         spacing: 6px;
-        f := Field {
-            placeholder: "10000";
-            input-type: number;
-            height: 27px;
-            text: S.goal-value;
-            init => { self.select(); }
-            accepted(t) => { A.text("key-goal", "", t); root.editing = false; }
-            escaped => { root.editing = false; true }
+        HorizontalLayout {
+            spacing: 6px;
+            f := Field {
+                placeholder: "10000";
+                input-type: number;
+                height: 27px;
+                text: S.goal-value;
+                init => { self.select(); }
+                accepted(t) => { A.text("key-goal", "", t); root.editing = false; }
+                escaped => { root.editing = false; true }
+            }
+            if !root.narrow : GoalButtons { value: f.text; done => { root.editing = false; } }
         }
-        Btn { small: true; kind: "primary"; text: "Save"; clicked => { A.text("key-goal", "", f.text); root.editing = false; } }
-        Btn { small: true; text: S.goal-set ? "Remove" : "Cancel"; clicked => { if S.goal-set { A.text("key-goal", "", ""); } root.editing = false; } }
+        if root.narrow : HorizontalLayout {
+            alignment: start;
+            GoalButtons { value: f.text; done => { root.editing = false; } }
+        }
     }
 }
 
@@ -417,7 +433,7 @@ export component Tiles inherits HorizontalLayout {
                 }
             }
         }
-        Goal { }
+        Goal { narrow: true; }
     }
     Tile {
         horizontal-stretch: 1;
