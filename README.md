@@ -37,7 +37,8 @@ Download the latest installer from
    `https://www.wuxiaworld.com/novel/overgeared`) or slug, or use **Import from
    bookmarks** and switch on the ones you want. Stories are read top to bottom;
    use ↑ to reorder. Click the **star** on a novel to make it a favorite:
-   favorites are read first, and Shuffle only mixes the rest.
+   favorites are read first, and Shuffle only mixes the rest. Only a novel
+   with a free chapter left over from last time goes before them.
    - By default a story starts at its **Continue Reading** chapter. To pick
      the chapter yourself, paste a chapter link (for example
      `https://www.wuxiaworld.com/novel/overgeared/og-chapter-21`) into the add
@@ -72,6 +73,13 @@ Download the latest installer from
      so they are read only on the way to a locked one that can be opened now;
    - otherwise the story stops there and the popup shows when its next free
      chapter is due.
+   Once a run opens a novel, it uses **all the free chapters** that novel has
+   ready, because the site starts the next countdown only when none is left.
+   Novels already partly used go first. For the rest, the run picks novels in
+   reading order whose free chapters add up to the goal exactly, skipping one
+   that doesn't fit. When no mix fits, it goes past the goal by as little as
+   possible (11 instead of 10, for example). It never starts another novel once
+   the goal is reached.
 4. Redeems the 2, 5 and 10 chapter missions it finished.
 
 ### Fill the gaps
@@ -80,8 +88,8 @@ When a novel's chapter grid shows **gaps** (locked chapters with owned
 chapters after them), the free chapters go there instead: the app opens the
 **oldest locked chapter** straight from the grid, uses the novel's free
 unlock on it, reads it, and re-reads only that chapter's group to confirm it
-now shows Owned. Then it moves to the next oldest gap while free chapters are
-ready and the missions still need chapters. Only chapters it unlocks this way
+now shows Owned. Then it moves to the next oldest gap until the novel's free
+chapters are used up. Only chapters it unlocks this way
 count; owned chapters between the gaps aren't opened. Once a novel has no
 gaps left it goes back to reading on from where you are.
 

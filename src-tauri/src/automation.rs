@@ -156,17 +156,26 @@ pub(crate) fn shuffle<T>(v: &mut [T], seed: u64) {
     }
 }
 
-/// Shuffle for a run: the favorites stay first, in list order, and only the
-/// rest is mixed. Returns the note for Activity, or None with nothing to mix.
+/// Shuffle for a run: partly used novels, then the favorites, stay first in
+/// list order (`stories` starts with them), and only the rest is mixed.
+/// Returns the note for Activity, or None with nothing to mix.
 pub(crate) fn shuffle_stories(stories: &mut [Story]) -> Option<String> {
-    let favorites = stories.iter().take_while(|s| s.favorite).count();
-    let rest = &mut stories[favorites..];
+    let front = stories.iter().take_while(|s| s.partly_used() || s.favorite).count();
+    let partly = stories.iter().any(|s| s.partly_used());
+    let favorites = stories[..front].iter().any(|s| s.favorite && !s.partly_used());
+    let rest = &mut stories[front..];
     if rest.len() < 2 {
         return None;
     }
     shuffle(rest, random_seed());
     let order: Vec<String> = stories.iter().map(|s| s.title_or_slug()).collect();
-    Some(format!("Shuffle on{}: this run's order is {}", if favorites > 0 { ", favorites first" } else { "" }, order.join(", ")))
+    let first = match (partly, favorites) {
+        (true, true) => ", partly used novels and favorites first",
+        (true, false) => ", partly used novels first",
+        (false, true) => ", favorites first",
+        (false, false) => "",
+    };
+    Some(format!("Shuffle on{first}: this run's order is {}", order.join(", ")))
 }
 
 /// Whether a story fills its gaps this run: the global switch is on, the
@@ -536,6 +545,19 @@ impl Run<'_> {
         }
     }
 
+    /// After a free unlock: whether this period still has a free chapter. The
+    /// run uses them all before it leaves a novel, even past its goal.
+    fn free_left(&self, slug: &str) -> bool {
+        self.story_now(slug).is_some_and(|s| {
+            s.free_used_now(now_ms()).is_some_and(|(n, _)| n < s.free_per_period.unwrap_or(1)) && !s.auto_unlock_on
+        })
+    }
+
+    /// Whether the chapter after `url` is locked in the saved chapter list.
+    fn next_is_locked(&self, slug: &str, url: &str) -> bool {
+        chapters::load(self.app, slug).and_then(|m| chapters::status_after(&m, url)).as_deref() == Some("l")
+    }
+
     /// Read up to `need` chapters of one story, in order, moving with the
     /// chapter page's Next arrow. When it reaches a locked chapter and no free
     /// chapter is ready, it steps back to the owned chapter just before it and
@@ -580,6 +602,7 @@ impl Run<'_> {
         // them locked), and whether the last one came from try_free.
         let mut freed_here = 0u32;
         let mut just_freed = false;
+        let mut unlocked_here = false;
         let mut last_owned: Option<(String, String)> = None;
         let mut ch = self.chapter(&slug, &url).await?;
         let mut steps = 0;
@@ -619,6 +642,7 @@ impl Run<'_> {
                 let by_timer = counted
                     && !just_freed
                     && chapters::load(self.app, &slug).and_then(|m| chapters::status_of(&m, &u)).as_deref() == Some("l");
+                unlocked_here |= by_timer || just_freed;
                 just_freed = false;
                 if counted {
                     // Give the site a moment on the chapter, then move on.
@@ -646,7 +670,8 @@ impl Run<'_> {
                     s.note = None;
                 });
                 last_owned = Some((u, title));
-                if read >= need {
+                let u = &last_owned.as_ref().unwrap().0;
+                if read >= need && !(unlocked_here && self.free_left(&slug) && self.next_is_locked(&slug, u)) {
                     break;
                 }
                 match self.step(&slug, &ch, true).await? {
@@ -853,7 +878,7 @@ impl Run<'_> {
         // A free unlock can only be used once per countdown, so a handful of
         // tries covers every case without any chance of a loop.
         for _ in 0..(need.min(4) + 2) {
-            if done >= need {
+            if done >= need && !self.free_left(&slug) {
                 break;
             }
             let Some(map) = chapters::load(self.app, &slug) else { break };
@@ -1152,6 +1177,9 @@ async fn run_inner(run: &mut Run<'_>, mode: Mode) -> Outcome {
     // Shuffle: a fresh random novel order for this run, so reading and free
     // chapters are spread over the list instead of always starting at the top.
     let mut stories = stories;
+    // Novels with a free chapter left over from last time come first: their
+    // countdown starts again only once it's used.
+    stories.sort_by_key(|s| !s.partly_used());
     if state::snapshot(app)["settings"]["shuffle"] == true && mode == Mode::Full {
         if let Some(note) = shuffle_stories(&mut stories) {
             run.log(note);
@@ -1602,6 +1630,12 @@ mod tests {
             let note = shuffle_stories(&mut v).unwrap();
             assert_eq!((v[0].slug.as_str(), v[1].slug.as_str(), v.len()), ("n0", "n1", 8));
             assert!(note.starts_with("Shuffle on, favorites first"));
+            // A partly used novel, sorted to the front, stays there too.
+            let mut v: Vec<Story> = (0..8).map(story).collect();
+            v.insert(0, Story { slug: "p".into(), free_ready: true, free_available: Some(1), free_per_period: Some(4), ..Default::default() });
+            let note = shuffle_stories(&mut v).unwrap();
+            assert_eq!((v[0].slug.as_str(), v[1].slug.as_str(), v[2].slug.as_str()), ("p", "n0", "n1"));
+            assert!(note.starts_with("Shuffle on, partly used novels and favorites first"));
         }
         // One other novel, or none: nothing to mix.
         assert!(shuffle_stories(&mut (0..3).map(story).collect::<Vec<_>>()).is_none());

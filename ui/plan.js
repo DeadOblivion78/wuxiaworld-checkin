@@ -1,5 +1,6 @@
 // The 2 / 5 / 10 picker and the line beside Run now that says what a run
-// would do. It follows the reading rules in src-tauri/src/direct.rs, using
+// would do. It follows the reading rules in src-tauri/src/direct.rs and the
+// choice of novels in src-tauri/src/plan.rs (change them together), using
 // the data from the last refresh, so it's an estimate: the run itself asks
 // the site again before it opens anything.
 // No DOM at load time, so e2e/run-plan.mjs can test it in Node.
@@ -19,6 +20,28 @@ function freeNowCount(s, now) {
   if (s.autoUnlockOn) return 0;
   if (s.freeReady) return s.freeAvailable || s.freePerPeriod || 1;
   return s.freeAtMs && s.freeAtMs <= now ? s.freePerPeriod || 1 : 0;
+}
+
+// Some of this period's free chapters are used and some are left (same as
+// Story::partly_used). The next countdown waits for the leftover.
+const partlyUsed = (s) => !!s.freeReady && s.freeAvailable > 0 && s.freeAvailable < s.freePerPeriod;
+
+// Which novels to use up for `need` chapters: the first ones that add up to it
+// exactly, or else to as little over it as possible (fit in plan.rs).
+function fit(caps, need) {
+  if (need <= 0) return [];
+  const all = caps.map((_, i) => i).filter((i) => caps[i] > 0);
+  if (caps.reduce((a, b) => a + b, 0) <= need) return all;
+  // can[i]: every total some of the novels from i on add up to.
+  const can = [];
+  can[caps.length] = new Set([0]);
+  for (let i = caps.length - 1; i >= 0; i--) can[i] = new Set([...can[i + 1]].flatMap((t) => [t, t + caps[i]]));
+  let left = Math.min(...[...can[0]].filter((t) => t >= need));
+  return all.filter((i) => {
+    if (!can[i + 1].has(left - caps[i])) return false;
+    left -= caps[i];
+    return true;
+  });
 }
 
 // Reading on from the current chapter. Only a locked chapter opened with a
@@ -64,24 +87,24 @@ function runPlan(snap, now) {
   p.none = !on.length;
   p.unknown = on.filter((s) => s.upcoming == null && !s.complete).length;
   const fill = se.fillGaps !== false;
-  const each = on.map((s) => novelPlan(s, need, now, fill));
-  const all = each.reduce((a, b) => a + b, 0);
-  // The snapshot lists favorites first. Shuffle leaves them there.
-  const favs = on.filter((s) => s.favorite).length;
-  p.fromFavorites = each.slice(0, favs).reduce((a, b) => a + b, 0);
-  let left = need;
-  for (const s of on) {
-    const n = novelPlan(s, left, now, fill);
-    if (!n) continue;
-    left -= n;
-    p.unlocked += n;
-    p.novels.push({ title: s.title || s.slug, unlocked: n });
-  }
-  p.can = need - left;
-  p.reach = progress + p.can;
-  // Shuffled, and more to read than needed: which novels it takes is chance.
-  p.exact = !(se.shuffle && on.length - favs > 1 && all > need && p.fromFavorites < need);
-  if (left > 0) {
+  // Every novel the run opens is used up, so its countdown starts again.
+  // Partly used novels come first; the snapshot lists favorites next.
+  const can = on.map((s) => ({ s, n: novelPlan(s, Infinity, now, fill) })).filter((x) => x.n > 0);
+  const pick = (list, want) => fit(list.map((x) => x.n), want).map((i) => list[i]);
+  const sum = (list) => list.reduce((a, x) => a + x.n, 0);
+  const started = pick(can.filter((x) => partlyUsed(x.s)), need);
+  const fresh = can.filter((x) => !partlyUsed(x.s));
+  const picked = pick(fresh, need - sum(started));
+  p.fromStarted = sum(started);
+  p.fromFavorites = sum(picked.filter((x) => x.s.favorite));
+  p.novels = [...started, ...picked].map(({ s, n }) => ({ title: s.title || s.slug, unlocked: n, leftOver: partlyUsed(s) }));
+  p.unlocked = p.fromStarted + sum(picked);
+  p.reach = Math.min(goal, progress + p.unlocked);
+  // Shuffled, and only some of the other novels are needed: which ones it
+  // takes is chance.
+  const others = picked.filter((x) => !x.s.favorite).length;
+  p.exact = !(se.shuffle && others > 0 && others < fresh.filter((x) => !x.s.favorite).length);
+  if (p.unlocked < need) {
     const t = on
       .filter((s) => !s.complete && !s.autoUnlockOn && !freeNowCount(s, now) && s.freeAtMs > now && !(fill && s.fillGaps !== false && s.gapPaused))
       .map((s) => s.freeAtMs);
@@ -94,6 +117,11 @@ function runPlan(snap, now) {
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const parts = (x) => (x.unlocked ? [plural(x.unlocked, 'free unlock')] : []);
 
+const shuffled = (p) => {
+  const first = [p.fromStarted && `${p.fromStarted} left over from last time`, p.fromFavorites && `${p.fromFavorites} from favorites`].filter(Boolean);
+  return first.length ? [...first, 'the rest picked by Shuffle'] : ['novels picked by Shuffle'];
+};
+
 // The line itself: { text, title, kind } where kind is ok, short or done.
 function planText(snap, now, fmtTime) {
   const st = snap.status;
@@ -102,12 +130,13 @@ function planText(snap, now, fmtTime) {
   if (p.done) return { text: 'All missions done. Nothing to read until the reset.', title: '', kind: 'done' };
   if (p.progress >= p.goal) return { text: p.goal < Math.max(...missionTargets(st)) ? `Already at ${p.progress} today. Pick a higher number to read more.` : 'All chapters read for today. The rewards are redeemed on the next check.', title: '', kind: 'done' };
   if (p.none) return { text: 'No novels are switched on.', title: '', kind: 'short' };
-  const bits = [p.progress && `${p.progress} read`, ...(p.exact ? parts(p) : [p.fromFavorites ? `${p.fromFavorites} from favorites, the rest picked by Shuffle` : 'novels picked by Shuffle'])].filter(Boolean);
+  const bits = [p.progress && `${p.progress} read`, ...(p.exact ? parts(p) : shuffled(p))].filter(Boolean);
   let text = `${p.reach} of ${p.goal} possible${bits.length ? `: ${bits.join(', ')}` : ''}`;
   if (p.reach < p.goal && p.next != null) text += ` · next free ${p.nextToday ? fmtTime(p.next) : 'after the reset'}`;
   if (p.reach < p.goal && p.unknown) text += ` · ${plural(p.unknown, 'novel')} not read yet, click Refresh`;
   const title = [
-    ...(p.exact ? p.novels.map((n) => `${n.title}: ${parts(n).join(', ')}`) : ['Shuffle is on and there is more to read than needed, so the novels differ each run.']),
+    ...(p.exact ? p.novels.map((n) => `${n.title}: ${parts(n).join(', ')}${n.leftOver ? ' (left over from last time)' : ''}`) : ['Shuffle is on and there is more to read than needed, so the novels differ each run.']),
+    "Each novel's free chapters are all used, so its countdown starts again. That can go slightly past the goal.",
     'Only chapters opened with a free unlock count toward the missions.',
     'Estimated from the last refresh. The run checks each novel again.',
   ].join('\n');
@@ -122,7 +151,7 @@ function renderPlan(snap, now, fmtTime) {
     const key = targets.join();
     if (el.dataset.key !== key) {
       el.dataset.key = key;
-      el.innerHTML = targets.map((t) => `<button type="button" data-n="${t}" title="Run now stops at ${t} chapters today">${t}</button>`).join('');
+      el.innerHTML = targets.map((t) => `<button type="button" data-n="${t}" title="Run now stops once ${t} chapters are read today, after using up the last novel's free chapters">${t}</button>`).join('');
     }
     for (const b of el.children) {
       const on = +b.dataset.n === goal;

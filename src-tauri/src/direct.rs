@@ -33,7 +33,12 @@ use tauri::Manager;
 use std::time::Duration;
 use tauri::AppHandle;
 
-const API: &str = "https://api2.wuxiaworld.com";
+/// The API's address. Debug builds can point at e2e/mock-api.mjs with `WW_API`,
+/// which needs no login; release builds always use the real one.
+fn mock_api() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("WW_API").ok() } else { None }
+}
+static API: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| mock_api().unwrap_or_else(|| "https://api2.wuxiaworld.com".into()));
 const SVC: &str = "wuxiaworld.api.v2";
 
 /// The only requests this module can send. All read-only except GetChapter,
@@ -266,7 +271,7 @@ impl Api {
         if !ALLOWED.contains(&method) {
             return Err(format!("{method} is not an allowed request"));
         }
-        let url = format!("{API}/{SVC}.{method}");
+        let url = format!("{}/{SVC}.{method}", *API);
         let site = bridge::SITE.as_str();
         let mut req_b = self.agent.post(&url);
         if !self.token.is_empty() {
@@ -533,6 +538,9 @@ static TOKEN: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(No
 
 /// Callers hold the reader lock (WORKER_LOCK): the hand-off opens the window.
 async fn access_token(app: &AppHandle) -> Result<String, String> {
+    if mock_api().is_some() {
+        return Ok("mock".into());
+    }
     let now = now_ms();
     if let Some((t, exp)) = TOKEN.lock().unwrap().clone() {
         if exp > now + 10 * 60_000 {
@@ -572,9 +580,9 @@ pub fn forget_login() {
 static PAUSED_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Window-free mode is on (Settings, on by default). Off against the e2e
-/// mock site, which has no API.
+/// mock site, unless the mock API runs too.
 pub fn enabled(app: &AppHandle) -> bool {
-    bridge::SITE.as_str() == "https://www.wuxiaworld.com"
+    (bridge::SITE.as_str() == "https://www.wuxiaworld.com" || mock_api().is_some())
         && state::snapshot(app)["settings"]["directMode"] != false
         && PAUSED_UNTIL.load(std::sync::atomic::Ordering::SeqCst) <= now_ms()
 }
@@ -754,9 +762,6 @@ fn oldest_gap(list: &[ChapterRow], explicit: bool) -> Option<usize> {
     (explicit || last_owned.is_some_and(|o| o > k)).then_some(k)
 }
 
-/// Already-open chapters one run reads in a story to reach a locked one.
-const PASS_LIMIT: u32 = 10;
-
 /// What to do at chapter `j` of a story that reads in order.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Step {
@@ -782,6 +787,13 @@ fn next_step(list: &[ChapterRow], j: usize, ready: bool) -> Step {
 /// Whether the API says the novel's free chapter can be used right now.
 fn timer_ready(t: Option<&FreeTimer>) -> bool {
     t.is_some_and(|t| t.wait_completed && t.unlocks_left > 0)
+}
+
+/// The most chapters to unlock in one visit to a novel: every free chapter it
+/// has ready, since its countdown starts again only once they're all used. At
+/// least 1, so a novel with none ready still gets its place and note updated.
+fn all_free(t: Option<&FreeTimer>) -> u32 {
+    t.map_or(1, |t| t.unlocks_left.clamp(1, 20) as u32)
 }
 
 /// The full run without a window. Errors send the caller back to the window,
@@ -986,6 +998,10 @@ impl Reader<'_> {
         let progress = |m: &[MissionRow]| m.iter().map(|m| m.count).max().unwrap_or(0) as u32;
         let all_redeemed = |m: &[MissionRow]| !m.is_empty() && m.iter().all(|m| m.redeemed);
 
+        if !all_redeemed(&missions) && progress(&missions) < goal {
+            state::set_phase(app, Some("Checking free chapters"));
+            self.check_timers()?;
+        }
         let snap = state::snapshot(app);
         let mut stories: Vec<state::Story> = serde_json::from_value::<Vec<state::Story>>(snap["stories"].clone())
             .unwrap_or_default()
@@ -993,13 +1009,15 @@ impl Reader<'_> {
             .filter(|s| s.enabled)
             .collect();
         let fill_gaps = snap["settings"]["fillGaps"] != false;
+        // Novels with a free chapter left over from last time come first:
+        // their countdown starts again only once it's used.
+        stories.sort_by_key(|s| !s.partly_used());
         if snap["settings"]["shuffle"] == true {
             if let Some(note) = crate::automation::shuffle_stories(&mut stories) {
                 self.log(note);
             }
         }
         let mut total_read = 0;
-        let mut touched: Vec<String> = Vec::new();
         if all_redeemed(&missions) {
             self.log("Missions already redeemed for today; no chapters read and free chapters saved until the reset");
         } else if progress(&missions) >= goal {
@@ -1012,19 +1030,28 @@ impl Reader<'_> {
                 }
                 let mut need = goal - p;
                 let mut read_round = 0;
-                for st in stories.iter() {
-                    if need == 0 {
-                        break;
+                let mut left: Vec<String> = stories.iter().map(|s| s.slug.clone()).collect();
+                let mut told = false;
+                while need > 0 {
+                    // Chosen again after every novel, in case one had fewer
+                    // free chapters than expected.
+                    let now: Vec<state::Story> = left.iter().filter_map(|s| self.story_now(s)).filter(|s| s.enabled).collect();
+                    let picks = crate::plan::choose(&now, need, now_ms(), fill_gaps);
+                    if !told && !picks.is_empty() {
+                        told = true;
+                        let list: Vec<String> = picks
+                            .iter()
+                            .map(|&i| {
+                                let s = &now[i];
+                                let n = crate::plan::capacity(s, now_ms(), fill_gaps);
+                                format!("{} ({n}{})", s.title_or_slug(), if s.partly_used() { " left over" } else { "" })
+                            })
+                            .collect();
+                        self.log(format!("Using up the free chapters of {}", list.join(", ")));
                     }
-                    let fresh: Option<state::Story> = {
-                        let s = app.state::<state::AppState>();
-                        let d = s.data.lock().unwrap();
-                        d.stories.iter().find(|f| f.slug == st.slug).cloned()
-                    };
-                    let Some(st) = fresh else { continue };
-                    if !st.enabled {
-                        continue;
-                    }
+                    // Nothing known to be ready: ask the others one by one.
+                    let Some(st) = now.get(picks.first().copied().unwrap_or(0)).cloned() else { break };
+                    left.retain(|s| *s != st.slug);
                     let map = crate::chapters::load(app, &st.slug);
                     if map.as_ref().is_some_and(|m| crate::chapters::gaps(m).complete) {
                         if !st.complete {
@@ -1039,15 +1066,24 @@ impl Reader<'_> {
                     let gaps = crate::automation::gap_mode(fill_gaps, &st, map.as_ref());
                     let n = if gaps {
                         state::set_phase(app, Some(&format!("Filling gaps in {}", st.title_or_slug())));
-                        self.fill_gaps(&st, need, keys0, &karma0)?
+                        let mut n = self.fill_gaps(&st, keys0, &karma0)?;
+                        // The last gap is filled and a free chapter is left:
+                        // use it on the next chapter from the story's place.
+                        if let Some(st) = self.story_now(&st.slug).filter(|s| n > 0 && s.free_ready && s.gap_paused.is_none()) {
+                            let map = crate::chapters::load(app, &st.slug);
+                            if !crate::automation::gap_mode(fill_gaps, &st, map.as_ref()) {
+                                n += self.read_story(&st, keys0, &karma0)?;
+                            }
+                        }
+                        n
                     } else {
                         state::set_phase(app, Some(&format!("Reading {}", st.title_or_slug())));
-                        self.read_story(&st, need, keys0, &karma0)?
+                        self.read_story(&st, keys0, &karma0)?
                     };
                     if n == 0 {
                         continue;
                     }
-                    touched.push(st.slug.clone());
+                    crate::chapters::resummarize(app, &st.slug);
                     read_round += n;
                     need = need.saturating_sub(n);
                     // Check the missions right away and redeem what's done.
@@ -1079,9 +1115,6 @@ impl Reader<'_> {
         let keys1 = self.guard(keys0, &karma0, "this run")?;
         show_missions(app, &missions, keys1);
         show_rewards(app, &self.api);
-        for slug in &touched {
-            crate::chapters::resummarize(app, slug);
-        }
         let total = missions.iter().map(|m| m.required).max().unwrap_or(goal as u64);
         Ok(format!(
             "{} · {}/{total} chapters{}{}{}{} · without a window",
@@ -1094,16 +1127,44 @@ impl Reader<'_> {
         ))
     }
 
-    /// Open up to `need` locked chapters of one story with its free unlocks,
-    /// in order from its place. Only those count toward the missions, so
-    /// chapters that are already open (owned, or free for everyone) are read
-    /// only on the way to a locked one that can be opened now. At a locked
-    /// chapter with no free chapter ready, it waits on the owned chapter just
-    /// before it, as the reader window does. Returns how many it unlocked.
-    fn read_story(&mut self, st: &state::Story, need: u32, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
+    /// The story as it is right now.
+    fn story_now(&self, slug: &str) -> Option<state::Story> {
+        let s = self.app.state::<state::AppState>();
+        let d = s.data.lock().unwrap();
+        d.stories.iter().find(|s| s.slug == slug).cloned()
+    }
+
+    /// Ask every switched-on novel's free timer, so the run chooses novels by
+    /// what is ready now and not by the last refresh. One that can't be read
+    /// keeps what was last seen; its turn in the run asks again.
+    fn check_timers(&self) -> Result<(), Stop> {
+        let slugs: Vec<String> = {
+            let s = self.app.state::<state::AppState>();
+            let d = s.data.lock().unwrap();
+            d.stories.iter().filter(|s| s.enabled && !s.complete).map(|s| s.slug.clone()).collect()
+        };
+        run_pool(slugs.len(), SCAN_WORKERS, SCAN_SLOW, |i| {
+            let (_, title, timer) = self.api.novel(&slugs[i])?;
+            // Without a time, the countdown hasn't started yet (see scan_story).
+            if timer.as_ref().is_some_and(|t| t.time_left_secs.is_some()) {
+                self.apply_timer(&slugs[i], &title, timer.as_ref());
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Use up one story's free unlocks on its next locked chapters, in order
+    /// from its place. Only those count toward the missions, so chapters that
+    /// are already open (owned, or free for everyone) are read only on the way
+    /// to a locked one that can be opened now. At a locked chapter with no
+    /// free chapter ready, it waits on the owned chapter just before it, as
+    /// the reader window does. Returns how many it unlocked.
+    fn read_story(&mut self, st: &state::Story, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
         let (slug, name) = (st.slug.clone(), st.title_or_slug());
         let (id, title, timer) = self.api.novel(&slug)?;
         self.apply_timer(&slug, &title, timer.as_ref());
+        let need = all_free(timer.as_ref());
         let mut list = self.api.chapter_list(id)?;
         let Some(cur) = st.chapter_url.as_deref().and_then(chapter_slug) else {
             self.warn(format!("{name}: no current chapter yet; Refresh finds where to continue"));
@@ -1135,7 +1196,7 @@ impl Reader<'_> {
                     break;
                 }
                 Step::Stay => break,
-                Step::Pass if passed >= PASS_LIMIT => {
+                Step::Pass if passed >= crate::plan::PASS_LIMIT => {
                     self.log(format!("{name}: more open chapters to go before the next locked one; the next run reads on"));
                     break;
                 }
@@ -1230,7 +1291,7 @@ impl Reader<'_> {
     /// Fill the gaps: open the novel's oldest locked chapter with its free
     /// chapter, while the API says one is ready, and confirm in a fresh
     /// chapter list that it's now owned. The story's own place stays.
-    fn fill_gaps(&mut self, st: &state::Story, need: u32, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
+    fn fill_gaps(&mut self, st: &state::Story, keys0: i64, karma0: &[(u64, i64)]) -> Result<u32, Stop> {
         let (slug, name) = (st.slug.clone(), st.title_or_slug());
         if self.auto_unlock || st.auto_unlock_on {
             return Ok(0);
@@ -1238,12 +1299,10 @@ impl Reader<'_> {
         let (id, title, timer) = self.api.novel(&slug)?;
         self.apply_timer(&slug, &title, timer.as_ref());
         let mut list = self.api.chapter_list(id)?;
+        let need = all_free(timer.as_ref());
         let mut done = 0u32;
         let mut ready = timer_ready(timer.as_ref());
-        for _ in 0..(need.min(4) + 2) {
-            if done >= need {
-                break;
-            }
+        for _ in 0..need {
             let Some(k) = oldest_gap(&list, st.fill_gaps == Some(true)) else { break };
             let c = list[k].clone();
             if done > 0 {

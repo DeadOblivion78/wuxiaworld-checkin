@@ -607,6 +607,57 @@ require("http").get("http://127.0.0.1:4599/__state", (r) => { let b=""; r.on("da
 }); });
 ' "$DATA/state.json"
 
+# Runs 15 and 16: runs without a window, against the mock API. Every novel a
+# run opens must have no free chapter left at the end.
+# 15: Myriad has 1 of its 4 free chapters left, so it goes first. Then novels
+# that add up to 10 exactly: Big (4) doesn't fit and stays whole, as does
+# Realm. Gaps fills its one gap and uses the other free chapter reading on.
+# 16: two novels with 4 each and a goal of 5: the run finishes the second one
+# and stops at 8.
+api_run() { # number, novels, settings, expected unlocks per novel, count, redeemed
+  kill $APP $MOCK 2>/dev/null || true; pkill -f target/debug/wuxiaworld-checkin || true; sleep 1
+  rm -rf "$DATA" && mkdir -p "$DATA"
+  NOVELS="$2" node -e '
+    const novels = JSON.parse(process.env.NOVELS).map((n) => ({ slug: n.slug, enabled: true, favorite: !!n.favorite }));
+    console.log(JSON.stringify({ settings: { intervalValue: 1, intervalUnit: "hours", dwellSeconds: 1, notifications: false, ...JSON.parse(process.argv[1]) }, stories: novels }));
+  ' "$3" > "$DATA/state.json"
+  NOVELS="$2" node e2e/mock-api.mjs > "/tmp/ww-mock$1.log" 2>&1 & MOCK=$!
+  NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 WW_RUN_NOW=1 WW_API=http://127.0.0.1:4598 WW_SITE=http://127.0.0.1:4599 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+    ./src-tauri/target/debug/wuxiaworld-checkin > "/tmp/ww-app$1.log" 2>&1 & APP=$!
+  for _ in $(seq "$WAIT"); do
+    sleep 1
+    grep -q '"lastResult": "Checked in' "$DATA/state.json" 2>/dev/null && break
+  done
+  node -e '
+const [file, n, unlocks, count, redeemed] = process.argv.slice(1);
+const d = require(file);
+require("http").get("http://127.0.0.1:4598/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
+  const s = JSON.parse(b); const fail = [];
+  if (s.events.some((e) => e.startsWith("!!!"))) fail.push("a request it must never send");
+  const got = s.events.filter((e) => e.startsWith("unlock ")).map((e) => e.slice(7)).join(", ");
+  if (got !== unlocks) fail.push(`unlocked ${got} instead of ${unlocks}`);
+  if (s.count !== +count) fail.push(`count ${s.count} instead of ${count}`);
+  if (Object.keys(s.redeemed).join() !== redeemed) fail.push(`redeemed ${Object.keys(s.redeemed)}`);
+  for (const x of s.novels) if (x.left && got.includes(`${x.slug} `)) fail.push(`${x.slug} still has ${x.left} free`);
+  if (!/without a window/.test(d.status.lastResult || "")) fail.push(`app result: ${d.status.lastResult}`);
+  if (!d.status.log.some((l) => /^Using up the free chapters of /.test(l.msg))) fail.push("no line with the chosen novels");
+  console.log("app (api):", d.status.lastResult, "|", d.status.log.filter((l) => /^Using up/.test(l.msg)).map((l) => l.msg).join(" | "));
+  if (fail.length) { console.error("FAIL:", fail.join("; ")); process.exit(1); }
+  console.log(`PASS (free chapters used up, run ${n})`);
+}); });
+' "$DATA/state.json" "$1" "$4" "$5" "$6"
+}
+api_run 15 '[
+  {"slug":"star","left":2,"per":2,"states":"ffllllllllll"},{"slug":"lich","left":2,"per":2,"states":"ffoollllllll"},
+  {"slug":"myriad","left":1,"per":4,"states":"ffooollllllll"},{"slug":"gaps","left":2,"per":2,"states":"ffolollllll","at":5},
+  {"slug":"big","left":4,"per":4,"states":"ffllllllllll"},{"slug":"alchemist","left":2,"per":2,"states":"ffllllllllll"},
+  {"slug":"one","left":1,"per":1,"states":"ffllllllllll"},{"slug":"realm","left":2,"per":2,"states":"ffllllllllll"}]' '{}' \
+  'myriad 6, star 3, star 4, lich 5, lich 6, gaps 4, gaps 6, alchemist 3, alchemist 4, one 3' 10 2,5,10
+api_run 16 '[
+  {"slug":"one-big","left":4,"per":4,"states":"ffllllllllll"},{"slug":"two-big","left":4,"per":4,"states":"ffllllllllll"},
+  {"slug":"three-big","left":4,"per":4,"states":"ffllllllllll"}]' '{"readUpTo":5}' \
+  'one-big 3, one-big 4, one-big 5, one-big 6, two-big 3, two-big 4, two-big 5, two-big 6' 8 2,5
+
 # Run 12: the one check right after the daily reset. "Check every" is an
 # hour, so only the reset can wake the app: it must open the rewards page
 # once, about 90 s after the reset, raise the red mark, and not check again.

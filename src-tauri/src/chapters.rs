@@ -387,6 +387,14 @@ pub fn status_of(map: &ChapterMap, url: &str) -> Option<String> {
     map.groups.iter().find_map(|g| status_in(&g.chapters, &path))
 }
 
+/// The state of the chapter after `url` in the stored map.
+pub fn status_after(map: &ChapterMap, url: &str) -> Option<String> {
+    let path = path_of(url);
+    let mut all = map.groups.iter().flat_map(|g| &g.chapters);
+    all.find(|e| e.p.trim_end_matches('/') == path)?;
+    all.next().map(|e| e.s.clone())
+}
+
 /// The app just read this chapter, so it's owned now: the map says so until
 /// the next read of its group. Without this, a chapter the free timer opened
 /// on the way to the current one stayed "locked" and showed up as a gap.
