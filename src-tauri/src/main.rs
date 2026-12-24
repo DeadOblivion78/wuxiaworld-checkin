@@ -8,6 +8,7 @@ mod crash;
 mod creds;
 mod direct;
 mod engine;
+mod plan;
 mod state;
 mod tray;
 mod tray_art;

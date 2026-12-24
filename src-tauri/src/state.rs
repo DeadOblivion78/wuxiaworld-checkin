@@ -424,6 +424,12 @@ impl Story {
         }
     }
 
+    /// Some of this period's free chapters are used and some are left. The
+    /// site starts the next countdown only once they're all used.
+    pub fn partly_used(&self) -> bool {
+        self.free_ready && self.free_available.zip(self.free_per_period).is_some_and(|(left, per)| left > 0 && left < per)
+    }
+
     /// Free chapters this story can use now: counted only for enabled stories
     /// without Auto Unlock, and including timers that have run out since the
     /// last look.

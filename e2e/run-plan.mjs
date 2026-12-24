@@ -18,10 +18,11 @@ const owned = (n) => ({ upcoming: 'o'.repeat(n) + 'l'.repeat(10 - n) });
 const free = (n) => ({ freeReady: true, freeAvailable: n, freePerPeriod: n });
 
 const cases = [
-  // The pick decides where it stops, counting what's read today.
+  // The pick decides where it stops, counting what's read today. The novel
+  // it's in is still used up.
   [[[{ ...owned(0), ...free(10) }]], '10 of 10 possible: 10 free unlocks'],
-  [[[{ ...owned(0), ...free(10) }], { pick: 5 }], '5 of 5 possible: 5 free unlocks'],
-  [[[{ ...owned(0), ...free(10) }], { done: 5 }], '10 of 10 possible: 5 read, 5 free unlocks'],
+  [[[{ ...owned(0), ...free(10) }], { pick: 5 }], '5 of 5 possible: 10 free unlocks'],
+  [[[{ ...owned(0), ...free(10) }], { done: 5 }], '10 of 10 possible: 5 read, 10 free unlocks'],
   // Open chapters don't count. They are only read on the way to a lock.
   [[[{ ...owned(6), ...free(4) }]], '4 of 10 possible: 4 free unlocks'],
   [[[owned(6)]], '0 of 10 possible'],
@@ -56,23 +57,40 @@ const cases = [
   [[[{ ...owned(0), freeAtMs: 900, freePerPeriod: 2 }]], '2 of 10 possible: 2 free unlocks'],
   [[[{ upcoming: undefined }]], '0 of 10 possible · 1 novel not read yet, click Refresh'],
   // Shuffle: the novels are only known when everything gets read anyway.
-  [[[{ ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: novels picked by Shuffle'],
+  [[[{ ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: 12 free unlocks'],
+  [[[{ ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: novels picked by Shuffle'],
   [[[{ ...owned(0), ...free(6) }, { ...owned(0), ...free(2) }], { se: { shuffle: true } }], '8 of 10 possible: 8 free unlocks'],
   // Favorites come first and aren't shuffled.
   [[[{ favorite: true, ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: 6 from favorites, the rest picked by Shuffle'],
   [[[{ favorite: true, ...owned(0), ...free(10) }, { ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: 10 free unlocks'],
-  [[[{ favorite: true, ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: 10 free unlocks'],
+  [[[{ favorite: true, ...owned(0), ...free(6) }, { ...owned(0), ...free(6) }], { se: { shuffle: true } }], '10 of 10 possible: 12 free unlocks'],
+  // Past the goal when it takes that to use a novel up.
+  [[[{ ...owned(0), ...free(4) }, { ...owned(0), ...free(4) }, { ...owned(0), ...free(4) }]], '10 of 10 possible: 12 free unlocks'],
+  // A partly used novel goes before the favorites.
+  [[[{ favorite: true, ...owned(0), ...free(2) }, { ...owned(0), ...free(1), freePerPeriod: 4 }, ...Array(5).fill({ ...owned(0), ...free(2) })], { se: { shuffle: true } }], '10 of 10 possible: 1 left over from last time, 2 from favorites, the rest picked by Shuffle'],
   // Nothing while running or signed out.
   [[[owned(6)], { st: { running: true } }], ''],
   [[[owned(6)], { st: { loggedIn: false } }], ''],
 ];
 for (const [args, want] of cases) assert.equal(text(...args), want);
 
-// List order: the first novels are used up first, never past the goal.
-const p = runPlan(snap([4, 9, 9].map((n) => ({ ...owned(0), ...free(n) }))), now);
-assert.deepEqual(p.novels.map((n) => n.unlocked), [4, 6]);
+// Every novel is used up: the first ones that add up to the goal, or to as
+// little over it as possible. Partly used novels go first. The same cases are
+// in src-tauri/src/plan.rs.
+const picks = (list, pick = 10) =>
+  runPlan(snap(list.map(([left, per]) => ({ ...owned(0), ...free(left), freePerPeriod: per })), { pick }), now).novels.map((n) => +n.title.slice(1));
+const fits = [
+  [[[2, 2], [2, 2], [2, 2], [1, 4], [2, 2], [2, 2], [2, 2]], 10, [3, 0, 1, 2, 4, 5]],
+  [[[2, 2], [2, 2], [2, 2], [1, 4], [2, 2], [2, 2], [1, 1]], 10, [3, 0, 1, 2, 4, 6]],
+  [[[2, 2], [1, 2], [1, 4]], 2, [1, 2]],
+  [[[2, 2], [2, 2], [2, 2], [2, 2], [4, 4], [2, 2]], 10, [0, 1, 2, 3, 5]],
+  [[[4, 4], [4, 4], [4, 4], [2, 2]], 10, [0, 1, 3]],
+  [[[4, 4], [4, 4], [4, 4]], 10, [0, 1, 2]],
+  [[[4, 4], [3, 3]], 2, [1]],
+];
+for (const [list, pick, want] of fits) assert.deepEqual(picks(list, pick), want);
 // Settings saved before the picker, and odd values.
 assert.equal(runGoal({ settings: {}, status: {} }), 10);
 assert.equal(runGoal({ settings: { readUpTo: 3 }, status: {} }), 5);
 assert.equal(runGoal({ settings: { readUpTo: 99 }, status: {} }), 10);
-console.log(`PASS (run preview, ${cases.length + 4} checks)`);
+console.log(`PASS (run preview, ${cases.length + fits.length + 3} checks)`);
