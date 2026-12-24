@@ -4,8 +4,8 @@
 //! the whole app and a page (renderer) process. When one dies (a crash, out
 //! of memory, a runtime update), the window stays open with nothing in it,
 //! and it stays that way until someone acts on WebView2's ProcessFailed
-//! event. Neither Tauri nor wry listens to it. e2e/windows-blank.py kills
-//! each process on real Windows and checks the window comes back.
+//! event. Neither Tauri nor wry listens to it. Since v0.3 only signing in and
+//! the fallback reader use WebView2.
 
 use tauri::{AppHandle, WebviewWindow};
 

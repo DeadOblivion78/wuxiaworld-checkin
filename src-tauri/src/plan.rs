@@ -1,7 +1,7 @@
 //! Which novels a run unlocks chapters in, so that none is left with only some
 //! of its free chapters used. The site starts a novel's countdown again only
 //! once every free chapter of the period is used, so one left over holds up
-//! the rest. The preview beside Run now (ui/plan.js) follows the same rules:
+//! the rest. The preview beside Run now (native/src/plan.rs) follows the same rules:
 //! change both together.
 
 use crate::state::Story;

@@ -1,6 +1,9 @@
+[workspace]
+members = ["../native"]
+
 [package]
 name = "wuxiaworld-checkin"
-version = "0.2.49"
+version = "0.3.0"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false
@@ -19,6 +22,8 @@ tokio = { version = "1", features = ["time", "sync", "macros"] }
 url = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
 sha2 = "0.10"
+# The app's own windows.
+checkin-ui = { path = "../native" }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
@@ -39,3 +44,18 @@ codegen-units = 1
 # scan) ends that task only, never the whole app.
 panic = "unwind"
 strip = true
+
+# The windows are drawn by the processor, so what draws them is built for speed.
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+[profile.release.package.i-slint-core]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+# Debug builds too: drawing is far too slow otherwise.
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 3
+[profile.dev.package.i-slint-core]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3

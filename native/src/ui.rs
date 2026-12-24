@@ -1,0 +1,888 @@
+//! One window (the main window or popup, or the tray's right-click menu): what
+//! it holds between updates, and what each click asks the app to do.
+
+use crate::model::{ChapterMap, Settings, Snapshot, Story};
+use crate::view::{View, SORTS};
+use crate::{covers, fmt, plan, present, view, AppWindow, A, S};
+use serde_json::{json, Value};
+use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+/// Called with the app's answer to a command.
+pub type Then = Box<dyn FnOnce(Result<Value, String>)>;
+
+/// The app on the other end: commands go out, answers come back.
+pub trait App {
+    fn call(&self, cmd: &str, args: Value, then: Then);
+    /// Something that needs no answer, such as "the user saw this window".
+    fn tell(&self, event: &str, args: Value);
+}
+
+struct Grid {
+    slug: String,
+    map: ChapterMap,
+    newest: bool,
+    open: Vec<String>,
+    /// What the lines were last drawn from.
+    drawn: String,
+}
+
+#[derive(Default)]
+struct Data {
+    snap: Option<Rc<Snapshot>>,
+    /// The app's clock minus ours.
+    skew: i64,
+    view: View,
+    shown: Vec<String>,
+    /// Novels with a free chapter ready when the list was drawn.
+    ready: usize,
+    open_runs: Vec<i64>,
+    log_key: String,
+    grid: Option<Grid>,
+    covers: HashMap<String, (String, Image)>,
+    /// Covers asked for: key to file.
+    asked: HashMap<String, String>,
+    sort_loaded: bool,
+}
+
+pub struct Ui {
+    pub win: AppWindow,
+    app: Rc<dyn App>,
+    covers_dir: PathBuf,
+    menu: bool,
+    data: RefCell<Data>,
+    stories: Rc<VecModel<crate::Story>>,
+    ticks: Rc<VecModel<crate::Ticks>>,
+    flash: RefCell<Option<(String, &'static str)>>,
+    flash_timer: Timer,
+    second: Timer,
+    importing: Cell<bool>,
+    me: Weak<Ui>,
+}
+
+/// Puts `new` in the model, touching only the rows that changed, so the rest
+/// isn't drawn again.
+fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+    let old = model.row_count();
+    for (i, v) in new.iter().take(old).enumerate() {
+        if model.row_data(i).as_ref() != Some(v) {
+            model.set_row_data(i, v.clone());
+        }
+    }
+    if new.len() > old {
+        model.extend(new.into_iter().skip(old));
+    } else {
+        for i in (new.len()..old).rev() {
+            model.remove(i);
+        }
+    }
+}
+
+/// Replaces a list only when it changed.
+fn set_list<T: Clone + PartialEq + 'static>(old: ModelRc<T>, new: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
+    if old.row_count() != new.len() || !old.iter().eq(new.iter().cloned()) {
+        set(ModelRc::new(VecModel::from(new)));
+    }
+}
+
+fn local_now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn s(v: impl AsRef<str>) -> SharedString {
+    v.as_ref().into()
+}
+
+impl Ui {
+    pub fn new(app: Rc<dyn App>, covers_dir: PathBuf, menu: bool, font: &str) -> Result<Rc<Self>, slint::PlatformError> {
+        let win = AppWindow::new()?;
+        let ui = Rc::new_cyclic(|me| Ui {
+            win,
+            app,
+            covers_dir,
+            menu,
+            data: Default::default(),
+            stories: Default::default(),
+            ticks: Default::default(),
+            flash: Default::default(),
+            flash_timer: Timer::default(),
+            second: Timer::default(),
+            importing: Cell::new(false),
+            me: me.clone(),
+        });
+        let g = ui.win.global::<S>();
+        g.set_font(font.into());
+        g.set_menu(menu);
+        g.set_stories(ui.stories.clone().into());
+        g.set_ticks(ui.ticks.clone().into());
+        let sorts: Vec<_> = SORTS.iter().map(|x| crate::Choice { key: x.key.into(), label: x.label.into(), header: false }).collect();
+        g.set_sorts(ModelRc::new(VecModel::from(sorts)));
+        let a = ui.win.global::<A>();
+        let me = Rc::downgrade(&ui);
+        a.on_act(move |name, arg| if let Some(ui) = me.upgrade() { ui.act(&name, &arg) });
+        let me = Rc::downgrade(&ui);
+        a.on_flag(move |name, arg, on| if let Some(ui) = me.upgrade() { ui.flag(&name, &arg, on) });
+        let me = Rc::downgrade(&ui);
+        a.on_text(move |name, arg, text| if let Some(ui) = me.upgrade() { ui.text(&name, &arg, &text) });
+        let me = Rc::downgrade(&ui);
+        a.on_square_tip(move |g, x, y| me.upgrade().map(|ui| ui.square_tip(g, x, y)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        ui.win.on_find(move || me.upgrade().is_some_and(|ui| ui.find()));
+        let me = Rc::downgrade(&ui);
+        ui.win.on_escape(move || if let Some(ui) = me.upgrade() { ui.escape() });
+        Ok(ui)
+    }
+
+    fn g(&self) -> S<'_> {
+        S::get(&self.win)
+    }
+
+    fn snap(&self) -> Option<Rc<Snapshot>> {
+        self.data.borrow().snap.clone()
+    }
+
+    fn now(&self) -> i64 {
+        local_now() + self.data.borrow().skew
+    }
+
+    /// Countdowns run only while the window can be seen.
+    pub fn set_live(&self, live: bool) {
+        if !live {
+            return self.second.stop();
+        }
+        if !self.second.running() {
+            let me = self.me.clone();
+            self.second.start(TimerMode::Repeated, Duration::from_secs(1), move || if let Some(ui) = me.upgrade() { ui.tick() });
+        }
+        self.tick();
+    }
+
+    pub fn apply(&self, snap: Rc<Snapshot>) {
+        {
+            let mut d = self.data.borrow_mut();
+            d.skew = snap.now - local_now();
+            if !d.sort_loaded {
+                d.sort_loaded = true;
+                // The sort is remembered; the search and filter start clear, so
+                // no novel is missing for a reason set days ago.
+                let v = &snap.raw_settings["storySort"];
+                if let Some(x) = SORTS.iter().find(|x| v["sort"] == x.key) {
+                    d.view.sort = x.key.into();
+                    d.view.dir = if v["dir"] == -1 { -1 } else { 1 };
+                }
+            }
+            d.snap = Some(snap);
+        }
+        self.render();
+    }
+
+    // ------------------------------------------------------------- drawing --
+
+    /// The small popup has only the search box, so it keeps the reading order.
+    fn active_view(&self) -> View {
+        let v = self.data.borrow().view.clone();
+        if self.win.get_wide() { v } else { View { query: v.query, ..Default::default() } }
+    }
+
+    pub fn render(&self) {
+        let Some(snap) = self.snap() else { return };
+        let (g, st, se, now) = (self.g(), &snap.status, &snap.settings, self.now());
+        g.set_who(s(present::who(st)));
+        g.set_keys(st.keys.map(fmt::num).unwrap_or_else(|| "–".into()).into());
+        self.render_banner(&snap);
+
+        let done = present::checked_in(st, now);
+        g.set_running(st.running);
+        g.set_paused(se.paused);
+        g.set_checked_in(done);
+        let at = st.checkin_at_ms.map(fmt::time);
+        g.set_checkin(match (done, &at) {
+            (true, Some(t)) => format!("Checked in {t}").into(),
+            (true, None) => "Checked in".into(),
+            _ => "Check-in pending".into(),
+        });
+        g.set_checkin_short(if done { at.unwrap_or_else(|| "done".into()) } else { "pending".into() }.into());
+        g.set_streak(st.streak.as_deref().filter(|t| !t.is_empty()).map(|t| format!("Streak {t}")).unwrap_or_default().into());
+
+        let t = present::today(st);
+        g.set_prog(t.prog as i32);
+        g.set_goal(t.goal as i32);
+        g.set_prog_share(t.prog as f32 / t.goal as f32);
+        g.set_all_done(t.all_done);
+        set_list(g.get_missions(), t.missions, |m| g.set_missions(m));
+
+        let k = present::streak(st);
+        g.set_has_streak(k.is_some());
+        if let Some(k) = k {
+            g.set_streak_tier(k.tier.into());
+            g.set_streak_day(k.day.into());
+            g.set_streak_of(k.of.into());
+            g.set_streak_share(k.share);
+            g.set_streak_sub(k.sub.into());
+            set_list(g.get_streak_days(), k.days, |m| g.set_streak_days(m));
+        }
+
+        g.set_keys_today(st.keys_today.map(|n| format!("+{n}")).unwrap_or_else(|| "–".into()).into());
+        let week = &st.keys_week;
+        let max = week.iter().copied().max().unwrap_or(0).max(1) as f32;
+        set_list(g.get_spark(), week.iter().map(|&k| (k as f32 / max).max(0.04)).collect(), |m| g.set_spark(m));
+        set_list(g.get_spark_tips(), week.iter().map(|k| s(format!("{k} keys"))).collect(), |m| g.set_spark_tips(m));
+        g.set_keys_week(if week.is_empty() { String::new() } else { format!("{} in 7 days", week.iter().sum::<u64>()) }.into());
+        let k = present::key_goal(&snap, now);
+        g.set_goal_text(k.text.into());
+        g.set_goal_tip(k.tip.into());
+        g.set_goal_set(k.set);
+        g.set_goal_reached(k.reached);
+        g.set_goal_share(k.share);
+        g.set_goal_value(se.key_goal.map(|n| n.to_string()).unwrap_or_default().into());
+
+        let (ready, coming) = (snap.free_total, present::coming(&snap));
+        g.set_free_total(ready as i32);
+        g.set_free_line(match ready {
+            0 => String::new(),
+            n => format!("{} ready{}", fmt::plural(n, "free chapter"), if t.all_done { " · saved until the reset" } else { "" }),
+        }.into());
+        g.set_free_sub(if coming > 0 { format!("ready · {coming} coming") } else { "ready".into() }.into());
+        set_list(g.get_stack(), (0..(ready + coming).min(30)).map(|i| i < ready).collect(), |m| g.set_stack(m));
+
+        g.set_story_count(snap.stories.len() as i32);
+        self.render_stories();
+        let (text, tip) = present::list_eta(&snap);
+        g.set_list_eta(text.into());
+        g.set_list_eta_tip(tip.into());
+        self.render_settings(&snap);
+        self.render_log();
+        self.render_grid();
+        self.load_covers(&snap);
+        self.tick();
+    }
+
+    fn render_banner(&self, snap: &Snapshot) {
+        let g = self.g();
+        let b = match &*self.flash.borrow() {
+            Some((text, kind)) => present::Banner { text: text.clone(), kind, ..Default::default() },
+            None => present::banner(snap),
+        };
+        g.set_banner(b.text.into());
+        g.set_banner_kind(b.kind.into());
+        g.set_banner_button(b.button.into());
+        g.set_banner_action(b.action.into());
+    }
+
+    /// A message in the banner for four seconds.
+    fn flash(&self, text: impl Into<String>) {
+        let text = text.into();
+        if text.is_empty() {
+            return;
+        }
+        *self.flash.borrow_mut() = Some((text, "warn"));
+        let me = self.me.clone();
+        self.flash_timer.start(TimerMode::SingleShot, Duration::from_secs(4), move || {
+            let Some(ui) = me.upgrade() else { return };
+            *ui.flash.borrow_mut() = None;
+            if let Some(snap) = ui.snap() {
+                ui.render_banner(&snap);
+            }
+        });
+        if let Some(snap) = self.snap() {
+            self.render_banner(&snap);
+        }
+    }
+
+    fn render_stories(&self) {
+        let Some(snap) = self.snap() else { return };
+        let (g, now) = (self.g(), self.now());
+        if !snap.settings.scan_selected && self.data.borrow().view.filter == "ticked" {
+            self.data.borrow_mut().view.filter = "all".into();
+        }
+        let v = self.active_view();
+        let mut r = present::rows(&snap, &v, now);
+        {
+            let mut d = self.data.borrow_mut();
+            for (row, slug) in r.rows.iter_mut().zip(&r.slugs) {
+                if let Some((_, img)) = d.covers.get(slug) {
+                    row.cover = img.clone();
+                    row.has_cover = true;
+                }
+            }
+            d.shown = r.slugs.clone();
+            d.ready = snap.stories.iter().filter(|x| view::free_now(x, now)).count();
+        }
+        // The countdowns first: a new row never shows another one's.
+        self.render_ticks(&snap, now);
+        sync(&self.stories, r.rows);
+        let none = !snap.stories.is_empty() && r.slugs.is_empty();
+        g.set_no_match(if none { present::no_match(&v) } else { String::new() }.into());
+        set_list(g.get_filters(), present::filters(&snap, now), |m| g.set_filters(m));
+        let label = g.get_filters().iter().find(|o| !o.header && o.key == v.filter.as_str()).map(|o| o.label);
+        g.set_filter(s(&v.filter));
+        g.set_filter_label(label.unwrap_or_default());
+        g.set_sort(s(&v.sort));
+        g.set_sort_label(SORTS.iter().find(|x| x.key == v.sort).map(|x| x.label).unwrap_or_default().into());
+        g.set_sort_up(v.dir == 1);
+        g.set_dir_tip(present::dir_tip(&v).into());
+        let info = present::view_info(&snap, &v, &r.slugs);
+        g.set_narrowed(!info.is_empty());
+        g.set_view_info(info.into());
+    }
+
+    fn render_settings(&self, snap: &Snapshot) {
+        let (g, se, st) = (self.g(), &snap.settings, &snap.status);
+        g.set_scan_selected(se.scan_selected);
+        g.set_picked(snap.stories.iter().filter(|x| x.scan_pick).count() as i32);
+        g.set_shuffle(se.shuffle);
+        g.set_window_mode(se.window_mode());
+        g.set_interval(se.interval_value.to_string().into());
+        g.set_unit(s(&se.interval_unit));
+        g.set_dwell(se.dwell_seconds.to_string().into());
+        g.set_launch(se.launch_at_login);
+        g.set_start_min(se.start_minimized);
+        g.set_refresh_start(se.refresh_on_start);
+        g.set_reset_check(se.reset_check);
+        g.set_notify(se.notifications);
+        g.set_show_reader(se.show_reader);
+        g.set_fill_gaps(se.fill_gaps);
+        g.set_auto_update(!se.manual_updates);
+        g.set_direct(se.direct_mode);
+        g.set_signed_in(st.logged_in == Some(true));
+        g.set_account(match st.logged_in {
+            Some(true) => present::who(st),
+            _ => "Not signed in".into(),
+        }.into());
+        g.set_has_creds(snap.has_credentials);
+        g.set_version(format!("v{}", snap.version).into());
+        g.set_update_text(match &st.update_available {
+            Some(v) => format!("v{v} available"),
+            None => format!("You have v{}", snap.version),
+        }.into());
+    }
+
+    fn render_log(&self) {
+        let Some(snap) = self.snap() else { return };
+        let (st, now) = (&snap.status, self.now());
+        let open = self.data.borrow().open_runs.clone();
+        // Redrawn only when something changed, so the place isn't lost.
+        let last = st.log.last();
+        let key = format!("{}|{:?}|{}|{}|{open:?}", st.log.len(), last.map(|e| (e.at, &e.msg)), st.running, fmt::day_label(now, now));
+        if std::mem::replace(&mut self.data.borrow_mut().log_key, key.clone()) == key {
+            return;
+        }
+        self.g().set_log(ModelRc::new(VecModel::from(present::log_rows(st, &open, now))));
+    }
+
+    /// What changes every second.
+    fn tick(&self) {
+        let Some(snap) = self.snap() else { return };
+        let (g, st, now) = (self.g(), &snap.status, self.now());
+        g.set_phase(present::phase(&snap, now).into());
+        let line = plan::plan_text(&snap, now, fmt::time);
+        g.set_plan(line.text.into());
+        g.set_plan_tip(line.title.into());
+        g.set_plan_kind(line.kind.into());
+        let targets = plan::mission_targets(st);
+        g.set_pick(plan::run_goal(&snap) as i32);
+        if targets.len() == 3 {
+            set_list(g.get_picks(), targets.iter().map(|&t| t as i32).collect(), |m| g.set_picks(m));
+        }
+        let left = st.reset_at_ms.map(|r| r - now);
+        g.set_reset(left.map(fmt::dur).unwrap_or_else(|| "–".into()).into());
+        // Steps of a pixel or so: finer ones redraw the bar for nothing.
+        let share = left.map_or(0.0, |l| (1.0 - l as f32 / fmt::DAY as f32).clamp(0.0, 1.0));
+        g.set_reset_share((share * 400.0).round() / 400.0);
+        g.set_reset_sub(st.reset_at_ms.map(|r| format!("Check-in after {}", fmt::time(r))).unwrap_or_default().into());
+        let next = present::next_unlock(&snap, now);
+        g.set_next_unlock(next.map(fmt::time).unwrap_or_else(|| "–".into()).into());
+        g.set_free_next(next.map(|t| format!("next {} · in {}", fmt::time(t), fmt::dur(t - now))).unwrap_or_default().into());
+
+        self.render_ticks(&snap, now);
+        // A countdown ended: put that novel where the sort and filter want it.
+        let ready = snap.stories.iter().filter(|x| view::free_now(x, now)).count();
+        if ready != self.data.borrow().ready {
+            self.render_stories();
+        }
+        let d = self.data.borrow();
+        if let Some(x) = d.grid.as_ref().and_then(|gr| snap.stories.iter().find(|x| x.slug == gr.slug)) {
+            g.set_grid_reading(present::grid_reading(x, now).into());
+        }
+    }
+
+    fn render_ticks(&self, snap: &Snapshot, now: i64) {
+        let by: HashMap<&str, &Story> = snap.stories.iter().map(|x| (x.slug.as_str(), x)).collect();
+        let shown = self.data.borrow().shown.clone();
+        sync(&self.ticks, shown.iter().map(|slug| by.get(slug.as_str()).map(|x| present::ticks(x, now)).unwrap_or_default()).collect());
+    }
+
+    // -------------------------------------------------------------- covers --
+
+    fn load_covers(&self, snap: &Snapshot) {
+        let badge = snap.status.streak_badge_file.iter().map(|f| ("_streak".to_string(), f.clone()));
+        let all = snap.stories.iter().filter_map(|x| Some((x.slug.clone(), x.cover_file.clone()?))).chain(badge);
+        let mut d = self.data.borrow_mut();
+        let new: Vec<_> = all.filter(|(k, f)| d.asked.get(k) != Some(f)).collect();
+        d.asked.extend(new.iter().cloned());
+        drop(d);
+        let me = slint::ComponentHandle::as_weak(&self.win);
+        let scale = self.win.window().scale_factor().max(1.0);
+        // The images come back on this thread; the window finds its Ui again
+        // through the registry, since an Rc can't cross threads.
+        let id = register(&self.me);
+        covers::load_all(self.covers_dir.clone(), new, scale, move |key, file, img| {
+            if me.upgrade().is_some() {
+                if let Some(ui) = registered(id) {
+                    ui.cover_ready(key, file, img);
+                }
+            }
+        });
+    }
+
+    fn cover_ready(&self, key: String, file: String, img: Image) {
+        if key == "_streak" {
+            self.g().set_badge(img);
+            self.g().set_has_badge(true);
+            return;
+        }
+        let row = self.data.borrow().shown.iter().position(|x| *x == key);
+        if let Some(i) = row {
+            if let Some(mut r) = self.stories.row_data(i) {
+                r.cover = img.clone();
+                r.has_cover = true;
+                self.stories.set_row_data(i, r);
+            }
+        }
+        self.data.borrow_mut().covers.insert(key, (file, img));
+        self.grid_cover();
+    }
+
+    // -------------------------------------------------------- chapter grid --
+
+    fn open_grid(&self, slug: &str) {
+        let me = self.me.clone();
+        let name = slug.to_string();
+        self.app.call("chapter_map", json!({ "slug": slug }), Box::new(move |r| {
+            let Some(ui) = me.upgrade() else { return };
+            let Some(snap) = ui.snap() else { return };
+            let Some(x) = snap.stories.iter().find(|x| x.slug == name) else { return };
+            let map: ChapterMap = r.ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            // Start with the group holding the current chapter open.
+            let open = map.groups.iter().filter(|gr| gr.chapters.iter().any(|c| present::is_current(x, c))).map(|gr| gr.name.clone()).collect();
+            ui.data.borrow_mut().grid = Some(Grid { slug: name, map, newest: true, open, drawn: String::new() });
+            ui.render_grid();
+            ui.grid_cover();
+            ui.g().set_grid_y(0.0);
+            ui.g().set_grid_open(true);
+            ui.win.invoke_focus_keys(); // Escape closes it
+            ui.tick();
+        }));
+    }
+
+    fn close_grid(&self) {
+        self.data.borrow_mut().grid = None;
+        self.g().set_grid_open(false);
+        self.g().set_grid_lines(Default::default());
+        self.win.invoke_focus_keys();
+    }
+
+    fn grid_cover(&self) {
+        let d = self.data.borrow();
+        let Some(gr) = &d.grid else { return };
+        let g = self.g();
+        let img = d.covers.get(&gr.slug).map(|c| c.1.clone());
+        g.set_grid_has_cover(img.is_some());
+        g.set_grid_cover(img.unwrap_or_default());
+    }
+
+    fn render_grid(&self) {
+        let Some(snap) = self.snap() else { return };
+        let now = self.now();
+        let mut d = self.data.borrow_mut();
+        let Some(gr) = d.grid.as_mut() else { return };
+        let Some(x) = snap.stories.iter().find(|x| x.slug == gr.slug) else {
+            drop(d);
+            return self.close_grid();
+        };
+        let g = self.g();
+        let (c1, c2) = present::cover_colors(&x.slug);
+        g.set_grid_slug(s(&x.slug));
+        g.set_grid_title(x.name().into());
+        g.set_grid_initials(present::initials(x).into());
+        g.set_grid_c1(c1);
+        g.set_grid_c2(c2);
+        g.set_grid_newest(gr.newest);
+        g.set_grid_can_fill(snap.settings.fill_gaps && !x.complete);
+        g.set_grid_fill(present::fill_on(&snap, x) && x.gap_paused.is_none() && !x.complete);
+        let Some(h) = present::grid_head(&gr.map) else {
+            g.set_grid_count(SharedString::new());
+            return;
+        };
+        g.set_grid_count(h.count.into());
+        g.set_grid_free(h.free.into());
+        g.set_grid_owned(h.owned.into());
+        g.set_grid_locked(h.locked.into());
+        g.set_grid_free_share(h.free_share);
+        g.set_grid_owned_share(h.owned_share);
+        g.set_grid_pct(h.pct.into());
+        g.set_grid_pct_sub(h.pct_sub.into());
+        g.set_grid_locked_pct(h.locked_pct.into());
+        let eta = present::eta(&snap, x, now);
+        g.set_grid_eta(eta.as_ref().map(|e| format!("{}, at the earliest", e.0)).unwrap_or_default().into());
+        g.set_grid_eta_tip(eta.map(|e| e.1).unwrap_or_default().into());
+        // The width is known once the list is on screen.
+        let width = g.get_grid_width();
+        if width < 50.0 {
+            return;
+        }
+        let scale = self.win.window().scale_factor().max(1.0);
+        let key = format!("{width}|{scale}|{}|{:?}|{:?}|{:?}|{}|{}", gr.newest, gr.open, x.chapter_url, x.chapter_name.label, g.get_grid_fill(), gr.slug);
+        if key == gr.drawn {
+            return;
+        }
+        let first = gr.drawn.is_empty();
+        gr.drawn = key;
+        let look = present::GridLook { newest: gr.newest, open: &gr.open, width, scale };
+        let (lines, at) = present::grid_lines(&snap, x, &gr.map, &look);
+        drop(d);
+        g.set_grid_lines(ModelRc::new(VecModel::from(lines)));
+        if first {
+            // Once the list has its lines, go to the group being read.
+            let me = self.me.clone();
+            Timer::single_shot(Duration::from_millis(20), move || if let Some(ui) = me.upgrade() { ui.g().set_grid_y(-at) });
+        }
+    }
+
+    fn square_tip(&self, group: i32, x: f32, y: f32) -> SharedString {
+        // Asked while drawing, so it must not wait for a borrow.
+        let Ok(d) = self.data.try_borrow() else { return SharedString::new() };
+        let Some(gr) = &d.grid else { return SharedString::new() };
+        present::square_at(&gr.map, group as usize, gr.newest, self.g().get_grid_width(), x, y).map(present::chapter_tip).unwrap_or_default().into()
+    }
+
+    // ------------------------------------------------------------- actions --
+
+    /// Asks the app to do something; what goes wrong shows in the banner.
+    fn call(&self, cmd: &str, args: Value) {
+        self.call_then(cmd, args, |_, _| {});
+    }
+
+    fn call_then(&self, cmd: &str, args: Value, then: impl FnOnce(&Ui, Value) + 'static) {
+        let me = self.me.clone();
+        self.app.call(cmd, args, Box::new(move |r| {
+            let Some(ui) = me.upgrade() else { return };
+            match r {
+                Ok(v) => then(&ui, v),
+                Err(e) => ui.flash(e),
+            }
+        }));
+    }
+
+    /// Saves changed settings along with all the others, unknown ones too.
+    fn save(&self, patch: Value, then: impl FnOnce(&Ui, Value) + 'static) {
+        let Some(snap) = self.snap() else { return };
+        self.call_then("save_settings", json!({ "settings": patched(&snap.raw_settings, patch) }), then);
+    }
+
+    fn settings(&self) -> Settings {
+        self.snap().map(|x| x.settings.clone()).unwrap_or_default()
+    }
+
+    fn change_view(&self, change: impl FnOnce(&mut View)) {
+        let v = {
+            let mut d = self.data.borrow_mut();
+            let old = d.view.clone();
+            change(&mut d.view);
+            (old.sort != d.view.sort || old.dir != d.view.dir).then(|| d.view.clone())
+        };
+        if let Some(v) = v {
+            self.app.tell("sort", json!({ "sort": v.sort, "dir": v.dir }));
+        }
+        self.render_stories();
+        self.win.set_top_now(self.win.get_top_now() + 1);
+    }
+
+    fn clear_view(&self) {
+        self.g().set_query(SharedString::new());
+        self.change_view(|v| {
+            v.query.clear();
+            v.filter = "all".into();
+        });
+    }
+
+    /// "all novels" or "3 selected novels": what the scans read.
+    fn scan_what(&self) -> String {
+        match self.snap() {
+            Some(x) if x.settings.scan_selected => fmt::plural(x.stories.iter().filter(|x| x.scan_pick).count() as u64, "selected novel"),
+            _ => "all novels".into(),
+        }
+    }
+
+    fn scan(&self, cmd: &str, text: String) {
+        self.call_then(cmd, json!({}), move |ui, _| ui.flash(text));
+    }
+
+    fn act(&self, name: &str, arg: &str) {
+        let g = self.g();
+        match name {
+            "run" => self.call("run_now", json!({})),
+            "pause" => self.save(json!({ "paused": !self.settings().paused }), |_, _| {}),
+            "pick-goal" => self.save(json!({ "readUpTo": arg.parse::<u32>().unwrap_or(10) }), |_, _| {}),
+            "clear-halt" => self.call("clear_halt", json!({})),
+            "sign-in" => self.call("sign_in", json!({})),
+            "sign-out" => self.call("sign_out", json!({})),
+            "clear-credentials" => self.call("clear_credentials", json!({})),
+            "install-update" => {
+                self.flash("Installing…");
+                self.call("install_update", json!({}));
+            }
+            "check-updates" => {
+                g.set_checking(true);
+                let me = self.me.clone();
+                self.app.call("check_updates", json!({}), Box::new(move |r| {
+                    let Some(ui) = me.upgrade() else { return };
+                    ui.g().set_checking(false);
+                    ui.flash(match &r { Ok(v) => v.as_str().unwrap_or_default(), Err(e) => e });
+                }));
+            }
+            "test-direct" => {
+                g.set_testing(true);
+                g.set_direct_text("Testing…".into());
+                let me = self.me.clone();
+                self.app.call("test_direct", json!({}), Box::new(move |r| {
+                    let Some(ui) = me.upgrade() else { return };
+                    ui.g().set_testing(false);
+                    ui.g().set_direct_text(match &r { Ok(v) => v.as_str().unwrap_or_default(), Err(e) => e }.into());
+                }));
+            }
+            "import" => {
+                if self.importing.replace(true) {
+                    return;
+                }
+                g.set_importing(true);
+                let me = self.me.clone();
+                self.app.call("import_bookmarks", json!({}), Box::new(move |r| {
+                    let Some(ui) = me.upgrade() else { return };
+                    ui.importing.set(false);
+                    ui.g().set_importing(false);
+                    ui.flash(match r {
+                        Ok(v) if v.as_u64().unwrap_or(0) > 0 => format!("Added {v} bookmarked stories (switched off; turn on the ones to read)"),
+                        Ok(_) => "No new bookmarks found".into(),
+                        Err(e) => e,
+                    });
+                }));
+            }
+            "refresh" => self.scan("refresh_stories", format!("Refreshing {} in the background…", self.scan_what())),
+            "full-scan" => self.scan("full_scan_stories", format!("Full scan: re-reading every chapter group of {} in the background…", self.scan_what())),
+            "deep-scan" => self.scan("deep_scan_stories", format!("Deep scan: re-reading everything in {} in the background…", self.scan_what())),
+            "shuffle" => {
+                let on = !self.settings().shuffle;
+                let favorites = self.snap().is_some_and(|x| x.stories.iter().any(|x| x.favorite));
+                self.save(json!({ "shuffle": on }), move |ui, _| {
+                    ui.flash(match (on, favorites) {
+                        (true, true) => "Shuffle on: favorites are read first, then the other novels in a random order",
+                        (true, false) => "Shuffle on: novels are picked in a random order each run",
+                        _ => "Shuffle off: novels are read top to bottom",
+                    })
+                });
+            }
+            "mode" => self.save(json!({ "appMode": arg }), |_, _| {}),
+            "unit" => self.save(json!({ "intervalUnit": arg }), |_, _| {}),
+            "filter" => self.change_view(|v| v.filter = arg.into()),
+            "sort" => self.change_view(|v| {
+                v.sort = arg.into();
+                v.dir = SORTS.iter().find(|x| x.key == arg).map_or(1, |x| x.dir);
+            }),
+            "sort-dir" => self.change_view(|v| v.dir = -v.dir),
+            "clear-view" => self.clear_view(),
+            "wide" => self.render_stories(),
+            "edit" => {
+                // One editor at a time, holding the link picked before.
+                let url = self.snap().and_then(|x| x.stories.iter().find(|x| x.slug == arg && x.pinned_start)?.chapter_url.clone());
+                g.set_replacing(SharedString::new());
+                g.set_edit_text(url.unwrap_or_default().into());
+                g.set_editing(arg.into());
+            }
+            "follow" => self.start_at(arg, Value::Null),
+            "up" => self.call("move_story", json!({ "slug": arg, "up": true })),
+            "remove" => self.call("remove_story", json!({ "slug": arg })),
+            "open" => self.call("open_story", json!({ "slug": arg })),
+            "log" => {
+                if let Ok(run) = arg.parse::<i64>() {
+                    let mut d = self.data.borrow_mut();
+                    match d.open_runs.iter().position(|&r| r == run) {
+                        Some(i) => drop(d.open_runs.remove(i)),
+                        None => d.open_runs.push(run),
+                    }
+                }
+                self.render_log();
+            }
+            "grid" => self.open_grid(arg),
+            "grid-close" => self.close_grid(),
+            "grid-width" => self.render_grid(),
+            "grid-sort" => {
+                if let Some(gr) = &mut self.data.borrow_mut().grid {
+                    gr.newest = arg == "newest";
+                }
+                self.render_grid();
+            }
+            "grid-group" => {
+                if let Some(gr) = &mut self.data.borrow_mut().grid {
+                    if let Some(name) = arg.parse::<usize>().ok().and_then(|i| gr.map.groups.get(i)).map(|x| x.name.clone()) {
+                        match gr.open.iter().position(|o| *o == name) {
+                            Some(i) => drop(gr.open.remove(i)),
+                            None => gr.open.push(name),
+                        }
+                    }
+                }
+                self.render_grid();
+            }
+            "open-app" => self.app.tell("open-app", json!({})),
+            "quit" => self.call("quit", json!({})),
+            _ => eprintln!("unknown action {name}"),
+        }
+    }
+
+    fn flag(&self, name: &str, slug: &str, on: bool) {
+        let story = json!({ "slug": slug, "on": on });
+        let setting = match name {
+            "favorite" => return self.call("set_story_favorite", story),
+            "pick" => return self.call("set_story_scan", story),
+            "gaps" => return self.call("set_story_fill_gaps", story),
+            "enabled" => return self.call("set_story_enabled", json!({ "slug": slug, "enabled": on })),
+            "scan-selected" => {
+                return self.save(json!({ "scanSelected": on }), move |ui, _| {
+                    if on {
+                        ui.flash("Tick the novels that Refresh, Full scan and Deep scan should read");
+                    }
+                })
+            }
+            "launch" => json!({ "launchAtLogin": on }),
+            "start-min" => json!({ "startMinimized": on }),
+            "refresh-start" => json!({ "refreshOnStart": on }),
+            "reset-check" => json!({ "resetCheck": on }),
+            "notify" => json!({ "notifications": on }),
+            "show-reader" => json!({ "showReader": on }),
+            "fill-gaps" => json!({ "fillGaps": on }),
+            "auto-update" => json!({ "manualUpdates": !on }),
+            "direct" => json!({ "directMode": on }),
+            _ => return eprintln!("unknown setting {name}"),
+        };
+        self.save(setting, |_, _| {});
+    }
+
+    fn text(&self, name: &str, arg: &str, text: &str) {
+        let text = text.trim();
+        // A number that isn't one goes back to what it was.
+        let number = |min: u64, max: u64| text.parse::<f64>().ok().map(|n| (n as u64).clamp(min, max));
+        match name {
+            "search" => self.change_view(|v| v.query = text.into()),
+            "start" => self.start_at(arg, text.into()),
+            "replace" => self.call_then("replace_story", json!({ "slug": arg, "input": text }), |ui, v| {
+                ui.g().set_replacing(SharedString::new());
+                ui.flash(v.as_str().unwrap_or_default());
+            }),
+            "add" if !text.is_empty() => self.call_then("add_story", json!({ "input": text, "title": null }), |ui, v| {
+                ui.g().set_add_text(SharedString::new());
+                ui.clear_view(); // so the new novel is in view
+                ui.flash(v.as_str().unwrap_or_default());
+            }),
+            "key-goal" => self.save(json!({ "keyGoal": number(0, 100_000_000).filter(|&n| n > 0) }), |_, _| {}),
+            "interval" => self.save(json!({ "intervalValue": number(1, 1_000_000).unwrap_or(1) }), |_, _| {}),
+            "dwell" => self.save(json!({ "dwellSeconds": number(1, 120).unwrap_or(6) }), |_, _| {}),
+            "credentials" => self.call("save_credentials", json!({ "username": arg, "password": text })),
+            _ => {}
+        }
+    }
+
+    fn start_at(&self, slug: &str, input: Value) {
+        self.call_then("set_story_start", json!({ "slug": slug, "input": input }), |ui, v| {
+            ui.g().set_editing(SharedString::new());
+            ui.flash(v.as_str().unwrap_or_default());
+        });
+    }
+
+    // ------------------------------------------------------------ keyboard --
+
+    /// Ctrl+F: go to the search box.
+    fn find(&self) -> bool {
+        if self.g().get_grid_open() || self.g().get_story_count() == 0 {
+            return false;
+        }
+        self.g().set_tab("stories".into());
+        self.win.set_search_now(self.win.get_search_now() + 1);
+        true
+    }
+
+    fn escape(&self) {
+        let g = self.g();
+        if g.get_grid_open() {
+            self.close_grid();
+        } else if !g.get_editing().is_empty() || !g.get_replacing().is_empty() {
+            g.set_editing(SharedString::new());
+            g.set_replacing(SharedString::new());
+        } else if self.menu || !self.settings().window_mode() {
+            self.app.tell("escape", json!({ "menu": self.menu }));
+        }
+    }
+
+    /// The menu is hidden, not closed, so it goes back to how it starts.
+    pub fn reset(&self) {
+        let g = self.g();
+        if g.get_grid_open() {
+            self.close_grid();
+        }
+        g.set_editing(SharedString::new());
+        g.set_replacing(SharedString::new());
+        g.set_query(SharedString::new());
+        self.change_view(|v| v.query.clear());
+        g.set_tab("stories".into());
+    }
+}
+
+/// The settings with some changed; everything else stays as it was.
+fn patched(raw: &Value, patch: Value) -> Value {
+    let mut all = raw.clone();
+    if let (Some(all), Value::Object(patch)) = (all.as_object_mut(), patch) {
+        all.extend(patch);
+    }
+    all
+}
+
+thread_local! {
+    static WINDOWS: RefCell<Vec<Weak<Ui>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn register(ui: &Weak<Ui>) -> usize {
+    WINDOWS.with_borrow_mut(|w| match w.iter().position(|x| x.ptr_eq(ui)) {
+        Some(i) => i,
+        None => {
+            w.push(ui.clone());
+            w.len() - 1
+        }
+    })
+}
+
+fn registered(id: usize) -> Option<Rc<Ui>> {
+    WINDOWS.with_borrow(|w| w.get(id).and_then(Weak::upgrade))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_a_setting_keeps_the_ones_it_doesnt_know() {
+        let raw = json!({ "paused": false, "fromTheFuture": [1, 2] });
+        assert_eq!(patched(&raw, json!({ "paused": true })), json!({ "paused": true, "fromTheFuture": [1, 2] }));
+    }
+
+    #[test]
+    fn only_changed_rows_are_touched() {
+        let m = VecModel::from(vec![1, 2, 3, 4]);
+        sync(&m, vec![1, 5]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), [1, 5]);
+        sync(&m, vec![1, 5, 6]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), [1, 5, 6]);
+    }
+}

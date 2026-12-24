@@ -1,0 +1,21 @@
+//! The app's own windows, drawn with Slint: the main window, the tray popup
+//! and the tray's right-click menu. They run in a process of their own (the
+//! same exe started with `--ui`), which ends when they're closed, so the app
+//! in the tray stays small.
+
+mod covers;
+mod fmt;
+mod forecast;
+mod log;
+mod model;
+mod place;
+mod plan;
+mod present;
+mod run;
+pub mod ui;
+mod view;
+
+pub use model::Snapshot;
+pub use run::run;
+
+slint::include_modules!();

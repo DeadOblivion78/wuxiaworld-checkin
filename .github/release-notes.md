@@ -2,7 +2,7 @@ Tray app (Windows) / menu bar app (macOS) that does the daily Wuxiaworld check-i
 
 ## Download
 
-- **Windows:** the `-setup.exe` (or the `.msi`). Windows 10/11 already have the WebView2 runtime it needs.
+- **Windows:** the `-setup.exe` (or the `.msi`). Windows 10/11 already have the WebView2 runtime it needs for signing in.
 - **macOS (Apple Silicon and Intel):** the `.dmg`. The app isn't signed, so the first time right-click it in Applications → **Open** → **Open**.
 
 Already have v0.1.3 or later? It updates itself; nothing to do. Your stories, settings and sign-in carry over.

@@ -16,12 +16,8 @@ MAP_VERSION="$(sed -n 's/^pub const MAP_VERSION: u32 = \([0-9]*\);$/\1/p' src-ta
 export MAP_VERSION
 
 node e2e/parse-items.mjs
-node e2e/story-view.mjs
-node e2e/run-plan.mjs
-node e2e/log-view.mjs
-node e2e/forecast.mjs
-node e2e/pace.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
+xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/ui.mjs
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},

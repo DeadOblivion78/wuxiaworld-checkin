@@ -1,0 +1,250 @@
+import { T, S, A, Tip, GridLine, Tile } from "theme.slint";
+import { Label, Icon, TipArea, Btn, IconBtn, Toggle, Seg, Bar, Mark, Cover } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+
+component Square inherits Rectangle {
+    in property <string> state;
+    in property <color> ring: transparent;
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    background: root.state == "o" ? #3ee0a18c : root.state == "f" ? #ffffffd9 : #ff7a4573;
+    border-width: root.ring == Colors.transparent ? 0px : 2px;
+    border-color: root.ring;
+}
+
+component Key inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> state;
+    in property <color> ring: transparent;
+    spacing: 5px;
+    VerticalLayout { alignment: center; Square { state: root.state; ring: root.ring; } }
+    Label { text: root.text; font-size: 11.5px; color: T.muted; overflow: clip; }
+}
+
+component Chapter inherits Rectangle {
+    in property <Tile> t;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    height: 38px;
+    border-radius: 8px;
+    clip: true;
+    visible: root.t.state != "";
+    border-width: root.t.cur || root.t.gap ? 2px : 1px;
+    border-color: root.t.gap ? #3b9cff : root.t.cur ? white : root.t.state == "o" ? #3ee0a138 : root.t.state == "f" ? #ffffff4d : #ff7a4540;
+    background: root.t.state == "o" ? #3ee0a114 : root.t.state == "f" ? #ffffff1a : #ff7a4514;
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 7px;
+        VerticalLayout { alignment: center; Mark { state: root.t.state; size: 15px; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label { text: root.t.text; font-weight: 700; color: root.t.state == "l" ? #ffb08f : T.text; min-width: 0px; }
+            if root.t.sub != "" : Label { text: root.t.sub; font-size: 11px; color: T.muted; font-italic: root.t.spoiler; min-width: 0px; }
+        }
+    }
+    TipArea { tip: root.t.tip; }
+}
+
+component Line inherits Rectangle {
+    in property <GridLine> l;
+    in property <bool> narrow;
+    property <bool> head: root.l.kind == "head";
+    VerticalLayout {
+        padding-bottom: root.l.last ? 8px : 0px;
+        Rectangle {
+            background: T.glass;
+            border-top-left-radius: root.head ? 11px : 0px;
+            border-top-right-radius: root.head ? 11px : 0px;
+            border-bottom-left-radius: root.l.last ? 11px : 0px;
+            border-bottom-right-radius: root.l.last ? 11px : 0px;
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-bottom: root.l.last ? 9px : root.head ? 6px : 5px;
+                if root.head : Rectangle {
+                    height: 30px;
+                    HorizontalLayout {
+                        padding-top: 6px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Icon { d: root.l.open ? T.down : T.right; size: 11px; tint: T.muted; } }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 17px;
+                                border-radius: 5px;
+                                background: T.glass2;
+                                HorizontalLayout { padding-left: 6px; padding-right: 6px; Label { text: root.l.index; font-size: 10.5px; color: T.muted; overflow: clip; } }
+                            }
+                        }
+                        Label { text: root.l.name; font-size: 12.5px; font-weight: 600; horizontal-stretch: 1; min-width: 40px; }
+                        if !root.narrow : Label { text: root.l.info; font-size: 11.5px; color: T.muted; overflow: clip; }
+                        VerticalLayout { alignment: center; Bar { width: root.narrow ? 44px : 80px; free: root.l.free-share; share: root.l.owned-share; fill: T.good; track: #ff7a4573; } }
+                        Label { text: root.l.share; font-size: 11.5px; font-weight: 650; min-width: 72px; horizontal-alignment: right; color: root.l.none ? T.lock : T.good; overflow: clip; }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: root.l.name;
+                        accessible-expandable: true;
+                        accessible-expanded: root.l.open;
+                        accessible-action-default => { A.act("grid-group", root.l.group); }
+                        clicked => { A.act("grid-group", root.l.group); }
+                    }
+                }
+                // A closed group: one image of small squares, however many
+                // chapters it has.
+                if root.l.kind == "squares" : HorizontalLayout {
+                    alignment: start;
+                    Image {
+                        source: root.l.squares;
+                        width: root.l.squares-w;
+                        height: root.l.squares-h;
+                        image-rendering: pixelated;
+                        sq := TouchArea {
+                            property <string> tip: A.square-tip(root.l.group, self.mouse-x, self.mouse-y);
+                            moved => { }
+                            changed tip => { if self.has-hover { Tip.show(self.tip, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y - 6px, 18px); } }
+                            changed has-hover => { if !self.has-hover { Tip.hide(Tip.text); } }
+                        }
+                    }
+                }
+                if root.l.kind == "tiles" : HorizontalLayout {
+                    spacing: 5px;
+                    for t in root.l.tiles : Chapter { t: t; }
+                }
+            }
+        }
+    }
+}
+
+export component Grid inherits Rectangle {
+    property <bool> narrow: root.width < 700px;
+    background: #05070cc7;
+    // Swallow clicks meant for the window behind.
+    TouchArea { clicked => { A.act("grid-close", ""); } scroll-event => { accept } }
+    Rectangle {
+        width: min(1480px, root.width - 28px);
+        height: root.height - 28px;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: T.edge;
+        background: @linear-gradient(160deg, #1e2432, #10141e);
+        clip: true;
+        TouchArea { }
+        VerticalLayout {
+            FlexboxLayout {
+                padding: 14px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                alignment: stretch;
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 14px;
+                    min-width: 260px;
+                    VerticalLayout {
+                        alignment: center;
+                        Cover {
+                            enabled: false;
+                            width: root.narrow ? 40px : 54px;
+                            height: root.narrow ? 56px : 74px;
+                            radius: 7px;
+                            source: S.grid-cover;
+                            has-image: S.grid-has-cover;
+                            initials: S.grid-initials;
+                            c1: S.grid-c1;
+                            c2: S.grid-c2;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Label { text: S.grid-title; font-size: root.narrow ? 15px : 17px; font-weight: 650; min-width: 0px; max-width: root.narrow ? 200px : 2000px; }
+                        if S.grid-count != "" : FlexboxLayout {
+                            spacing-horizontal: 14px;
+                            spacing-vertical: 3px;
+                            Label { text: S.grid-count; color: T.muted; overflow: clip; }
+                            Label { text: S.grid-free; color: T.accent2; overflow: clip; }
+                            Label { text: S.grid-owned; color: T.good; overflow: clip; }
+                            Label { text: S.grid-locked; color: T.lock; overflow: clip; }
+                            Label { text: S.grid-reading; color: T.muted; overflow: clip; }
+                            if S.grid-eta != "" : Rectangle {
+                                HorizontalLayout { Label { text: S.grid-eta; color: T.muted; overflow: clip; } }
+                                TipArea { tip: S.grid-eta-tip; }
+                            }
+                        }
+                        if S.grid-count != "" : VerticalLayout {
+                            max-width: 430px;
+                            padding-top: 4px;
+                            spacing: 4px;
+                            Bar { thick: 8px; free: S.grid-free-share; share: S.grid-owned-share; fill: T.good; track: #ff7a4573; }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                Label { text: S.grid-pct; font-size: 14px; font-weight: 700; color: T.good; overflow: clip; }
+                                Label { text: S.grid-pct-sub; font-size: 11.5px; color: T.muted; horizontal-stretch: 1; min-width: 0px; }
+                                Label { text: S.grid-locked-pct; font-size: 14px; font-weight: 700; color: T.lock; overflow: clip; }
+                                Label { text: "locked"; font-size: 11.5px; color: T.muted; overflow: clip; }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    spacing: 9px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Seg { items: ["Newest", "Oldest"]; current: S.grid-newest ? 0 : 1; picked(i) => { A.act("grid-sort", i == 0 ? "newest" : "oldest"); } }
+                        if S.grid-can-fill : HorizontalLayout {
+                            height: 32px;
+                            spacing: 6px;
+                            Label { text: "Fill gaps"; overflow: clip; }
+                            VerticalLayout { alignment: center; Toggle { mini: true; on: S.grid-fill; tip: "Fill the gaps in this novel: oldest locked chapter first"; toggled(on) => { A.flag("gaps", S.grid-slug, on); } } }
+                        }
+                        Btn { text: root.narrow ? "Open" : "Open on site"; clicked => { A.act("open", S.grid-slug); } }
+                        if !root.narrow : IconBtn { size: 32px; d: T.cross; tip: "Close"; clicked => { A.act("grid-close", ""); } }
+                    }
+                    HorizontalLayout {
+                        spacing: root.narrow ? 7px : 12px;
+                        alignment: start;
+                        Key { text: "Owned"; state: "o"; }
+                        Key { text: "Free"; state: "f"; }
+                        Key { text: "Locked"; state: "l"; }
+                        Key { text: "Current"; state: "o"; ring: white; }
+                        Key { text: "Next gap"; state: "l"; ring: #3b9cff; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: T.line; }
+            Rectangle {
+                vertical-stretch: 1;
+                if S.grid-count == "" : Label {
+                    width: min(parent.width - 40px, 460px);
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    color: T.muted;
+                    text: "The chapter list hasn't been read yet. It's read with the next Refresh, and once a day after that.";
+                }
+                if S.grid-count != "" : ListView {
+                    content-y <=> S.grid-y;
+                    x: 16px;
+                    y: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height - 14px;
+                    mouse-drag-pan-enabled: false;
+                    // Rust lays out the squares and tiles for this width.
+                    property <length> room: self.visible-width - 34px;
+                    init => { S.grid-width = self.room; A.act("grid-width", ""); }
+                    changed room => { S.grid-width = self.room; A.act("grid-width", ""); }
+                    for l in S.grid-lines : Line { l: l; narrow: root.narrow; width: parent.visible-width - 12px; }
+                }
+            }
+        }
+        if root.narrow : IconBtn { x: parent.width - 38px; y: 8px; size: 30px; d: T.cross; tip: "Close"; clicked => { A.act("grid-close", ""); } }
+    }
+}
