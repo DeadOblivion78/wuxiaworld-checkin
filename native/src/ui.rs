@@ -3,6 +3,7 @@
 
 use crate::model::{ChapterMap, Settings, Snapshot, Story};
 use crate::view::{View, SORTS};
+use crate::pace::Pace;
 use crate::{backdrop, covers, fmt, plan, present, view, AppWindow, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -60,6 +61,7 @@ pub struct Ui {
     flash: RefCell<Option<(String, &'static str)>>,
     flash_timer: Timer,
     second: Timer,
+    pub pace: Rc<Pace>,
     importing: Cell<bool>,
     /// What the background was made for, in physical pixels.
     backdrop: Cell<((u32, u32), Option<backdrop::Card>)>,
@@ -101,8 +103,11 @@ fn s(v: impl AsRef<str>) -> SharedString {
 
 impl Ui {
     pub fn new(app: Rc<dyn App>, covers_dir: PathBuf, menu: bool, font: &str) -> Result<Rc<Self>, slint::PlatformError> {
+        // The backdrop covers every window, so nothing needs clearing under it.
+        i_slint_renderer_software::WINDOWS_ARE_COVERED.store(true, std::sync::atomic::Ordering::Relaxed);
         let win = AppWindow::new()?;
         let ui = Rc::new_cyclic(|me| Ui {
+            pace: Pace::new(&win),
             win,
             app,
             covers_dir,
@@ -177,12 +182,23 @@ impl Ui {
         if !live {
             return self.second.stop();
         }
-        if !self.second.running() {
-            let me = self.me.clone();
-            self.second.start(TimerMode::Repeated, Duration::from_secs(1), move || if let Some(ui) = me.upgrade() { ui.tick() });
-        }
         self.tick();
+        self.each_second();
     }
+
+    /// Keeps the countdowns going. They change the text in every row, which
+    /// takes longer than a frame, so they wait until nothing moves.
+    fn each_second(&self) {
+        let (me, wait) = (self.me.clone(), if self.pace.moving() { 100 } else { 1000 - self.now().rem_euclid(1000) });
+        self.second.start(TimerMode::SingleShot, Duration::from_millis(wait as u64), move || {
+            let Some(ui) = me.upgrade() else { return };
+            if !ui.pace.moving() {
+                ui.tick();
+            }
+            ui.each_second();
+        });
+    }
+
 
     pub fn apply(&self, snap: Rc<Snapshot>) {
         {

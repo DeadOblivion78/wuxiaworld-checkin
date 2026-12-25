@@ -463,11 +463,18 @@ def part_scroll():
     print("animation effects were", "on" if on else "off", flush=True)
     u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
     w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1) - 80
-    for args in ([f"{w}x{h}", "40"], ["380x600", "40"], [f"{w}x{h}", "40", "grid"]):
-        out = subprocess.run([str(EXE.with_name("scroll.exe")), *args], capture_output=True, text=True, timeout=60)
-        print(out.stdout, out.stderr, flush=True)
+    # At the monitor's own rate, then as if it ran at 200 Hz, also at 1440p.
+    for hz, args in (("", [f"{w}x{h}", "40"]), ("", ["380x600", "40"]), ("", [f"{w}x{h}", "40", "grid"]),
+                     ("200", ["380x600", "40"]), ("200", [f"{w}x{h}", "40"]), ("200", ["2560x1400", "40"]), ("200", [f"{w}x{h}", "120"])):
+        out = subprocess.run([str(EXE.with_name("scroll.exe")), *args], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, "WW_UI_HZ": hz})
+        print(f"[{hz or 'monitor'} Hz]", out.stdout, out.stderr, flush=True)
+        name = f"scroll: {' '.join(args)}{' at 200 Hz' if hz else ''}"
         slow = re.search(r"drawing: middle [\d.]+ ms, slowest 5% ([\d.]+) ms", out.stdout)
-        expect(f"scroll: {' '.join(args)} keeps up", slow and float(slow[1]) < 33, slow and slow[0])
+        expect(f"{name} keeps up", slow and float(slow[1]) < 33, slow and slow[0])
+        if args[0] == "380x600":
+            fps = re.search(r"(\d+) frames a second", out.stdout)
+            expect(f"{name} isn't held to a slower rate", fps and int(fps[1]) > (150 if hz else 54), fps and fps[0])
 
 
 for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy), ("scroll", part_scroll)]:
