@@ -360,6 +360,7 @@ impl Shell {
             if !wanted {
                 return;
             }
+            ui.fit();
             if let Err(e) = ui.win.show() {
                 return pipe.event("problem", json!({ "text": format!("couldn't show the window: {e}") }));
             }

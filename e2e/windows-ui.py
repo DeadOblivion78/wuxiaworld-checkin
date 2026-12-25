@@ -7,12 +7,12 @@ Windows sends the tray icon for a hover and a click, and moves the real mouse
 in the windows. Run on a desktop session:
 
     pip install pillow
-    python e2e/windows-ui.py path\\to\\wuxiaworld-checkin.exe [open|use|fault|restart|busy|all]
+    python e2e/windows-ui.py path\\to\\wuxiaworld-checkin.exe [open|use|fault|restart|busy|scroll|all]
     python e2e/windows-ui.py path\\to\\wuxiaworld-checkin.exe update path\\to\\setup.exe
 
 It replaces the app's saved state, so don't run it on a PC that uses the app.
 """
-import base64, ctypes, io, json, os, subprocess, sys, time, urllib.request
+import base64, ctypes, io, json, os, re, subprocess, sys, time, urllib.request
 from ctypes import wintypes as wt
 from pathlib import Path
 from PIL import ImageGrab
@@ -440,7 +440,37 @@ def part_update():
     stop(p)
 
 
-for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy)]:
+def part_scroll():
+    """How smoothly the lists scroll on as big a screen as there is, with a
+    real mouse wheel (native/examples/scroll.rs)."""
+    class Mode(ctypes.Structure):
+        _fields_ = [("name", wt.WCHAR * 32), ("spec", wt.WORD), ("driver", wt.WORD), ("size", wt.WORD), ("extra", wt.WORD),
+                    ("fields", wt.DWORD), ("rest", ctypes.c_byte * 16), ("misc", ctypes.c_short * 5), ("form", wt.WCHAR * 32),
+                    ("logpixels", wt.WORD), ("bits", wt.DWORD), ("w", wt.DWORD), ("h", wt.DWORD), ("flags", wt.DWORD),
+                    ("hz", wt.DWORD), ("more", wt.DWORD * 8)]
+    modes, i, m = [], 0, Mode(size=ctypes.sizeof(Mode))
+    while u.EnumDisplaySettingsW(None, i, ctypes.byref(m)):
+        modes.append((m.w * m.h, m.w, m.h, i))
+        i += 1
+    best = max([x for x in modes if x[0] <= 2560 * 1600], default=None)
+    if best:
+        u.EnumDisplaySettingsW(None, best[3], ctypes.byref(m))
+        print("screen", m.w, m.h, m.hz, "Hz, changed:", u.ChangeDisplaySettingsW(ctypes.byref(m), 0) == 0, flush=True)
+        time.sleep(2)
+    # Windows Server has animations off; people's PCs have them on.
+    on = wt.BOOL()
+    u.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
+    print("animation effects were", "on" if on else "off", flush=True)
+    u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
+    w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1) - 80
+    for args in ([f"{w}x{h}", "40"], ["380x600", "40"], [f"{w}x{h}", "40", "grid"]):
+        out = subprocess.run([str(EXE.with_name("scroll.exe")), *args], capture_output=True, text=True, timeout=60)
+        print(out.stdout, out.stderr, flush=True)
+        slow = re.search(r"drawing: middle [\d.]+ ms, slowest 5% ([\d.]+) ms", out.stdout)
+        expect(f"scroll: {' '.join(args)} keeps up", slow and float(slow[1]) < 33, slow and slow[0])
+
+
+for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy), ("scroll", part_scroll)]:
     if PART in ("all", name):
         part()
 if PART == "update":

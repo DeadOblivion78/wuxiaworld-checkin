@@ -31,6 +31,7 @@ fn main() {
     let ui = Ui::new(Rc::new(Fake(v.clone())), covers, menu, "Inter").unwrap();
     ui.win.window().set_size(slint::LogicalSize::new(w.parse().unwrap(), h.parse().unwrap()));
     ui.apply(Rc::new(Snapshot::parse(v).unwrap()));
+    ui.fit();
     ui.win.show().unwrap();
     ui.set_live(true);
     let (ui2, out) = (ui.clone(), args[2].clone());
