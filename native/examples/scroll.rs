@@ -2,10 +2,11 @@
 //! cargo run --release -p checkin-ui --example scroll -- 1920x1080 [novels] [grid]
 //! Opens a real window, turns the wheel over the list like a person would and
 //! prints the time between frames and the time spent making one.
+//! `notch` instead of `grid` measures how far one notch goes, then five quick ones.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
 use checkin_ui::ui::{App, Then, Ui};
-use checkin_ui::{Snapshot, A};
+use checkin_ui::{Snapshot, A, S};
 use serde_json::{json, Value};
 use slint::winit_030::{winit::event::WindowEvent as WinitEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -54,8 +55,13 @@ fn wheel(x: i32, y: i32, down: bool) {
 
 #[cfg(not(windows))]
 fn wheel(x: i32, y: i32, down: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // winit on X11 takes both the press and the release for a notch, so each
+    // notch here is only one of them, in turn.
+    static HELD: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+    let half = if HELD[down as usize].fetch_xor(true, Ordering::Relaxed) { "mouseup" } else { "mousedown" };
     let (x, y) = (x.to_string(), y.to_string());
-    let _ = std::process::Command::new("xdotool").args(["mousemove", &x, &y, "click", if down { "5" } else { "4" }]).spawn();
+    let _ = std::process::Command::new("xdotool").args(["mousemove", &x, &y, half, if down { "5" } else { "4" }]).spawn();
 }
 
 /// Cover pictures in the size the site has them.
@@ -88,6 +94,37 @@ fn sample(novels: usize) -> Value {
         "stories": stories,
         "status": { "loggedIn": true, "keys": 1234, "resetAtMs": now + 7 * hour, "log": [] },
     })
+}
+
+fn notches(ui: &Rc<Ui>, w: f32, h: f32) {
+    let track: Rc<RefCell<Vec<(Instant, f32)>>> = Default::default();
+    let (seen, ui2) = (track.clone(), ui.clone());
+    let look = Timer::default();
+    look.start(TimerMode::Repeated, Duration::from_millis(1), move || {
+        let (mut t, y) = (seen.borrow_mut(), -ui2.win.global::<S>().get_glided());
+        if t.last().is_none_or(|l| l.1 != y) {
+            t.push((Instant::now(), y));
+        }
+    });
+    let at = ui.win.window().position();
+    for ms in [1500, 3000, 3050, 3100, 3150, 3200] {
+        Timer::single_shot(Duration::from_millis(ms), move || wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, true));
+    }
+    let start = Instant::now();
+    Timer::single_shot(Duration::from_millis(4500), || slint::quit_event_loop().unwrap());
+    slint::run_event_loop().unwrap();
+    let t = track.borrow();
+    let part = |from: u64, to: u64| -> Vec<(f32, f32)> {
+        t.iter().map(|(i, y)| (i.duration_since(start).as_secs_f32() * 1000.0, *y)).filter(|p| p.0 > from as f32 && p.0 < to as f32).collect()
+    };
+    let (one, five) = (part(1400, 2900), part(2900, 4500));
+    let end = |p: &[(f32, f32)]| p.last().map_or(0.0, |p| p.1);
+    let took = |p: &[(f32, f32)]| if p.is_empty() { 0.0 } else { p[p.len() - 1].0 - p[0].0 };
+    let back = five.windows(2).any(|p| p[1].1 < p[0].1);
+    println!("NOTCH {w}x{h}: one goes {:.0} px in {:.0} ms and {} steps; five quick ones {:.0} px in {:.0} ms, {}", end(&one), took(&one), one.len(), end(&five) - end(&one), took(&five), if back { "with a step back" } else { "always forward" });
+    if std::env::var_os("TRACK").is_some() {
+        println!("{one:.0?}\n{five:.0?}");
+    }
 }
 
 fn main() {
@@ -127,14 +164,21 @@ fn main() {
         go
     });
 
+    if args.iter().any(|a| a == "notch") {
+        return notches(&ui, w, h);
+    }
+
+    let grid = args.len() > 2;
     let (turn, turns) = (Timer::default(), Rc::new(Cell::new(0)));
     let (ui2, n) = (ui.clone(), turns.clone());
     Timer::single_shot(Duration::from_millis(1500), move || {
-        // A notch every 60 ms, down and back up.
+        // A notch every 60 ms, down and back up. The sample's grid is short: turn
+        // before its end, where there's nothing to draw.
+        let run = if grid { 5 } else { 20 };
         turn.start(TimerMode::Repeated, Duration::from_millis(60), move || {
             let i = n.replace(n.get() + 1);
             let at = ui2.win.window().position();
-            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, i / 20 % 2 == 0);
+            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, i / run % 2 == 0);
         });
         std::mem::forget(turn);
     });
@@ -153,5 +197,5 @@ fn main() {
     let mut drawn = DRAWN.take();
     drawn.sort_by(f64::total_cmp);
     let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
-    println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", if args.len() > 2 { "grid" } else { "list" }, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
+    println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", if grid { "grid" } else { "list" }, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
 }

@@ -1,5 +1,5 @@
 import { T, S, A, Tip, LogRow, Choice } from "theme.slint";
-import { Label, Icon, TipArea, Btn, Link, Toggle, Seg, Field, Select, Caps } from "widgets.slint";
+import { Label, Icon, TipArea, Btn, Link, Toggle, Seg, Field, Select, Caps, Glide } from "widgets.slint";
 import { ListView, AboutSlint } from "std-widgets.slint";
 
 component Switch inherits Rectangle {
@@ -162,6 +162,8 @@ export component Settings inherits VerticalLayout {
 
 component Entry inherits Rectangle {
     in property <LogRow> e;
+    callback wheel(y: length) -> EventResult;
+    TouchArea { scroll-event(e) => { root.wheel(e.delta-y) } }
     property <color> tone: root.e.level == "error" ? T.bad : root.e.level == "warn" ? T.warn : T.text;
     if root.e.day : VerticalLayout {
         padding-top: 8px;
@@ -220,10 +222,13 @@ component Entry inherits Rectangle {
 export component Activity inherits Rectangle {
     clip: true;
     if S.log.length == 0 : Label { y: 14px; height: 20px; text: "Nothing yet."; color: T.muted; horizontal-alignment: center; }
-    if S.log.length > 0 : ListView {
-        width: 100%;
-        height: 100%;
-        mouse-drag-pan-enabled: false;
-        for e in S.log : Entry { e: e; }
+    if S.log.length > 0 : Rectangle {
+        lines := ListView {
+            width: 100%;
+            height: 100%;
+            mouse-drag-pan-enabled: false;
+            for e in S.log : Entry { e: e; wheel(y) => { glide.wheel(y) ? EventResult.accept : EventResult.reject } }
+        }
+        glide := Glide { y-now <=> lines.content-y; view: lines.visible-height; content: lines.content-height; }
     }
 }
