@@ -182,6 +182,12 @@ impl Clock {
     fn wait(&mut self, screen: &Screen) {
         let period = screen.period();
         let begun = Instant::now();
+        if let Some(missed) = self.last.and_then(|t| missed(begun.saturating_duration_since(t), period)) {
+            // The last frame took longer than a refresh. Waiting for the next
+            // one would halve the rate, so this one starts now.
+            self.last = self.last.map(|t| t + period * missed);
+            return;
+        }
         let by_screen = self.trust.ask(screen) && self.signal(screen);
         BY_SCREEN.store(by_screen, Ordering::Relaxed);
         if by_screen {
@@ -251,12 +257,14 @@ impl Trust {
 
 /// How long to the next refresh of a steady clock, `since` the last one.
 fn until_next(since: Option<Duration>, period: Duration) -> Duration {
-    match since {
-        Some(s) if s < period => period - s,
-        // Late: catch the refresh after the missed ones, still in step.
-        Some(s) if s < period * 8 => period - Duration::from_nanos((s.as_nanos() % period.as_nanos()) as u64),
-        _ => Duration::ZERO,
-    }
+    since.map_or(Duration::ZERO, |s| period.saturating_sub(s))
+}
+
+/// How many refreshes went by while a frame was drawn, if any did. After a
+/// longer time nothing was moving, and there's nothing to catch up with.
+fn missed(since: Duration, period: Duration) -> Option<u32> {
+    let n = (since.as_nanos() / period.as_nanos()) as u32;
+    (1..8).contains(&n).then_some(n)
 }
 
 /// The monitor's own signal. This is the graphics kernel's, so it needs no
@@ -345,13 +353,27 @@ mod tests {
     }
 
     #[test]
-    fn a_late_frame_stays_in_step() {
+    fn a_late_frame_goes_at_once() {
         let ms = Duration::from_millis;
         assert_eq!(until_next(None, ms(5)), ms(0));
         assert_eq!(until_next(Some(ms(2)), ms(5)), ms(3));
-        // Missed one refresh: go on at the second, not right away.
-        assert_eq!(until_next(Some(ms(7)), ms(5)), ms(3));
-        // Nothing moved for a while: no need to wait.
-        assert_eq!(until_next(Some(ms(400)), ms(5)), ms(0));
+        assert_eq!(missed(ms(4), ms(5)), None);
+        assert_eq!(missed(ms(6), ms(5)), Some(1));
+        assert_eq!(missed(ms(12), ms(5)), Some(2));
+        // Nothing moved for a while.
+        assert_eq!(missed(ms(400), ms(5)), None);
+    }
+
+    #[test]
+    fn slow_frames_dont_halve_the_rate() {
+        // Frames of 6 ms at 200 Hz: nearly one every 6 ms, not every 10.
+        let screen = Screen { name: String::new(), millihertz: 200_000 };
+        let (mut clock, begun) = (Clock::default(), Instant::now());
+        for _ in 0..30 {
+            clock.wait(&screen);
+            std::thread::sleep(Duration::from_millis(6));
+        }
+        let each = begun.elapsed() / 30;
+        assert!(each < Duration::from_millis(9), "{each:?}");
     }
 }
