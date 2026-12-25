@@ -16,6 +16,7 @@ mod present;
 mod run;
 pub mod ui;
 mod view;
+mod wheel;
 
 pub use model::Snapshot;
 pub use run::run;

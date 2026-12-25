@@ -492,12 +492,87 @@ export component Caps inherits Label {
 }
 
 // A scrolling column with a thin bar that shows when there's more to see.
+// Scrolls a list to where the mouse wheel sends it. Every notch adds to the
+// distance and the motion never starts over, so quick notches become one long
+// glide. It depends only on time, so it's the same at any refresh rate.
+export component Glide inherits Rectangle {
+    in-out property <length> y-now;
+    // How much of the list shows, and how long it is.
+    in property <length> view;
+    in property <length> content;
+    property <length> range: max(0px, root.content - root.view);
+    property <bool> going;
+    // Where it's going, where it is, and pixels a second.
+    property <length> target;
+    property <length> pos;
+    property <float> speed;
+    property <length> shown;
+    property <duration> last;
+    // How quickly it gets there: 95% of the way in 160 ms.
+    property <float> pull: 30;
+    property <duration> tick: root.going ? animation-tick() : 0ms;
+    width: 0px;
+    height: 0px;
+
+    public function wheel(delta: length) -> bool {
+        if delta == 0px || root.range <= 1px { return false; }
+        // Already at that end: what's behind may scroll.
+        if !root.going && (delta > 0px ? root.y-now >= 0px : root.y-now <= -root.range) { return false; }
+        if !root.going {
+            root.pos = root.y-now;
+            root.shown = root.y-now;
+            root.target = root.y-now;
+            root.speed = 0;
+            root.last = animation-tick();
+        } else if (root.target - root.pos) / 1px * (delta / 1px) < 0 {
+            // Turned around: from here, not from where it was going.
+            root.target = root.pos;
+        }
+        root.target = (root.target + A.wheel-distance(delta, root.view)).clamp(-root.range, 0px);
+        if A.wheel-glides() {
+            root.going = true;
+        } else {
+            root.going = false;
+            root.y-now = root.target;
+            S.glided = root.y-now;
+        }
+        return true;
+    }
+    public function stop() { root.going = false; }
+
+    property <float> dt: max(0, (root.tick - root.last) / 1s);
+    changed tick => {
+        if root.going { self.step(root.dt); }
+    }
+    function step(dt: float) {
+        // A list that measures its rows as they appear can move by itself.
+        root.pos += root.y-now - root.shown;
+        root.target = (root.target + root.y-now - root.shown).clamp(-root.range, 0px);
+        root.last = root.tick;
+        self.move((root.pos - root.target) / 1px, dt, Math.exp(-root.pull * dt));
+        if abs((root.pos - root.target) / 1px) < 0.4 && abs(root.speed) < 20 {
+            root.pos = root.target;
+            root.going = false;
+        }
+        // Whole pixels, so a row's texts and lines keep their places.
+        root.y-now = round(root.pos / 1phx) * 1phx;
+        root.shown = root.y-now;
+        S.glided = root.y-now;
+    }
+    // A critically damped spring: it speeds up and slows down smoothly, and
+    // doesn't go past the end.
+    function move(off: float, dt: float, fade: float) {
+        root.pos = root.target + (off + (root.speed + root.pull * off) * dt) * fade * 1px;
+        root.speed = (root.speed - root.pull * (root.speed + root.pull * off) * dt) * fade;
+    }
+}
+
 export component Scroller inherits Rectangle {
     in property <length> content;
     in property <length> bar-inset: 2px;
     out property <bool> scrolls: root.content > root.height + 1px;
     in-out property <length> pos <=> f.content-y;
-    public function top() { f.content-y = 0; }
+    public function top() { glide.stop(); f.content-y = 0; }
     clip: true;
     // Placed by hand, so the size never depends on what's inside.
     f := Flickable {
@@ -508,8 +583,11 @@ export component Scroller inherits Rectangle {
         mouse-drag-pan-enabled: false;
         content-height: max(root.content, self.height);
         content-width: self.width;
+        // Under everything: gets the wheel when nothing on top wants it.
+        TouchArea { scroll-event(e) => { glide.wheel(e.delta-y) ? EventResult.accept : EventResult.reject } }
         @children
     }
+    glide := Glide { y-now <=> f.content-y; view: f.height; content: root.content; }
     if root.scrolls : Rectangle {
         x: parent.width - 8px - root.bar-inset + 2px;
         width: 8px;
@@ -525,6 +603,7 @@ export component Scroller inherits Rectangle {
             bar := TouchArea {
                 moved => {
                     if self.pressed {
+                        glide.stop();
                         f.content-y = -((thumb.y + self.mouse-y - self.pressed-y) / thumb.room).clamp(0, 1) * thumb.range;
                     }
                 }

@@ -475,6 +475,38 @@ def part_scroll():
         if args[0] == "380x600":
             fps = re.search(r"(\d+) frames a second", out.stdout)
             expect(f"{name} isn't held to a slower rate", fps and int(fps[1]) > (150 if hz else 54), fps and fps[0])
+    # How far a notch goes (native/src/wheel.rs), also with Windows set to 6 lines
+    # and with its animations off.
+    def notch(size, *more):
+        out = subprocess.run([str(EXE.with_name("scroll.exe")), size, "17", "notch", *more], capture_output=True, text=True, timeout=60)
+        print(out.stdout, out.stderr, flush=True)
+        found = re.search(r"one goes (\d+) px in (\d+) ms and (\d+) steps; five quick ones (\d+) px in \d+ ms, (.*);", out.stdout)
+        return (*map(int, found.groups()[:4]), found[5]) if found else (0, 0, 0, 0, "")
+    lines = wt.UINT()
+    u.SystemParametersInfoW(0x68, 0, ctypes.byref(lines), 0)
+    print("lines per notch:", lines.value, flush=True)
+    u.SystemParametersInfoW(0x69, 3, None, 0)
+    far, ms, steps, five, way = notch("380x600")
+    expect("scroll: a notch goes 100 px in the popup", far == 100, far)
+    expect("scroll: a notch glides", steps > 5 and 100 < ms < 500, (ms, steps))
+    expect("scroll: quick notches add up", five == 500 and way.startswith("always"), (five, way))
+    for _ in range(3):
+        u.SetCursorPos(5, 5)
+        far = notch("2560x1400")[0]
+        expect("scroll: a notch goes further in a big window", 140 <= far <= 180, far)
+    # Only printed: the pointer arriving in the same instant as the notch.
+    for _ in range(3):
+        u.SetCursorPos(5, 5)
+        print("jump:", notch("2560x1400", "jump")[0], flush=True)
+    u.SystemParametersInfoW(0x69, 6, None, 0)
+    far = notch("380x600")[0]
+    expect("scroll: 6 lines go twice as far", far == 200, far)
+    u.SystemParametersInfoW(0x69, 3, None, 0)
+    u.SystemParametersInfoW(0x1043, 0, None, 0)
+    far, _, steps, five, _ = notch("380x600")
+    expect("scroll: no glide with animations off", steps <= 1 and far == 100, (far, steps))
+    u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
+    u.SystemParametersInfoW(0x69, lines.value, None, 0)
 
 
 for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy), ("scroll", part_scroll)]:

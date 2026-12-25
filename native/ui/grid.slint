@@ -1,5 +1,5 @@
 import { T, S, A, Tip, GridLine, Tile } from "theme.slint";
-import { Label, Icon, TipArea, Btn, IconBtn, Toggle, Seg, Bar, Mark, Cover } from "widgets.slint";
+import { Label, Icon, TipArea, Btn, IconBtn, Toggle, Seg, Bar, Mark, Cover, Glide } from "widgets.slint";
 import { ListView } from "std-widgets.slint";
 
 component Square inherits Rectangle {
@@ -52,6 +52,8 @@ component Line inherits Rectangle {
     in property <GridLine> l;
     in property <bool> narrow;
     property <bool> head: root.l.kind == "head";
+    callback wheel(y: length) -> EventResult;
+    TouchArea { scroll-event(e) => { root.wheel(e.delta-y) } }
     VerticalLayout {
         padding-bottom: root.l.last ? 8px : 0px;
         Rectangle {
@@ -226,18 +228,21 @@ export component Grid inherits Rectangle {
                     color: T.muted;
                     text: "The chapter list hasn't been read yet. It's read with the next Refresh, and once a day after that.";
                 }
-                if S.grid-count != "" : ListView {
-                    content-y <=> S.grid-y;
-                    x: 16px;
-                    y: 12px;
-                    width: parent.width - 24px;
-                    height: parent.height - 14px;
-                    mouse-drag-pan-enabled: false;
-                    // Rust lays out the squares and tiles for this width.
-                    property <length> room: self.visible-width - 34px;
-                    init => { S.grid-width = self.room; A.act("grid-width", ""); }
-                    changed room => { S.grid-width = self.room; A.act("grid-width", ""); }
-                    for l in S.grid-lines : Line { l: l; narrow: root.narrow; width: parent.visible-width - 12px; }
+                if S.grid-count != "" : Rectangle {
+                    lines := ListView {
+                        content-y <=> S.grid-y;
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height - 14px;
+                        mouse-drag-pan-enabled: false;
+                        // Rust lays out the squares and tiles for this width.
+                        property <length> room: self.visible-width - 34px;
+                        init => { S.grid-width = self.room; A.act("grid-width", ""); }
+                        changed room => { S.grid-width = self.room; A.act("grid-width", ""); }
+                        for l in S.grid-lines : Line { l: l; narrow: root.narrow; width: parent.visible-width - 12px; wheel(y) => { glide.wheel(y) ? EventResult.accept : EventResult.reject } }
+                    }
+                    glide := Glide { y-now <=> S.grid-y; view: lines.visible-height; content: lines.content-height; }
                 }
             }
         }

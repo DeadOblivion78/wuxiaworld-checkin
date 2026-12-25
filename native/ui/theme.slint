@@ -212,6 +212,8 @@ export global S {
     in property <[GridLine]> grid-lines;
     in-out property <length> grid-width;
     in-out property <length> grid-y;
+    // Where the wheel last put a list, for the scroll benchmark.
+    in-out property <length> glided;
     in-out property <string> tab: "stories";
 }
 
@@ -220,6 +222,9 @@ export global A {
     callback act(name: string, arg: string);
     callback flag(name: string, arg: string, on: bool);
     callback text(name: string, arg: string, text: string);
+    // What the mouse wheel does (wheel.rs).
+    callback wheel-distance(delta: length, view: length) -> length;
+    callback wheel-glides() -> bool;
     // The chapter under the pointer in a closed group's squares.
     pure callback square-tip(group: int, x: length, y: length) -> string;
 }

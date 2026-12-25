@@ -4,7 +4,7 @@
 use crate::model::{ChapterMap, Settings, Snapshot, Story};
 use crate::view::{View, SORTS};
 use crate::pace::Pace;
-use crate::{backdrop, covers, fmt, plan, present, view, AppWindow, A, S};
+use crate::{backdrop, covers, fmt, plan, present, view, wheel, AppWindow, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -138,6 +138,8 @@ impl Ui {
         a.on_text(move |name, arg, text| if let Some(ui) = me.upgrade() { ui.text(&name, &arg, &text) });
         let me = Rc::downgrade(&ui);
         a.on_square_tip(move |g, x, y| me.upgrade().map(|ui| ui.square_tip(g, x, y)).unwrap_or_default());
+        a.on_wheel_glides(|| wheel::mouse().glide);
+        a.on_wheel_distance(|delta, view| wheel::distance(delta, view, wheel::mouse()));
         let me = Rc::downgrade(&ui);
         ui.win.on_find(move || me.upgrade().is_some_and(|ui| ui.find()));
         let me = Rc::downgrade(&ui);
