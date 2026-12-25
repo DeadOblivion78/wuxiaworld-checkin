@@ -101,6 +101,8 @@ fn main() {
     covers(&dir);
     let ui = Ui::new(Rc::new(Quiet), dir, false, "Segoe UI").unwrap();
     ui.win.window().set_size(slint::PhysicalSize::new(w as u32, h as u32));
+    // In the corner, so the wheel reaches a window bigger than the screen.
+    ui.win.window().set_position(slint::PhysicalPosition::new(0, 0));
     ui.apply(Rc::new(Snapshot::parse(sample(novels)).unwrap()));
     ui.fit();
     ui.win.show().unwrap();
@@ -132,7 +134,7 @@ fn main() {
         turn.start(TimerMode::Repeated, Duration::from_millis(60), move || {
             let i = n.replace(n.get() + 1);
             let at = ui2.win.window().position();
-            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.7) as i32, i / 20 % 2 == 0);
+            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, i / 20 % 2 == 0);
         });
         std::mem::forget(turn);
     });

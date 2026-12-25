@@ -171,8 +171,9 @@ impl Pace {
 /// Waits for refreshes, on the thread.
 #[derive(Default)]
 struct Clock {
-    /// The last one.
+    /// When the last one was.
     last: Option<Instant>,
+    trust: Trust,
     #[cfg(windows)]
     monitor: Option<(String, vblank::Monitor)>,
 }
@@ -180,16 +181,23 @@ struct Clock {
 impl Clock {
     fn wait(&mut self, screen: &Screen) {
         let period = screen.period();
-        let by_screen = self.signal(screen);
+        let begun = Instant::now();
+        let by_screen = self.trust.ask(screen) && self.signal(screen);
         BY_SCREEN.store(by_screen, Ordering::Relaxed);
-        if !by_screen {
-            // No signal from this screen: keep its rate by the clock.
-            std::thread::sleep(until_next(self.last.map(|t| t.elapsed()), period));
-        } else if let Some(gap) = self.last.map(|t| t.elapsed()).filter(|g| *g < period / 2) {
-            // A driver that answers at once must not make this a busy loop.
-            std::thread::sleep(period - gap);
+        if by_screen {
+            self.trust.took(begun.elapsed(), period);
+            if let Some(gap) = self.last.map(|t| t.elapsed()).filter(|g| *g < period / 2) {
+                // A driver that answers at once must not make this a busy loop.
+                std::thread::sleep(period - gap);
+            }
+            self.last = Some(Instant::now());
+        } else {
+            // No good signal from this screen: keep its rate by the clock.
+            let next = begun + until_next(self.last.map(|t| begun.saturating_duration_since(t)), period);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            // Not when it woke up: that would add every delay to the next frame.
+            self.last = Some(next);
         }
-        self.last = Some(Instant::now());
     }
 
     /// Waits for the monitor itself. False if it can't.
@@ -212,6 +220,32 @@ impl Clock {
     #[cfg(not(windows))]
     fn signal(&mut self, _: &Screen) -> bool {
         false
+    }
+}
+
+/// Whether a monitor's signal comes at the rate it says. A virtual one's, and
+/// one in a power saving mode, can skip refreshes.
+#[derive(Default)]
+struct Trust {
+    screen: Screen,
+    /// Goes up for a skipped refresh, and slowly down for good ones, so the
+    /// odd one on a busy computer doesn't count.
+    skipped: u32,
+}
+
+impl Trust {
+    const ENOUGH: u32 = 24;
+
+    fn ask(&mut self, screen: &Screen) -> bool {
+        if self.screen != *screen {
+            *self = Trust { screen: screen.clone(), skipped: 0 };
+        }
+        self.skipped < Self::ENOUGH
+    }
+
+    /// No refresh is ever further away than one period.
+    fn took(&mut self, wait: Duration, period: Duration) {
+        self.skipped = if wait > period.mul_f32(1.3) { self.skipped + 8 } else { self.skipped.saturating_sub(1) };
     }
 }
 
@@ -290,6 +324,24 @@ mod tests {
         let at = |millihertz| Screen { name: String::new(), millihertz }.period().as_micros();
         // 144 and 59.94 Hz aren't whole milliseconds.
         assert_eq!([at(60_000), at(59_940), at(144_000), at(200_000), at(360_000)], [16_666, 16_683, 6_944, 5_000, 2_777]);
+    }
+
+    #[test]
+    fn a_signal_that_skips_refreshes_is_dropped() {
+        let (screen, period) = (Screen { name: "a".into(), millihertz: 200_000 }, Duration::from_millis(5));
+        let mut trust = Trust::default();
+        // One in 20 late is a busy computer.
+        for i in 0..1000 {
+            assert!(trust.ask(&screen));
+            trust.took(period * if i % 20 == 0 { 2 } else { 1 }, period);
+        }
+        // One in four isn't a refresh signal.
+        for i in 0..40 {
+            trust.took(period * if i % 4 == 0 { 2 } else { 1 }, period);
+        }
+        assert!(!trust.ask(&screen));
+        // Another monitor gets its own chance.
+        assert!(trust.ask(&Screen { name: "b".into(), millihertz: 200_000 }));
     }
 
     #[test]

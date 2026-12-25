@@ -472,9 +472,9 @@ def part_scroll():
         name = f"scroll: {' '.join(args)}{' at 200 Hz' if hz else ''}"
         slow = re.search(r"drawing: middle [\d.]+ ms, slowest 5% ([\d.]+) ms", out.stdout)
         expect(f"{name} keeps up", slow and float(slow[1]) < 33, slow and slow[0])
-        if hz and args[0] == "380x600":
+        if args[0] == "380x600":
             fps = re.search(r"(\d+) frames a second", out.stdout)
-            expect(f"{name} isn't held to a slower rate", fps and int(fps[1]) > 120, fps and fps[0])
+            expect(f"{name} isn't held to a slower rate", fps and int(fps[1]) > (150 if hz else 54), fps and fps[0])
 
 
 for name, part in [("open", part_open), ("use", part_use), ("fault", part_fault), ("restart", part_restart), ("busy", part_busy), ("scroll", part_scroll)]:
