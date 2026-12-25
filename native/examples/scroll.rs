@@ -53,6 +53,22 @@ fn wheel(x: i32, y: i32, down: bool) {
     }
 }
 
+/// Puts the pointer there, as a hand does before it turns the wheel.
+#[cfg(windows)]
+fn point(x: i32, y: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+    }
+    // SAFETY: plain numbers only.
+    unsafe { SetCursorPos(x, y) };
+}
+
+#[cfg(not(windows))]
+fn point(x: i32, y: i32) {
+    let _ = std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string()]).spawn();
+}
+
 #[cfg(not(windows))]
 fn wheel(x: i32, y: i32, down: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,7 +112,7 @@ fn sample(novels: usize) -> Value {
     })
 }
 
-fn notches(ui: &Rc<Ui>, w: f32, h: f32) {
+fn notches(ui: &Rc<Ui>, w: f32, h: f32, frames: &RefCell<Vec<Instant>>) {
     let track: Rc<RefCell<Vec<(Instant, f32)>>> = Default::default();
     let (seen, ui2) = (track.clone(), ui.clone());
     let look = Timer::default();
@@ -107,8 +123,13 @@ fn notches(ui: &Rc<Ui>, w: f32, h: f32) {
         }
     });
     let at = ui.win.window().position();
+    let (x, y) = (at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32);
+    // "jump": the pointer arrives with the first notch.
+    if !std::env::args().any(|a| a == "jump") {
+        Timer::single_shot(Duration::from_millis(1200), move || point(x, y));
+    }
     for ms in [1500, 3000, 3050, 3100, 3150, 3200] {
-        Timer::single_shot(Duration::from_millis(ms), move || wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, true));
+        Timer::single_shot(Duration::from_millis(ms), move || wheel(x, y, true));
     }
     let start = Instant::now();
     Timer::single_shot(Duration::from_millis(4500), || slint::quit_event_loop().unwrap());
@@ -121,7 +142,7 @@ fn notches(ui: &Rc<Ui>, w: f32, h: f32) {
     let end = |p: &[(f32, f32)]| p.last().map_or(0.0, |p| p.1);
     let took = |p: &[(f32, f32)]| if p.is_empty() { 0.0 } else { p[p.len() - 1].0 - p[0].0 };
     let back = five.windows(2).any(|p| p[1].1 < p[0].1);
-    println!("NOTCH {w}x{h}: one goes {:.0} px in {:.0} ms and {} steps; five quick ones {:.0} px in {:.0} ms, {}", end(&one), took(&one), one.len(), end(&five) - end(&one), took(&five), if back { "with a step back" } else { "always forward" });
+    println!("NOTCH {w}x{h}: one goes {:.0} px in {:.0} ms and {} steps; five quick ones {:.0} px in {:.0} ms, {}; first frame at {:.0} ms", end(&one), took(&one), one.len(), end(&five) - end(&one), took(&five), if back { "with a step back" } else { "always forward" }, frames.borrow().first().map_or(-1.0, |f| f.saturating_duration_since(start).as_secs_f32() * 1000.0));
     if std::env::var_os("TRACK").is_some() {
         println!("{one:.0?}\n{five:.0?}");
     }
@@ -165,7 +186,7 @@ fn main() {
     });
 
     if args.iter().any(|a| a == "notch") {
-        return notches(&ui, w, h);
+        return notches(&ui, w, h, &frames);
     }
 
     let grid = args.len() > 2;
