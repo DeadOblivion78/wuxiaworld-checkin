@@ -1,7 +1,8 @@
 //! The window's background: the dark color with a soft blue light in the top
-//! left corner and a green one bottom right.
+//! left corner and a green one bottom right. While the chapter grid is open,
+//! it's a dimmed picture of the page with the grid's panel floating on it.
 
-use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 const BASE: [f32; 3] = [11.0, 14.0, 21.0];
 
@@ -49,34 +50,37 @@ pub struct Card {
     radius: f32,
     from: Paint,
     to: Paint,
-    /// What's around the card is dimmed.
-    dim: bool,
 }
 
 impl Card {
     /// The novel list's (T.card).
     pub fn list(x: f32, y: f32, w: f32, h: f32, scale: f32) -> Self {
         let (from, to) = ((WHITE, 0x17 as f32 / 255.0), (WHITE, 0x0e as f32 / 255.0));
-        Self { x, y, w, h, scale, radius: 14.0 * scale, from, to, dim: false }
+        Self { x, y, w, h, scale, radius: 14.0 * scale, from, to }
     }
 
-    /// The chapter grid's, in the middle of a window of `w` by `h`.
+    /// The chapter grid's, in the middle of a window of `w` by `h`. The same
+    /// place as in grid.slint.
     pub fn grid(w: f32, h: f32, scale: f32) -> Self {
-        let gap = 14.0 * scale;
+        let gap = if w < 1000.0 * scale { 14.0 * scale } else { (h * 0.05).clamp(24.0 * scale, 72.0 * scale) };
         let cw = (1480.0 * scale).min(w - 2.0 * gap);
         let (from, to) = (([30.0, 36.0, 50.0], 1.0), ([16.0, 20.0, 30.0], 1.0));
-        Self { x: ((w - cw) / 2.0).round(), y: gap.round(), w: cw.round(), h: (h - 2.0 * gap).round(), scale, radius: 16.0 * scale, from, to, dim: true }
+        Self { x: ((w - cw) / 2.0).round(), y: gap.round(), w: cw.round(), h: (h - 2.0 * gap).round(), scale, radius: 16.0 * scale, from, to }
+    }
+
+    /// How far a place is from the card's edge, negative inside.
+    fn out(&self, x: f32, y: f32) -> f32 {
+        let (cx, cy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
+        let (qx, qy) = (cx.abs() - self.w / 2.0 + self.radius, cy.abs() - self.h / 2.0 + self.radius);
+        let round = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() } else { qx.max(qy) };
+        round - self.radius
     }
 
     /// The color at a pixel's middle, over `under`.
     fn over(&self, under: [f32; 3], x: f32, y: f32) -> [f32; 3] {
         let (cx, cy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
-        // The distance to the edge, negative inside.
-        let (qx, qy) = (cx.abs() - self.w / 2.0 + self.radius, cy.abs() - self.h / 2.0 + self.radius);
-        let round = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() } else { qx.max(qy) };
-        let out = round - self.radius;
+        let out = self.out(x, y);
         let inside = (0.5 - out).clamp(0.0, 1.0);
-        let under = if self.dim { mix(under, [5.0, 7.0, 12.0], 0xc7 as f32 / 255.0) } else { under };
         if inside == 0.0 {
             return under;
         }
@@ -88,6 +92,58 @@ impl Card {
         let edged = mix(fill, WHITE, EDGE * (out + self.scale + 0.5).clamp(0.0, 1.0));
         mix(under, edged, inside)
     }
+
+    /// How dark the page is at a place outside the card: dimmed all over, and
+    /// more in the card's shadow, which falls a little down.
+    fn shade(&self, x: f32, y: f32) -> f32 {
+        let far = self.out(x, y - 14.0 * self.scale) / (SHADOW * self.scale);
+        let near = (1.0 - far).clamp(0.0, 1.0);
+        DIM + (0.92 - DIM) * near * near
+    }
+}
+
+/// How much the page behind the grid is dimmed, and how far the shadow goes.
+const DIM: f32 = 0.5;
+const SHADOW: f32 = 56.0;
+const DARK: [f32; 3] = [5.0, 7.0, 12.0];
+
+/// The page, dimmed, with `card` floating on it. `last` is the picture made
+/// before for the same size and card: only the page's part is made again.
+pub fn floating(page: &SharedPixelBuffer<Rgba8Pixel>, card: &Card, last: Option<SharedPixelBuffer<Rgb8Pixel>>) -> SharedPixelBuffer<Rgb8Pixel> {
+    let w = page.width() as usize;
+    let last = last.filter(|l| (l.width(), l.height()) == (page.width(), page.height()));
+    let again = last.is_some();
+    let mut px = last.unwrap_or_else(|| SharedPixelBuffer::new(page.width(), page.height()));
+    // Where nothing but the card shows, and where the shadow ends.
+    let (r, reach) = (card.radius, (SHADOW + 14.0) * card.scale);
+    let row = |y: f32, edge: f32| y > card.y + edge && y < card.y + card.h - edge;
+    let solid = (card.x + 2.0).ceil() as usize..((card.x + card.w - 2.0).max(0.0) as usize).min(w);
+    let near = (card.x - reach).max(0.0) as usize..((card.x + card.w + reach) as usize).min(w);
+    let keep = ((1.0 - DIM) * 256.0) as u32;
+    let dark = DARK.map(|c| (c * DIM * 256.0) as u32);
+    let plain = |p: &Rgba8Pixel| Rgb8Pixel {
+        r: ((p.r as u32 * keep + dark[0]) >> 8) as u8,
+        g: ((p.g as u32 * keep + dark[1]) >> 8) as u8,
+        b: ((p.b as u32 * keep + dark[2]) >> 8) as u8,
+    };
+    for (y, (to, from)) in px.make_mut_slice().chunks_exact_mut(w).zip(page.as_slice().chunks_exact(w)).enumerate() {
+        let fy = y as f32 + 0.5;
+        let shaded = if row(fy, -reach) { near.clone() } else { 0..0 };
+        let done = if again && row(fy, r) { solid.clone() } else { 0..0 };
+        for x in 0..w {
+            if done.contains(&x) {
+                continue;
+            }
+            to[x] = if shaded.contains(&x) {
+                let (p, fx) = (from[x], x as f32 + 0.5);
+                let under = if solid.contains(&x) && row(fy, r) { DARK } else { mix([p.r as f32, p.g as f32, p.b as f32], DARK, card.shade(fx, fy)) };
+                dithered(card.over(under, fx, fy), x, y)
+            } else {
+                plain(&from[x])
+            };
+        }
+    }
+    px
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
@@ -105,13 +161,17 @@ pub fn image(w: u32, h: u32, card: Option<Card>) -> Image {
         if let Some(card) = &card {
             c = card.over(c, fx, fy);
         }
-        // A fixed pattern of tiny differences hides the bands between colors
-        // this close.
-        let step = ORDER[(y % 4) as usize][(x % 4) as usize] as f32 / 16.0;
-        let [r, g, b] = c.map(|c| (c + step) as u8);
-        *p = Rgb8Pixel { r, g, b };
+        *p = dithered(c, x as usize, y as usize);
     }
     Image::from_rgb8(px)
+}
+
+/// A fixed pattern of tiny differences hides the bands between colors this
+/// close.
+fn dithered(c: [f32; 3], x: usize, y: usize) -> Rgb8Pixel {
+    let step = ORDER[y % 4][x % 4] as f32 / 16.0;
+    let [r, g, b] = c.map(|c| (c + step) as u8);
+    Rgb8Pixel { r, g, b }
 }
 
 const ORDER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
@@ -143,9 +203,28 @@ mod tests {
     #[test]
     fn the_grid_covers_all_but_a_margin() {
         let c = Card::grid(1000.0, 800.0, 1.0);
-        assert_eq!((c.x, c.y, c.w, c.h), (14.0, 14.0, 972.0, 772.0));
+        assert_eq!((c.x, c.y, c.w, c.h), (40.0, 40.0, 920.0, 720.0));
         assert_eq!(Card::grid(3000.0, 800.0, 1.5).w, 2220.0);
-        assert!(c.over([100.0; 3], 5.0, 5.0)[0] < 30.0, "dimmed around it");
+        let small = Card::grid(380.0, 600.0, 1.0);
+        assert_eq!((small.x, small.y, small.w, small.h), (14.0, 14.0, 352.0, 572.0));
+    }
+
+    #[test]
+    fn the_grid_floats_on_the_page() {
+        let page = |c: u8| {
+            let mut p = SharedPixelBuffer::<Rgba8Pixel>::new(1200, 800);
+            p.make_mut_slice().fill(Rgba8Pixel { r: c, g: c, b: c, a: 255 });
+            p
+        };
+        let c = Card::grid(1200.0, 800.0, 1.0);
+        let px = floating(&page(200), &c, None);
+        let at = |px: &SharedPixelBuffer<Rgb8Pixel>, x: usize, y: usize| px.as_slice()[y * 1200 + x].r;
+        assert!((95..110).contains(&at(&px, 2, 2)), "the page shows, dimmed");
+        assert!(at(&px, 36, 400) < 60, "a shadow at the edge");
+        assert!(at(&px, 600, 400) < 31, "nothing shows through the panel");
+        // The page changed: the same as made from nothing.
+        let again = floating(&page(90), &c, Some(px));
+        assert!(again.as_slice() == floating(&page(90), &c, None).as_slice());
     }
 
     #[test]

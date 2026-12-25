@@ -1,7 +1,7 @@
 //! Shows a window filled from a JSON snapshot and saves a picture of it:
 //! cargo run --example preview -- snap.json 1280x820 out.png [step ...]
 //! A step is what a click would do, such as `tab=settings`, `act:grid=slug`
-//! or `query=text`.
+//! `query=text`, `size=1000x700`, `y=-300` (scrolls the grid) or `wait=900`.
 
 use checkin_ui::ui::{App, Then, Ui};
 use checkin_ui::{Snapshot, A, S};
@@ -37,22 +37,37 @@ fn main() {
     let (ui2, out) = (ui.clone(), args[2].clone());
     let steps: Vec<String> = args[3..].to_vec();
     Timer::single_shot(Duration::from_millis(600), move || {
-        for s in &steps {
-            let Some((k, v)) = s.split_once('=') else { continue };
-            match k {
-                "tab" => ui2.win.global::<S>().set_tab(v.into()),
-                "query" => {
-                    ui2.win.global::<S>().set_query(v.into());
-                    ui2.win.global::<A>().invoke_text("search".into(), "".into(), v.into());
-                }
-                _ => ui2.win.global::<A>().invoke_act(k.trim_start_matches("act:").into(), v.into()),
-            }
-        }
-        Timer::single_shot(Duration::from_millis(700), move || {
-            let px = ui2.win.window().take_snapshot().unwrap();
-            image::save_buffer(&out, px.as_bytes(), px.width(), px.height(), image::ColorType::Rgba8).unwrap();
-            slint::quit_event_loop().unwrap();
-        });
+        go(ui2, steps, out);
     });
     slint::run_event_loop().unwrap();
+}
+
+/// Takes the steps one by one, then the picture.
+fn go(ui2: Rc<Ui>, mut steps: Vec<String>, out: String) {
+    while !steps.is_empty() {
+        let s = steps.remove(0);
+        let Some((k, v)) = s.split_once('=') else { continue };
+        match k {
+            "wait" => {
+                let ms = v.parse().unwrap();
+                return Timer::single_shot(Duration::from_millis(ms), move || go(ui2, steps, out));
+            }
+            "size" => {
+                let (w, h) = v.split_once('x').unwrap();
+                ui2.win.window().set_size(slint::LogicalSize::new(w.parse().unwrap(), h.parse().unwrap()));
+            }
+            "y" => ui2.win.global::<S>().set_grid_y(v.parse().unwrap()),
+            "tab" => ui2.win.global::<S>().set_tab(v.into()),
+            "query" => {
+                ui2.win.global::<S>().set_query(v.into());
+                ui2.win.global::<A>().invoke_text("search".into(), "".into(), v.into());
+            }
+            _ => ui2.win.global::<A>().invoke_act(k.trim_start_matches("act:").into(), v.into()),
+        }
+    }
+    Timer::single_shot(Duration::from_millis(700), move || {
+        let px = ui2.win.window().take_snapshot().unwrap();
+        image::save_buffer(&out, px.as_bytes(), px.width(), px.height(), image::ColorType::Rgba8).unwrap();
+        slint::quit_event_loop().unwrap();
+    });
 }
