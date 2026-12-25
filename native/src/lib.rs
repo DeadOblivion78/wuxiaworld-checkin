@@ -9,6 +9,7 @@ mod fmt;
 mod forecast;
 mod log;
 mod model;
+pub mod pace;
 mod place;
 mod plan;
 mod present;

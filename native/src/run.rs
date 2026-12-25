@@ -183,6 +183,7 @@ impl Shell {
     /// click or a key in a window that already was.
     fn watch(&self, ui: &Rc<Ui>, menu: bool) {
         let me = self.me.clone();
+        let pace = ui.pace.clone();
         ui.win.window().on_winit_window_event(move |_, e| {
             let Some(shell) = me.upgrade() else { return EventResult::Propagate };
             match e {
@@ -195,7 +196,7 @@ impl Shell {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) if !menu => shell.main_moved(),
                 _ => {}
             }
-            EventResult::Propagate
+            pace.event(e)
         });
     }
 
