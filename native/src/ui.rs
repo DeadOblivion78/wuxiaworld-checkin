@@ -6,12 +6,12 @@ use crate::view::{View, SORTS};
 use crate::pace::Pace;
 use crate::{backdrop, covers, fmt, plan, present, view, wheel, AppWindow, A, S};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Global, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Called with the app's answer to a command.
 pub type Then = Box<dyn FnOnce(Result<Value, String>)>;
@@ -30,6 +30,16 @@ struct Grid {
     open: Vec<String>,
     /// What the lines were last drawn from.
     drawn: String,
+}
+
+/// The window's background: the page's own, and with the grid open a picture
+/// of the page with the grid's panel on it.
+#[derive(Default)]
+struct Backdrop {
+    /// What the page's was made for, in physical pixels.
+    made_for: ((u32, u32), Option<backdrop::Card>),
+    page: Image,
+    floating: Option<(backdrop::Card, SharedPixelBuffer<Rgb8Pixel>)>,
 }
 
 #[derive(Default)]
@@ -63,8 +73,11 @@ pub struct Ui {
     second: Timer,
     pub pace: Rc<Pace>,
     importing: Cell<bool>,
-    /// What the background was made for, in physical pixels.
-    backdrop: Cell<((u32, u32), Option<backdrop::Card>)>,
+    backdrop: RefCell<Backdrop>,
+    /// When the picture of the page behind the grid was taken, and whether
+    /// the page has changed since.
+    posed: Cell<Option<Instant>>,
+    stale: Cell<bool>,
     me: Weak<Ui>,
 }
 
@@ -120,6 +133,8 @@ impl Ui {
             second: Timer::default(),
             importing: Cell::new(false),
             backdrop: Default::default(),
+            posed: Default::default(),
+            stale: Default::default(),
             me: me.clone(),
         });
         let g = ui.win.global::<S>();
@@ -163,20 +178,66 @@ impl Ui {
     /// novel list in it, has changed. At its exact size, drawing it is only
     /// copying.
     pub fn fit(&self) {
+        if self.g().get_posing() {
+            // Asked by something made for the picture being taken: after that.
+            let me = self.me.clone();
+            return Timer::single_shot(Duration::ZERO, move || if let Some(ui) = me.upgrade() { ui.fit() });
+        }
         let (size, scale) = (self.win.window().size(), self.win.window().scale_factor());
         let size = (size.width, size.height);
-        let card = if self.g().get_grid_open() {
-            Some(backdrop::Card::grid(size.0 as f32, size.1 as f32, scale))
-        } else if self.win.get_wide() {
+        let card = if self.win.get_wide() {
             let b = self.g().get_list_box();
             let px = |v: f32| (v * scale).round();
             Some(backdrop::Card::list(px(b.x), px(b.y), px(b.x + b.width) - px(b.x), px(b.y + b.height) - px(b.y), scale))
         } else {
             None
         };
-        if size.0 > 0 && size.1 > 0 && self.backdrop.replace((size, card)) != (size, card) {
-            self.g().set_backdrop(backdrop::image(size.0, size.1, card));
+        if size.0 == 0 || size.1 == 0 {
+            return;
         }
+        let mut b = self.backdrop.borrow_mut();
+        let new = b.made_for != (size, card);
+        if new {
+            b.made_for = (size, card);
+            b.page = backdrop::image(size.0, size.1, card);
+        }
+        let open = self.g().get_grid_open();
+        if !open && (b.floating.take().is_some() || new) {
+            self.g().set_backdrop(b.page.clone());
+        }
+        drop(b);
+        if open && new {
+            self.pose();
+        }
+    }
+
+    /// Keeps the picture behind the grid up to date, now and then: it takes
+    /// much longer than a frame, so never while something moves.
+    fn keep_posed(&self) {
+        let Some(age) = self.posed.get().filter(|_| self.g().get_grid_open()).map(|t| t.elapsed()) else { return };
+        if age > Duration::from_secs(if self.stale.get() { 5 } else { 60 }) {
+            self.pose();
+        }
+    }
+
+    /// Takes a new picture of the page behind the chapter grid. The page
+    /// itself isn't drawn there: the grid scrolls as if nothing were behind it.
+    fn pose(&self) {
+        let (g, win) = (self.g(), self.win.window());
+        self.posed.set(Some(Instant::now()));
+        self.stale.set(false);
+        g.set_backdrop(self.backdrop.borrow().page.clone());
+        g.set_posing(true);
+        let page = win.take_snapshot();
+        g.set_posing(false);
+        let mut b = self.backdrop.borrow_mut();
+        // Without a picture, the panel is on the plain background.
+        let Some(page) = page.ok().or_else(|| b.page.to_rgba8()) else { return };
+        let card = backdrop::Card::grid(page.width() as f32, page.height() as f32, win.scale_factor());
+        let last = b.floating.take().filter(|f| f.0 == card).map(|f| f.1);
+        let px = backdrop::floating(&page, &card, last);
+        g.set_backdrop(Image::from_rgb8(px.clone()));
+        b.floating = Some((card, px));
     }
 
     /// Countdowns run only while the window can be seen.
@@ -196,6 +257,7 @@ impl Ui {
             let Some(ui) = me.upgrade() else { return };
             if !ui.pace.moving() {
                 ui.tick();
+                ui.keep_posed();
             }
             ui.each_second();
         });
@@ -230,6 +292,7 @@ impl Ui {
     }
 
     pub fn render(&self) {
+        self.stale.set(true);
         let Some(snap) = self.snap() else { return };
         let (g, st, se, now) = (self.g(), &snap.status, &snap.settings, self.now());
         g.set_who(s(present::who(st)));
@@ -494,6 +557,7 @@ impl Ui {
                 self.stories.set_row_data(i, r);
             }
         }
+        self.stale.set(true);
         self.data.borrow_mut().covers.insert(key, (file, img));
         self.grid_cover();
     }
@@ -514,8 +578,9 @@ impl Ui {
             ui.render_grid();
             ui.grid_cover();
             ui.g().set_grid_y(0.0);
+            // Before the grid is made: made while hidden, its list stays empty.
+            ui.pose();
             ui.g().set_grid_open(true);
-            ui.fit();
             ui.win.invoke_focus_keys(); // Escape closes it
             ui.tick();
         }));

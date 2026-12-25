@@ -187,7 +187,7 @@ component Title inherits Rectangle {
             text: root.s.title;
             font-size: root.font;
             font-weight: 600;
-            color: area.has-hover ? T.accent2 : T.text;
+            color: area.has-hover && !S.posing ? T.accent2 : T.text;
             min-width: 0px;
             horizontal-stretch: 1;
         }
@@ -244,7 +244,7 @@ component WideRow inherits Rectangle {
     property <length> font: root.big ? 12.5px : 11.5px;
     // A clipped row that's out of view is skipped whole, however long the list.
     clip: true;
-    background: hover.has-hover ? #ffffff08 : transparent;
+    background: hover.has-hover && !S.posing ? #ffffff08 : transparent;
     hover := TouchArea {
         HorizontalLayout {
             padding-left: S.scan-selected ? 28px : 0px; // and the strut's gap
@@ -321,7 +321,7 @@ component WideRow inherits Rectangle {
             HorizontalLayout { width: 44px; alignment: end; VerticalLayout { alignment: center; Toggle { mini: true; on: root.s.enabled; tip: "Read this story"; toggled(on) => { A.flag("enabled", root.s.slug, on); } } } }
         }
         if S.scan-selected : Tick { x: 14px; on: root.s.pick; tip: "Include in Refresh, Full scan and Deep scan"; toggled(on) => { A.flag("pick", root.s.slug, on); } }
-        if hover.has-hover : More { x: parent.width - self.width - 14px; y: 3px; s: root.s; }
+        if hover.has-hover && !S.posing : More { x: parent.width - self.width - 14px; y: 3px; s: root.s; }
     }
     if root.s.complete : Rectangle { x: 0; width: 3px; background: T.good; }
     Rectangle { y: parent.height - 1px; height: 1px; background: T.line; }
@@ -334,7 +334,7 @@ component CompactRow inherits Rectangle {
     border-radius: 12px;
     border-width: 1px;
     border-color: T.edge;
-    background: hover.has-hover ? T.glass2 : T.glass;
+    background: hover.has-hover && !S.posing ? T.glass2 : T.glass;
     clip: true;
     hover := TouchArea {
         HorizontalLayout {
@@ -384,7 +384,7 @@ component CompactRow inherits Rectangle {
                     TipArea { tip: root.s.pct-tip; }
                 }
                 HorizontalLayout { alignment: end; Toggle { mini: true; on: root.s.enabled; tip: "Read this story"; toggled(on) => { A.flag("enabled", root.s.slug, on); } } }
-                if hover.has-hover : HorizontalLayout { alignment: end; More { s: root.s; } }
+                if hover.has-hover && !S.posing : HorizontalLayout { alignment: end; More { s: root.s; } }
             }
         }
         if S.scan-selected : Tick { x: 10px; on: root.s.pick; tip: "Include in Refresh, Full scan and Deep scan"; toggled(on) => { A.flag("pick", root.s.slug, on); } }

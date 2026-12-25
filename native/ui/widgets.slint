@@ -465,7 +465,7 @@ export component Cover inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     if root.has-image : Image { width: 100%; height: 100%; source: root.source; image-fit: cover; }
     if !root.has-image : Label { text: root.initials; font-size: root.font; font-weight: 700; color: white; }
-    Rectangle { border-radius: root.radius; border-width: area.has-hover ? 2px : 1px; border-color: area.has-hover ? T.accent2 : #ffffff1f; }
+    Rectangle { border-radius: root.radius; border-width: area.has-hover && !S.posing ? 2px : 1px; border-color: area.has-hover && !S.posing ? T.accent2 : #ffffff1f; }
     area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;

@@ -74,6 +74,8 @@ export struct Box { x: length, y: length, width: length, height: length }
 
 export global S {
     in property <image> backdrop;
+    // On while a picture of the page behind the chapter grid is taken.
+    in property <bool> posing;
     // Where the novel list's card is; the picture has the card in it.
     in-out property <Box> list-box;
     in property <string> font: "Segoe UI";

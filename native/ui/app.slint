@@ -154,9 +154,10 @@ export component AppWindow inherits Window {
             reject
         }
 
-        // The chapter grid covers all of this, so it isn't drawn behind it.
+        // Behind the chapter grid, a picture of this is shown instead (Ui::pose):
+        // drawing it all under the grid would slow scrolling down.
         if root.wide : VerticalLayout {
-            visible: !S.grid-open;
+            visible: !S.grid-open || S.posing;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 16px;
@@ -195,7 +196,7 @@ export component AppWindow inherits Window {
         }
 
         if !root.wide : VerticalLayout {
-            visible: !S.grid-open;
+            visible: !S.grid-open || S.posing;
             page := Scroller {
                 // The card, then the tab, all in one column that scrolls.
                 vertical-stretch: 1;
@@ -242,7 +243,7 @@ export component AppWindow inherits Window {
         }
 
         if S.grid-open : Grid { }
-        if root.frameless : Rectangle { border-width: 1px; border-color: T.edge; }
+        if root.frameless && !S.posing : Rectangle { border-width: 1px; border-color: T.edge; }
     }
 
     // The tooltip, after a short rest.
@@ -254,7 +255,7 @@ export component AppWindow inherits Window {
         running: false;
         triggered => { root.tip-on = Tip.text != ""; self.stop(); }
     }
-    if root.tip-on && Tip.text != "" : Rectangle {
+    if root.tip-on && Tip.text != "" && !S.posing : Rectangle {
         property <length> w: min(330px, min(root.width - 16px, one.preferred-width + 18px));
         property <bool> below: Tip.y + Tip.h + 6px + self.height < root.height - 6px;
         x: Tip.x.clamp(8px, max(8px, root.width - self.w - 8px));

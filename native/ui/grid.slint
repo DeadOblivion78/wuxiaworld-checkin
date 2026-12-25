@@ -124,12 +124,17 @@ component Line inherits Rectangle {
 
 export component Grid inherits Rectangle {
     property <bool> narrow: root.width < 700px;
-    // The panel and the dimmed margin around it are in the window's backdrop.
+    // How far the panel is from the window's edges, as in backdrop.rs.
+    property <length> gap: root.width < 1000px ? 14px : (root.height * 0.05).clamp(24px, 72px);
+    // Hidden for the moment a picture of the page behind is taken.
+    visible: !S.posing;
+    // The panel, its shadow and the dimmed page around it are in the window's
+    // backdrop.
     // Swallow clicks meant for the window behind.
     TouchArea { clicked => { A.act("grid-close", ""); } scroll-event => { accept } }
     Rectangle {
-        width: min(1480px, root.width - 28px);
-        height: root.height - 28px;
+        width: min(1480px, root.width - 2 * root.gap);
+        height: root.height - 2 * root.gap;
         clip: true;
         TouchArea { }
         VerticalLayout {
