@@ -3,6 +3,7 @@
 //! same exe started with `--ui`), which ends when they're closed, so the app
 //! in the tray stays small.
 
+mod backdrop;
 mod covers;
 mod fmt;
 mod forecast;

@@ -24,8 +24,11 @@ jobs:
       - run: npm ci
       - run: npx tauri build --bundles nsis
         env: { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
+      - run: cargo build --release -p checkin-ui --example scroll --manifest-path src-tauri/Cargo.toml
+        env: { CARGO_PROFILE_RELEASE_LTO: "false", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
       - run: |
           mkdir app
+          cp src-tauri/target/release/examples/scroll.exe app
           cp src-tauri/target/release/wuxiaworld-checkin.exe app
           cp src-tauri/target/release/bundle/nsis/*-setup.exe app/new-setup.exe
         shell: bash
@@ -37,7 +40,7 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      matrix: { part: [open, use, fault, restart, busy, update] }
+      matrix: { part: [open, use, fault, restart, busy, scroll, update] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

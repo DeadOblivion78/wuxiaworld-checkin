@@ -114,6 +114,8 @@ export component AppWindow inherits Window {
     callback find() -> bool;
     // The window became wide or narrow, which changes what the list shows.
     changed wide => { A.act("wide", ""); }
+    changed width => { A.act("size", ""); }
+    changed height => { A.act("size", ""); }
     title: S.menu ? "Wuxiaworld stories" : "Wuxiaworld Check-In";
     icon: @image-url("../../src-tauri/icons/128x128.png");
     no-frame: root.frameless;
@@ -126,15 +128,15 @@ export component AppWindow inherits Window {
     preferred-width: 380px;
     preferred-height: 600px;
     // A soft blue light in the top left corner and a green one bottom right.
-    Rectangle {
-        property <length> rx: root.width * 1.2;
-        property <length> ry: root.height * 0.6;
-        background: @radial-gradient(ellipse self.rx self.ry at 0px 0px, #4f8cff2e 0%, #4f8cff00 60%);
-    }
-    Rectangle {
-        property <length> rx: root.width * 0.9;
-        property <length> ry: root.height * 0.5;
-        background: @radial-gradient(ellipse self.rx self.ry at root.width root.height, #3ee0a114 0%, #3ee0a100 60%);
+    // One picture, made once per window size (backdrop.rs): working out the
+    // gradients for every frame made scrolling slow.
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        source: S.backdrop;
+        image-fit: fill;
     }
 
     forward-focus: keys;
@@ -152,7 +154,9 @@ export component AppWindow inherits Window {
             reject
         }
 
+        // The chapter grid covers all of this, so it isn't drawn behind it.
         if root.wide : VerticalLayout {
+            visible: !S.grid-open;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 16px;
@@ -191,6 +195,7 @@ export component AppWindow inherits Window {
         }
 
         if !root.wide : VerticalLayout {
+            visible: !S.grid-open;
             page := Scroller {
                 // The card, then the tab, all in one column that scrolls.
                 vertical-stretch: 1;

@@ -3,7 +3,7 @@
 
 use crate::model::{ChapterMap, Settings, Snapshot, Story};
 use crate::view::{View, SORTS};
-use crate::{covers, fmt, plan, present, view, AppWindow, A, S};
+use crate::{backdrop, covers, fmt, plan, present, view, AppWindow, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -61,6 +61,8 @@ pub struct Ui {
     flash_timer: Timer,
     second: Timer,
     importing: Cell<bool>,
+    /// What the background was made for, in physical pixels.
+    backdrop: Cell<((u32, u32), Option<backdrop::Card>)>,
     me: Weak<Ui>,
 }
 
@@ -112,6 +114,7 @@ impl Ui {
             flash_timer: Timer::default(),
             second: Timer::default(),
             importing: Cell::new(false),
+            backdrop: Default::default(),
             me: me.clone(),
         });
         let g = ui.win.global::<S>();
@@ -147,6 +150,26 @@ impl Ui {
 
     fn now(&self) -> i64 {
         local_now() + self.data.borrow().skew
+    }
+
+    /// Makes the background again when the window's size, or the place of the
+    /// novel list in it, has changed. At its exact size, drawing it is only
+    /// copying.
+    pub fn fit(&self) {
+        let (size, scale) = (self.win.window().size(), self.win.window().scale_factor());
+        let size = (size.width, size.height);
+        let card = if self.g().get_grid_open() {
+            Some(backdrop::Card::grid(size.0 as f32, size.1 as f32, scale))
+        } else if self.win.get_wide() {
+            let b = self.g().get_list_box();
+            let px = |v: f32| (v * scale).round();
+            Some(backdrop::Card::list(px(b.x), px(b.y), px(b.x + b.width) - px(b.x), px(b.y + b.height) - px(b.y), scale))
+        } else {
+            None
+        };
+        if size.0 > 0 && size.1 > 0 && self.backdrop.replace((size, card)) != (size, card) {
+            self.g().set_backdrop(backdrop::image(size.0, size.1, card));
+        }
     }
 
     /// Countdowns run only while the window can be seen.
@@ -474,6 +497,7 @@ impl Ui {
             ui.grid_cover();
             ui.g().set_grid_y(0.0);
             ui.g().set_grid_open(true);
+            ui.fit();
             ui.win.invoke_focus_keys(); // Escape closes it
             ui.tick();
         }));
@@ -482,6 +506,7 @@ impl Ui {
     fn close_grid(&self) {
         self.data.borrow_mut().grid = None;
         self.g().set_grid_open(false);
+        self.fit();
         self.g().set_grid_lines(Default::default());
         self.win.invoke_focus_keys();
     }
@@ -695,7 +720,11 @@ impl Ui {
             }),
             "sort-dir" => self.change_view(|v| v.dir = -v.dir),
             "clear-view" => self.clear_view(),
-            "wide" => self.render_stories(),
+            "size" => self.fit(),
+            "wide" => {
+                self.fit();
+                self.render_stories();
+            }
             "edit" => {
                 // One editor at a time, holding the link picked before.
                 let url = self.snap().and_then(|x| x.stories.iter().find(|x| x.slug == arg && x.pinned_start)?.chapter_url.clone());

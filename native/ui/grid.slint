@@ -122,16 +122,12 @@ component Line inherits Rectangle {
 
 export component Grid inherits Rectangle {
     property <bool> narrow: root.width < 700px;
-    background: #05070cc7;
+    // The panel and the dimmed margin around it are in the window's backdrop.
     // Swallow clicks meant for the window behind.
     TouchArea { clicked => { A.act("grid-close", ""); } scroll-event => { accept } }
     Rectangle {
         width: min(1480px, root.width - 28px);
         height: root.height - 28px;
-        border-radius: 16px;
-        border-width: 1px;
-        border-color: T.edge;
-        background: @linear-gradient(160deg, #1e2432, #10141e);
         clip: true;
         TouchArea { }
         VerticalLayout {

@@ -1,4 +1,4 @@
-import { T, S, A, Tip, Story, Ticks } from "theme.slint";
+import { T, S, A, Tip, Story, Ticks, Box } from "theme.slint";
 import { Label, Icon, TipArea, Btn, Link, IconBtn, Toggle, Tick, Seg, Field, Select, Bar, Mark, Cover, Caps, Scroller } from "widgets.slint";
 
 component Fav inherits IconBtn {
@@ -469,10 +469,11 @@ component Empty inherits HorizontalLayout {
 export component WideStories inherits Rectangle {
     public function search() { box.select(); }
     public function to-top() { list.top(); }
-    background: T.card;
-    border-width: 1px;
-    border-color: T.edge;
-    border-radius: 14px;
+    // The card itself is part of the window's backdrop, or every frame of
+    // scrolling would have to blend it in again.
+    property <Box> box-now: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height };
+    changed box-now => { S.list-box = self.box-now; A.act("size", ""); }
+    init => { S.list-box = self.box-now; A.act("size", ""); }
     clip: true;
     property <length> inner: root.width - 14px * 2 - (S.scan-selected ? 28px : 0px) - 8px;
     // What's left after the novel, the chapter and the switch.
