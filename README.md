@@ -42,8 +42,10 @@ Download the latest installer from
    - By default a story starts at its **Continue Reading** chapter. To pick
      the chapter yourself, paste a chapter link (for example
      `https://www.wuxiaworld.com/novel/overgeared/og-chapter-21`) into the add
-     box, or click the story's chapter (or ✎) and paste one there. **Use
-     Continue Reading** switches back.
+     box, or click the ✎ next to the story's chapter and paste one there.
+     **Use Continue Reading** switches back.
+   - Click the chapter to open it in your browser, or the novel's title to
+     open the novel's main page.
    - With many novels, the big window shows about 10 at a time and scrolls.
      **Search your novels** (Ctrl+F) finds one by title, **Show** filters the
      list (free chapter ready, has gaps, chapter count and more) and **Sort

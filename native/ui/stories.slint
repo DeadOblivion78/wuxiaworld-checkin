@@ -61,7 +61,9 @@ component Chapters inherits VerticalLayout {
         VerticalLayout { alignment: center; Mark { state: root.s.cur; } }
         chapter := Rectangle {
             height: 19px;
-            horizontal-stretch: 1;
+            // As wide as its text, so the edit button follows it; a long
+            // title is cut short to leave room for the button.
+            horizontal-stretch: 0;
             border-radius: 5px;
             background: open.has-hover ? T.glass-hi : transparent;
             HorizontalLayout {
@@ -69,21 +71,23 @@ component Chapters inherits VerticalLayout {
                 padding-right: 3px;
                 spacing: 5px;
                 if root.s.ch-label != "" : Label { text: root.s.ch-label; font-size: root.big; font-weight: 600; horizontal-stretch: 0; overflow: root.s.ch-title == "" ? elide : clip; }
-                Label { text: root.s.ch-title; font-size: root.big; color: open.has-hover ? T.text : T.muted; horizontal-stretch: root.s.pinned ? 0 : 1; min-width: 0px; }
-                if root.s.pinned : Label { text: "•"; color: T.accent2; horizontal-stretch: 1; }
+                if root.s.ch-title != "" : Label { text: root.s.ch-title; font-size: root.big; color: open.has-hover ? T.text : T.muted; horizontal-stretch: 0; min-width: 0px; }
+                if root.s.pinned : Label { text: "•"; color: T.accent2; horizontal-stretch: 0; overflow: clip; }
             }
             open := TouchArea {
                 mouse-cursor: pointer;
                 accessible-role: button;
-                accessible-label: "Change start chapter of " + root.s.title;
-                accessible-action-default => { A.act("edit", root.s.slug); }
-                clicked => { Tip.hide(root.s.ch-tip); A.act("edit", root.s.slug); }
+                accessible-label: root.s.ch-tip;
+                accessible-action-default => { A.act("open-chapter", root.s.slug); }
+                clicked => { Tip.hide(root.s.ch-tip); A.act("open-chapter", root.s.slug); }
                 changed has-hover => {
                     if self.has-hover { Tip.show(root.s.ch-tip, self.absolute-position.x, self.absolute-position.y, self.height); }
                     else { Tip.hide(root.s.ch-tip); }
                 }
             }
         }
+        IconBtn { size: 19px; d: T.pencil; tip: "Change the chapter link"; clicked => { A.act("edit", root.s.slug); } }
+        Rectangle { min-width: 0px; horizontal-stretch: 1; }
     }
     if root.k.next != "" : HorizontalLayout {
         spacing: 9px;
@@ -161,7 +165,7 @@ component Chapters inherits VerticalLayout {
 
 component More inherits Rectangle {
     in property <Story> s;
-    width: 78px;
+    width: 52px;
     height: 26px;
     border-radius: 7px;
     background: #181d28;
@@ -171,7 +175,6 @@ component More inherits Rectangle {
         padding: 1px;
         spacing: 2px;
         alignment: center;
-        IconBtn { d: T.pencil; tip: "Change start chapter"; clicked => { A.act("edit", root.s.slug); } }
         IconBtn { d: T.up-arrow; tip: root.s.up-tip; enabled: root.s.can-up; clicked => { A.act("up", root.s.slug); } }
         IconBtn { d: T.cross; tip: "Remove"; clicked => { A.act("remove", root.s.slug); } }
     }

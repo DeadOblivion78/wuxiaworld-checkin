@@ -721,14 +721,19 @@ async fn test_direct(app: AppHandle) -> Result<String, String> {
     direct::run_test(&app).await
 }
 
-/// Open a story's listed chapter (or its novel page) in the default browser.
-fn open_story(app: AppHandle, slug: String) -> Result<(), String> {
+/// The novel's own page, or its listed chapter if there is one.
+fn story_link(s: &Story, chapter: bool) -> String {
+    let novel = format!("{}/novel/{}", *bridge::SITE, s.slug);
+    s.chapter_url.clone().filter(|u| chapter && u.starts_with(&format!("{novel}/"))).unwrap_or(novel)
+}
+
+/// Open a story's novel page or listed chapter in the default browser.
+fn open_story(app: AppHandle, slug: String, chapter: bool) -> Result<(), String> {
     let url = {
         let st = app.state::<AppState>();
         let d = st.data.lock().unwrap();
         let s = d.stories.iter().find(|s| s.slug == slug).ok_or("Story not found")?;
-        let novel = format!("{}/novel/{}", *bridge::SITE, s.slug);
-        s.chapter_url.clone().filter(|u| u.starts_with(&format!("{novel}/"))).unwrap_or(novel)
+        story_link(s, chapter)
     };
     let url = url.split('#').next().unwrap_or(&url).to_string();
     // Only plain site links, so nothing odd ever reaches the shell.
@@ -885,7 +890,7 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
         "set_story_favorite" => to_json(set_story_favorite(app, arg(&args, "slug")?, arg(&args, "on")?)),
         "set_story_scan" => to_json(set_story_scan(app, arg(&args, "slug")?, arg(&args, "on")?)),
         "test_direct" => to_json(test_direct(app).await?),
-        "open_story" => to_json(open_story(app, arg(&args, "slug")?)?),
+        "open_story" => to_json(open_story(app, arg(&args, "slug")?, arg(&args, "chapter")?)?),
         "clear_halt" => to_json(clear_halt(app)),
         "sign_in" => to_json(sign_in(app).await?),
         "sign_out" => to_json(sign_out(app).await?),
@@ -1086,6 +1091,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn title_opens_the_novel_and_chapter_the_chapter() {
+        let novel = format!("{}/novel/overgeared", *bridge::SITE);
+        let mut s = Story { slug: "overgeared".into(), chapter_url: Some(format!("{novel}/og-chapter-21")), ..Default::default() };
+        assert_eq!(story_link(&s, false), novel);
+        assert_eq!(story_link(&s, true), format!("{novel}/og-chapter-21"));
+        // Without a chapter of this novel, both open the novel.
+        s.chapter_url = Some(format!("{novel}-2/chapter-1"));
+        assert_eq!(story_link(&s, true), novel);
+        s.chapter_url = None;
+        assert_eq!(story_link(&s, true), novel);
+    }
 
     #[test]
     fn parses_links() {
