@@ -113,7 +113,7 @@ pub fn story(snap: &Snapshot, s: &Story, now: i64, can_up: bool, up_tip: &str) -
     crate::Story {
         slug: s.slug.as_str().into(),
         title: s.name().into(),
-        title_tip: format!("Open {} in your browser", chapter.unwrap_or(s.name())).into(),
+        title_tip: format!("Open {} in your browser", s.name()).into(),
         initials: initials(s).into(),
         c1,
         c2,
@@ -155,8 +155,8 @@ pub fn story(snap: &Snapshot, s: &Story, now: i64, can_up: bool, up_tip: &str) -
         ch_label: label.into(),
         ch_title: title.into(),
         ch_tip: format!(
-            "{}{}. Click to change where this story starts",
-            chapter.unwrap_or("Continue Reading"),
+            "Open {}{} in your browser",
+            chapter.unwrap_or(if s.chapter_url.is_some() { "this chapter" } else { "the novel's page" }),
             if s.pinned_start { " (your pick)" } else { "" }
         )
         .into(),

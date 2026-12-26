@@ -818,7 +818,8 @@ impl Ui {
             "follow" => self.start_at(arg, Value::Null),
             "up" => self.call("move_story", json!({ "slug": arg, "up": true })),
             "remove" => self.call("remove_story", json!({ "slug": arg })),
-            "open" => self.call("open_story", json!({ "slug": arg })),
+            "open" => self.call("open_story", json!({ "slug": arg, "chapter": false })),
+            "open-chapter" => self.call("open_story", json!({ "slug": arg, "chapter": true })),
             "log" => {
                 if let Ok(run) = arg.parse::<i64>() {
                     let mut d = self.data.borrow_mut();
