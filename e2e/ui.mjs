@@ -58,6 +58,23 @@ for (let i = 0; i < 3; i++) {
   ui.send({ t: 'state', snap: snap() });
   ui.send({ t: 'close-main' }); await ui.until('closed', 'main');
 }
+// The animation of a scan and a run, in a window opened halfway and closed
+// before the end. Steps out of order or unknown are no trouble.
+const slugs = snap().stories.map((x) => x.slug);
+const step = (step, ago = 0) => ui.send({ t: 'step', ago, step });
+step({ do: 'read' }); step({ do: 'dance' });
+step({ do: 'scan', novels: slugs }, 400); step({ do: 'done', slug: slugs[0], ok: true, free: 2 }, 100);
+ui.send(main(true)); await ui.until('shown', 'main');
+for (const slug of slugs.slice(1)) { step({ do: 'start', slug }); step({ do: 'done', slug, ok: slug !== slugs[3], free: 0 }); await wait(40); }
+step({ do: 'end', ok: true });
+await shot('scan');
+step({ do: 'run', goal: 10, read: 1, paid: [], novels: slugs }); step({ do: 'asked', slug: slugs[1], free: 1 });
+step({ do: 'plan', cards: [slugs[1]] }); step({ do: 'unlock', slug: slugs[1] }); step({ do: 'opened', ok: true, ms: 1000 });
+await wait(1200);
+step({ do: 'read' }); step({ do: 'paid', goal: 2, keys: 2 });
+await shot('run');
+ui.send({ t: 'close-main' }); await ui.until('closed', 'main');
+step({ do: 'end', ok: true });
 // Closed before it was even drawn, and a change of app style while open.
 ui.send(main(true)); ui.send({ t: 'close-main' }); await ui.until('closed', 'main');
 ui.heard.length = 0;

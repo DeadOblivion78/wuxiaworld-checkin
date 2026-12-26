@@ -4,7 +4,8 @@
 
 use crate::model::Snapshot;
 use crate::place::{self, Rect, Screen};
-use crate::ui::{App, Then, Ui};
+use crate::show::{Show, Step};
+use crate::ui::{self, App, Then, Ui};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -36,6 +37,8 @@ enum Msg {
     /// First of all: where the cover images are.
     Init { covers: PathBuf },
     State { snap: Value },
+    /// A step of a scan or run, `ago` ms ago, for the header's animation.
+    Step { step: Step, ago: i64 },
     /// Show the main window (or popup). `toggle`: hide it if it's there.
     Main { window: bool, toggle: bool, focus: bool, anchor: Option<Rect>, geom: Option<Geom> },
     CloseMain,
@@ -97,6 +100,8 @@ struct Shell {
     covers: RefCell<PathBuf>,
     font: &'static str,
     snap: RefCell<Option<Rc<Snapshot>>>,
+    /// The animation as it is now, for a window opened halfway.
+    show: RefCell<Show>,
     main: RefCell<Option<Main>>,
     menu: RefCell<Option<Rc<Ui>>>,
     menu_shown: Cell<bool>,
@@ -145,6 +150,14 @@ impl Shell {
                 }
                 Err(e) => self.pipe.event("problem", json!({ "text": format!("couldn't read the app's state: {e}") })),
             },
+            Msg::Step { step, ago } => {
+                let at = ui::clock() - ago.max(0) as f64 / 1000.0;
+                self.show.borrow_mut().step(step, at);
+                let main = self.main.borrow().as_ref().map(|m| m.ui.clone());
+                if let Some(ui) = main {
+                    ui.play(self.show.borrow().clone());
+                }
+            }
             Msg::Main { window, toggle, focus, anchor, geom } => self.show_main(window, toggle, focus, anchor, geom),
             Msg::CloseMain => self.close_main(),
             Msg::Menu { anchor } => {
@@ -169,6 +182,9 @@ impl Shell {
             Ok(ui) => {
                 if let Some(s) = self.snap.borrow().clone() {
                     ui.apply(s);
+                }
+                if !menu {
+                    ui.play(self.show.borrow().clone());
                 }
                 Some(ui)
             }
@@ -419,6 +435,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         covers: Default::default(),
         font: font(),
         snap: Default::default(),
+        show: Default::default(),
         main: Default::default(),
         menu: Default::default(),
         menu_shown: Default::default(),

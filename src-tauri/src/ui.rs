@@ -25,6 +25,9 @@ enum Out {
     Changed,
     /// A message, sent after the state as it is now.
     Say(Value),
+    /// A step of a scan or run, for the animation. The state waits for its
+    /// own beat: drawing it takes the window longer than a frame.
+    Step(Value),
 }
 
 struct Proc {
@@ -42,6 +45,9 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 /// A window asked for that hasn't opened yet, in case the process was just
 /// ending by itself.
 static WANTED: Mutex<Option<Value>> = Mutex::new(None);
+/// The steps of the scan or run going on, with when each was, for a window
+/// opened halfway. Locked only while holding PROC, so none comes twice.
+static STEPS: Mutex<Vec<(i64, Value)>> = Mutex::new(Vec::new());
 static RECOVERIES: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 fn proc_lock() -> std::sync::MutexGuard<'static, Option<Proc>> {
@@ -67,6 +73,12 @@ fn feed(app: AppHandle, mut to: ChildStdin, rx: Receiver<Out>) {
         let say = match next {
             Ok(Out::Changed) => {
                 changed = true;
+                continue;
+            }
+            Ok(Out::Step(v)) => {
+                if to.write_all(format!("{v}\n").as_bytes()).and_then(|_| to.flush()).is_err() {
+                    return;
+                }
                 continue;
             }
             Ok(Out::Say(v)) => Some(v),
@@ -110,6 +122,9 @@ fn start<'a>(app: &AppHandle, slot: &'a mut Option<Proc>) -> Option<&'a mut Proc
         let (tx, rx) = std::sync::mpsc::channel();
         let covers = app.path().app_data_dir().map(|d| d.join("covers")).unwrap_or_default();
         let _ = tx.send(Out::Say(json!({ "t": "init", "covers": covers })));
+        for (at, step) in STEPS.lock().unwrap().iter() {
+            let _ = tx.send(Out::Step(json!({ "t": "step", "ago": now_ms() - at, "step": step })));
+        }
         let pid = child.id();
         let app2 = app.clone();
         std::thread::spawn(move || feed(app2, to, rx));
@@ -237,6 +252,23 @@ fn remember(app: &AppHandle, new: state::WindowGeom) {
 fn say(msg: Value) {
     if let Some(p) = proc_lock().as_ref() {
         let _ = p.tx.send(Out::Say(msg));
+    }
+}
+
+/// What a scan or run just did, for the animation in the window's header (the
+/// steps are listed in native/src/show.rs). A new one starts with "scan" or
+/// "run" and ends with "end".
+pub fn step(step: Value) {
+    let slot = proc_lock();
+    let mut all = STEPS.lock().unwrap();
+    match step["do"].as_str() {
+        Some("scan" | "run") => *all = vec![(now_ms(), step.clone())],
+        _ if all.is_empty() => return,
+        Some("end") => all.clear(),
+        _ => all.push((now_ms(), step.clone())),
+    }
+    if let Some(p) = slot.as_ref() {
+        let _ = p.tx.send(Out::Step(json!({ "t": "step", "ago": 0, "step": step })));
     }
 }
 

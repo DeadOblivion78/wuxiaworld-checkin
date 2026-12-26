@@ -1067,6 +1067,13 @@ pub static WORKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 
 pub async fn run(app: &AppHandle, mode: Mode) -> Outcome {
     let _guard = WORKER_LOCK.lock().await;
+    let out = run_mode(app, mode).await;
+    // However it ended, no animation goes on after it.
+    crate::ui::step(serde_json::json!({ "do": "end", "ok": false }));
+    out
+}
+
+async fn run_mode(app: &AppHandle, mode: Mode) -> Outcome {
     // Window-free mode (v0.2.28): the rewards check goes straight to the
     // site's API. If that fails, the window below does it as before.
     if mode == Mode::Light && crate::direct::enabled(app) {
@@ -1419,6 +1426,22 @@ struct Shared {
     status_only: std::collections::HashSet<String>,
 }
 
+/// The steps of a scan, for the animation in the window's header.
+pub(crate) fn scan_begins(stories: &[Story]) {
+    let slugs: Vec<&str> = stories.iter().map(|s| s.slug.as_str()).collect();
+    crate::ui::step(serde_json::json!({ "do": "scan", "novels": slugs }));
+}
+
+/// One novel of the scan was read, or not. Says how many of its free chapters wait.
+pub(crate) fn scanned(app: &AppHandle, slug: &str, ok: bool) {
+    let free = {
+        let state = app.state::<state::AppState>();
+        let d = state.data.lock().unwrap();
+        d.stories.iter().find(|s| s.slug == slug).map_or(0, |s| s.free_waiting(now_ms()))
+    };
+    crate::ui::step(serde_json::json!({ "do": "done", "slug": slug, "ok": ok, "free": free }));
+}
+
 /// One reader window working through the shared list of novels.
 async fn refresh_worker(run: &mut Run<'_>, mut first: Option<Story>, sh: &Shared, second: bool) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -1429,7 +1452,9 @@ async fn refresh_worker(run: &mut Run<'_>, mut first: Option<Story>, sh: &Shared
         let Some(st) = first.take().or_else(|| sh.queue.lock().unwrap().pop_front()) else { break };
         let n = sh.started.fetch_add(1, SeqCst) + 1;
         state::set_phase(run.app, Some(&format!("Refreshing {n}/{}", sh.total)));
+        crate::ui::step(serde_json::json!({ "do": "start", "slug": st.slug }));
         let res = run.refresh_story(&st, sh.status_only.contains(&st.slug)).await;
+        scanned(run.app, &st.slug, res.is_ok());
         if run.site.slow_loads > 0 && !sh.solo.swap(true, SeqCst) {
             run.log("The site is slow right now; refreshing one novel at a time");
         }
@@ -1502,6 +1527,7 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     let stories = scan_list(app);
     let total = stories.len();
     let status_only = scan_status_only(app, &stories);
+    scan_begins(&stories);
     let mut queue: std::collections::VecDeque<Story> = stories.into();
     // The first window already has the first novel open. The second one
     // opens straight onto the second novel.
@@ -1551,7 +1577,10 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
     let retry = std::mem::take(&mut *sh.retry.lock().unwrap());
     for st in retry {
         state::set_phase(app, Some(&format!("Retrying {}", st.title_or_slug())));
-        match run.refresh_story(&st, sh.status_only.contains(&st.slug)).await {
+        crate::ui::step(serde_json::json!({ "do": "start", "slug": st.slug }));
+        let res = run.refresh_story(&st, sh.status_only.contains(&st.slug)).await;
+        scanned(app, &st.slug, res.is_ok());
+        match res {
             Ok(li) => {
                 if li {
                     sh.signed_in.store(true, SeqCst);
@@ -1560,6 +1589,7 @@ async fn refresh(run: &mut Run<'_>) -> Outcome {
             Err(e) => run.warn(format!("{}: {e}", st.title_or_slug())),
         }
     }
+    crate::ui::step(serde_json::json!({ "do": "end", "ok": true }));
     // Then the daily rewards page: missions, streak, keys and the award log,
     // so the header is as fresh as the stories. Read only; nothing is
     // redeemed or clicked here.
