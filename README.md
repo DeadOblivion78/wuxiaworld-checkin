@@ -217,6 +217,9 @@ One-time setup:
 - The app's windows run in a second process of the same exe (`native/`), which
   starts when you open one and ends 5 minutes after you close it, so their
   memory is given back. If it fails, check-ins carry on.
+- During a scan or run, the big window's header shows it as an animation
+  (`native/src/show.rs`), drawn on the monitor's own refresh and only while
+  something moves. It's off when Windows' "Animation effects" are.
 - Requests are polite: one page at a time, a few seconds per chapter, about
   25–40 page loads per day.
 

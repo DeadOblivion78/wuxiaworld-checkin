@@ -72,6 +72,10 @@ export struct GridLine {
 // A place in the window.
 export struct Box { x: length, y: length, width: length, height: length }
 
+// A piece of text in the header's animation, cut off at its box.
+export struct Word { text: string, x: length, y: length, w: length, h: length, ty: length, th: length, size: length, weight: int, tint: color }
+// A key on its way to the header's key count.
+export struct Fly { on: bool, x: length, y: length }
 export global S {
     in property <image> backdrop;
     // On while a picture of the page behind the chapter grid is taken.
@@ -90,6 +94,14 @@ export global S {
     in property <bool> running;
     in property <bool> paused;
     in property <string> phase: "Idle";
+    // The animation of a scan or run is there; it's drawn every frame while
+    // `show-live`, and else when `show-beat` changes.
+    in property <bool> show;
+    in property <bool> show-live;
+    in property <int> show-beat;
+    in property <image> show-key;
+    // How bright the key count is as a key gets there.
+    in property <bool> show-paid;
     // missions
     in property <int> prog;
     in property <int> goal: 10;
@@ -227,6 +239,10 @@ export global A {
     // What the mouse wheel does (wheel.rs).
     callback wheel-distance(delta: length, view: length) -> length;
     callback wheel-glides() -> bool;
+    // The animation now: `beat` only says that time has passed.
+    pure callback frame(beat: duration, width: length) -> image;
+    pure callback word(beat: duration, width: length, i: int) -> Word;
+    pure callback fly(beat: duration, width: length, i: int, to-x: length) -> Fly;
     // The chapter under the pointer in a closed group's squares.
     pure callback square-tip(group: int, x: length, y: length) -> string;
 }

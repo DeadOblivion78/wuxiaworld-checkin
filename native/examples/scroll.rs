@@ -3,9 +3,12 @@
 //! Opens a real window, turns the wheel over the list like a person would and
 //! prints the time between frames and the time spent making one.
 //! `notch` instead of `grid` measures how far one notch goes, then five quick ones.
+//! `scan` and `run` measure the header's animation instead, with the app's
+//! updates coming in meanwhile.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
-use checkin_ui::ui::{App, Then, Ui};
+use checkin_ui::show::{Show, Step};
+use checkin_ui::ui::{clock, App, Then, Ui};
 use checkin_ui::{Snapshot, A, S};
 use serde_json::{json, Value};
 use slint::winit_030::{winit::event::WindowEvent as WinitEvent, EventResult, WinitWindowAccessor};
@@ -112,6 +115,59 @@ fn sample(novels: usize) -> Value {
     })
 }
 
+/// What the app says during a scan or a run, and when, in ms.
+fn steps(kind: &str, novels: usize) -> Vec<(u64, Value)> {
+    let slugs: Vec<String> = (0..novels).map(|i| format!("novel-{i}")).collect();
+    let mut all = vec![];
+    if kind == "scan" {
+        all.push((0, json!({ "do": "scan", "novels": slugs })));
+        for (i, s) in slugs.iter().enumerate() {
+            let (at, i) = (i as u64 * 3000 / novels as u64, i as u32);
+            all.push((at, json!({ "do": "start", "slug": s })));
+            all.push((at + 350, json!({ "do": "done", "slug": s, "ok": i % 9 != 8, "free": if i % 3 == 0 { 0 } else { 2 } })));
+        }
+        all.push((3500, json!({ "do": "end", "ok": true })));
+    } else {
+        all.push((0, json!({ "do": "run", "goal": 5, "read": 0, "paid": [], "novels": slugs })));
+        all.extend(slugs.iter().map(|s| (300, json!({ "do": "asked", "slug": s, "free": 2 }))));
+        all.push((400, json!({ "do": "plan", "cards": &slugs[..5] })));
+        for i in 0..5 {
+            let at = 900 + i as u64 * 1100;
+            all.push((at, json!({ "do": "unlock", "slug": slugs[i] })));
+            all.push((at + 100, json!({ "do": "opened", "ok": true, "ms": 600 })));
+            all.push((at + 700, json!({ "do": "read" })));
+            if i == 1 || i == 4 {
+                all.push((at + 800, json!({ "do": "paid", "goal": i + 1, "keys": 2 })));
+            }
+        }
+        all.push((900 + 5 * 1100, json!({ "do": "end", "ok": true })));
+    }
+    all.sort_by_key(|s| s.0);
+    all
+}
+
+/// Plays it, with an update of the novels every 250 ms as in a real scan.
+fn play(ui: &Rc<Ui>, kind: &str, novels: usize) {
+    let show: Rc<RefCell<Show>> = Default::default();
+    for (at, step) in steps(kind, novels) {
+        let (ui, show, step) = (ui.clone(), show.clone(), serde_json::from_value::<Step>(step).unwrap());
+        Timer::single_shot(Duration::from_millis(1500 + at), move || {
+            show.borrow_mut().step(step.clone(), clock());
+            ui.play(show.borrow().clone());
+        });
+    }
+    for i in 0..18 {
+        let ui = ui.clone();
+        Timer::single_shot(Duration::from_millis(1500 + i * 250), move || {
+            let mut v = sample(novels);
+            v["status"]["running"] = json!(true);
+            v["status"]["phase"] = json!(format!("Refreshing {i}/{novels}"));
+            v["stories"][i as usize % novels]["chapterLabel"] = json!(format!("Chapter {}: Another Night", 300 + i));
+            ui.apply(Rc::new(Snapshot::parse(v).unwrap()));
+        });
+    }
+}
+
 fn notches(ui: &Rc<Ui>, w: f32, h: f32, frames: &RefCell<Vec<Instant>>) {
     let track: Rc<RefCell<Vec<(Instant, f32)>>> = Default::default();
     let (seen, ui2) = (track.clone(), ui.clone());
@@ -189,10 +245,18 @@ fn main() {
         return notches(&ui, w, h, &frames);
     }
 
-    let grid = args.len() > 2;
+    let kind = args.get(2).map_or("list", |a| a.as_str()).to_string();
+    let grid = kind == "grid";
+    let wheels = !matches!(kind.as_str(), "scan" | "run");
+    if !wheels {
+        play(&ui, &kind, novels);
+    }
     let (turn, turns) = (Timer::default(), Rc::new(Cell::new(0)));
     let (ui2, n) = (ui.clone(), turns.clone());
     Timer::single_shot(Duration::from_millis(1500), move || {
+        if !wheels {
+            return;
+        }
         // A notch every 60 ms, down and back up. The sample's grid is short: turn
         // before its end, where there's nothing to draw.
         let run = if grid { 5 } else { 20 };
@@ -218,5 +282,5 @@ fn main() {
     let mut drawn = DRAWN.take();
     drawn.sort_by(f64::total_cmp);
     let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
-    println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", if grid { "grid" } else { "list" }, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
+    println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", kind, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
 }

@@ -29,6 +29,7 @@
 use crate::bridge::{self, open_site_window, Site};
 use crate::automation::TitleOr;
 use crate::state::{self, now_ms};
+use serde_json::json;
 use tauri::Manager;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -815,6 +816,7 @@ pub async fn full(app: &AppHandle) -> Result<LightResult, String> {
         .map_err(|e| e.to_string())?
     }
     .await;
+    crate::ui::step(json!({ "do": "end", "ok": matches!(res, Ok(LightResult::Done(_))) }));
     if let Err(e) = &res {
         pause_after(e);
     }
@@ -916,6 +918,7 @@ impl Reader<'_> {
         for m in missions.iter().filter(|m| !m.redeemed && m.count >= m.required) {
             if self.api.redeem(m)? {
                 n += 1;
+                crate::ui::step(json!({ "do": "paid", "goal": m.required, "keys": m.reward }));
                 self.log(format!("Redeemed the {}-chapter mission", m.required));
             }
         }
@@ -928,9 +931,12 @@ impl Reader<'_> {
     /// Open one chapter and mark it read. `by_timer`: it's locked and the
     /// novel's free chapter was just confirmed ready. None when it came back
     /// without its text (still locked).
-    fn read_one(&mut self, name: &str, c: &ChapterRow, by_timer: bool, keys0: i64, karma0: &[(u64, i64)]) -> Result<Option<Marked>, Stop> {
+    fn read_one(&mut self, slug: &str, name: &str, c: &ChapterRow, by_timer: bool, keys0: i64, karma0: &[(u64, i64)]) -> Result<Option<Marked>, Stop> {
         if !c.safe() && !by_timer {
             return Err(Stop::Fail(format!("internal check: {} isn't owned, free or free-timer ready", c.name)));
+        }
+        if by_timer {
+            crate::ui::step(json!({ "do": "unlock", "slug": slug }));
         }
         let (has_text, unlocked_now) = self.api.open_chapter(c.id)?;
         if let Some(m) = unlocked_now {
@@ -945,12 +951,19 @@ impl Reader<'_> {
             self.freed += 1;
             self.guard(keys0, karma0, &format!("opening a free chapter of {name}"))?;
         }
+        if by_timer {
+            crate::ui::step(json!({ "do": "opened", "ok": has_text, "ms": self.dwell.as_millis() as u64 }));
+        }
         if !has_text {
             return Ok(None);
         }
         // Give the chapter a moment, as a reader would, then mark it read.
         std::thread::sleep(self.dwell);
-        Ok(Some(self.api.mark_read(c.id)?))
+        let marked = self.api.mark_read(c.id)?;
+        if by_timer {
+            crate::ui::step(json!({ "do": "read" }));
+        }
+        Ok(Some(marked))
     }
 
     fn run(&mut self) -> Result<String, Stop> {
@@ -1000,7 +1013,10 @@ impl Reader<'_> {
 
         if !all_redeemed(&missions) && progress(&missions) < goal {
             state::set_phase(app, Some("Checking free chapters"));
-            self.check_timers()?;
+            let slugs = self.timed();
+            let paid: Vec<u64> = missions.iter().filter(|m| m.redeemed).map(|m| m.required).collect();
+            crate::ui::step(json!({ "do": "run", "goal": goal, "read": progress(&missions), "paid": paid, "novels": slugs }));
+            self.check_timers(&slugs)?;
         }
         let snap = state::snapshot(app);
         let mut stories: Vec<state::Story> = serde_json::from_value::<Vec<state::Story>>(snap["stories"].clone())
@@ -1037,6 +1053,11 @@ impl Reader<'_> {
                     // free chapters than expected.
                     let now: Vec<state::Story> = left.iter().filter_map(|s| self.story_now(s)).filter(|s| s.enabled).collect();
                     let picks = crate::plan::choose(&now, need, now_ms(), fill_gaps);
+                    let cards: Vec<&str> = picks
+                        .iter()
+                        .flat_map(|&i| std::iter::repeat_n(now[i].slug.as_str(), crate::plan::capacity(&now[i], now_ms(), fill_gaps) as usize))
+                        .collect();
+                    crate::ui::step(json!({ "do": "plan", "cards": cards }));
                     if !told && !picks.is_empty() {
                         told = true;
                         let list: Vec<String> = picks
@@ -1134,17 +1155,21 @@ impl Reader<'_> {
         d.stories.iter().find(|s| s.slug == slug).cloned()
     }
 
+    /// The novels whose free timers a run asks.
+    fn timed(&self) -> Vec<String> {
+        let s = self.app.state::<state::AppState>();
+        let d = s.data.lock().unwrap();
+        d.stories.iter().filter(|s| s.enabled && !s.complete).map(|s| s.slug.clone()).collect()
+    }
+
     /// Ask every switched-on novel's free timer, so the run chooses novels by
     /// what is ready now and not by the last refresh. One that can't be read
     /// keeps what was last seen; its turn in the run asks again.
-    fn check_timers(&self) -> Result<(), Stop> {
-        let slugs: Vec<String> = {
-            let s = self.app.state::<state::AppState>();
-            let d = s.data.lock().unwrap();
-            d.stories.iter().filter(|s| s.enabled && !s.complete).map(|s| s.slug.clone()).collect()
-        };
+    fn check_timers(&self, slugs: &[String]) -> Result<(), Stop> {
         run_pool(slugs.len(), SCAN_WORKERS, SCAN_SLOW, |i| {
             let (_, title, timer) = self.api.novel(&slugs[i])?;
+            let free = if timer_ready(timer.as_ref()) { all_free(timer.as_ref()) } else { 0 };
+            crate::ui::step(json!({ "do": "asked", "slug": slugs[i], "free": free }));
             // Without a time, the countdown hasn't started yet (see scan_story).
             if timer.as_ref().is_some_and(|t| t.time_left_secs.is_some()) {
                 self.apply_timer(&slugs[i], &title, timer.as_ref());
@@ -1203,7 +1228,7 @@ impl Reader<'_> {
                 Step::Pass | Step::Unlock => {}
             }
             let by_timer = step == Step::Unlock;
-            let marked = match self.read_one(&name, &c, by_timer, keys0, karma0)? {
+            let marked = match self.read_one(&slug, &name, &c, by_timer, keys0, karma0)? {
                 Some(m) => m,
                 None if by_timer => {
                     self.set_story(&slug, |s| s.note = Some("Free chapter didn't unlock; the next run tries again".into()));
@@ -1313,7 +1338,7 @@ impl Reader<'_> {
                 self.set_story(&slug, |s| s.note = Some(format!("Next gap: {label}, waiting for the free chapter countdown")));
                 break;
             }
-            if self.read_one(&name, &c, true, keys0, karma0)?.is_none() {
+            if self.read_one(&slug, &name, &c, true, keys0, karma0)?.is_none() {
                 self.pause_gaps(&slug, &name, &format!("the free unlock on {} didn't go through", c.name));
                 break;
             }
@@ -1559,6 +1584,7 @@ pub async fn scan(app: &AppHandle) -> Result<LightResult, String> {
             .map_err(|e| e.to_string())?
     }
     .await;
+    crate::ui::step(json!({ "do": "end", "ok": matches!(res, Ok(LightResult::Done(_))) }));
     if let Err(e) = &res {
         pause_after(e);
     }
@@ -1579,6 +1605,7 @@ fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
     let status_only = crate::automation::scan_status_only(app, &stories);
     let total = stories.len();
     let started = std::sync::atomic::AtomicUsize::new(0);
+    crate::automation::scan_begins(&stories);
     let (novels, rewards) = std::thread::scope(|sc| {
         // The rewards part doesn't depend on the novels, so it runs alongside.
         let rewards = sc.spawn(|| scan_rewards(app, api));
@@ -1586,7 +1613,10 @@ fn scan_calls(app: &AppHandle, api: &Api) -> Result<LightResult, String> {
             let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             state::set_phase(app, Some(&format!("Refreshing {}/{total}", n.min(total))));
             let st = &stories[i];
-            scan_story(app, api, st, auto_unlock, status_only.contains(&st.slug))
+            crate::ui::step(json!({ "do": "start", "slug": st.slug }));
+            let res = scan_story(app, api, st, auto_unlock, status_only.contains(&st.slug));
+            crate::automation::scanned(app, &st.slug, res.is_ok());
+            res
         });
         (novels, rewards.join().unwrap_or_else(|_| Err("the rewards check stopped unexpectedly".into())))
     });

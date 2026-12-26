@@ -465,7 +465,9 @@ def part_scroll():
     w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1) - 80
     # At the monitor's own rate, then as if it ran at 200 Hz, also at 1440p.
     for hz, args in (("", [f"{w}x{h}", "40"]), ("", ["380x600", "40"]), ("", [f"{w}x{h}", "40", "grid"]),
-                     ("200", ["380x600", "40"]), ("200", [f"{w}x{h}", "40"]), ("200", ["2560x1400", "40"]), ("200", [f"{w}x{h}", "120"])):
+                     ("200", ["380x600", "40"]), ("200", [f"{w}x{h}", "40"]), ("200", ["2560x1400", "40"]), ("200", [f"{w}x{h}", "120"]),
+                     # The header's animation, with the app's updates coming in.
+                     ("200", ["2560x1400", "17", "scan"]), ("200", ["2560x1400", "17", "run"])):
         out = subprocess.run([str(EXE.with_name("scroll.exe")), *args], capture_output=True, text=True, timeout=60,
                              env={**os.environ, "WW_UI_HZ": hz})
         print(f"[{hz or 'monitor'} Hz]", out.stdout, out.stderr, flush=True)

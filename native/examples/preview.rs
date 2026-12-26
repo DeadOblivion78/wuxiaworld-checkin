@@ -1,9 +1,11 @@
 //! Shows a window filled from a JSON snapshot and saves a picture of it:
 //! cargo run --example preview -- snap.json 1280x820 out.png [step ...]
 //! A step is what a click would do, such as `tab=settings`, `act:grid=slug`
-//! `query=text`, `size=1000x700`, `y=-300` (scrolls the grid) or `wait=900`.
+//! `moment=steps.json@1500` (the header's animation 1500 ms into those steps,
+//! `[[ms, step], ...]`; saves out.1500.png), `query=text`, `size=1000x700`, `y=-300` (scrolls the grid) or `wait=900`.
 
-use checkin_ui::ui::{App, Then, Ui};
+use checkin_ui::show::{Show, Step};
+use checkin_ui::ui::{clock, App, Then, Ui};
 use checkin_ui::{Snapshot, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Timer};
@@ -57,6 +59,22 @@ fn go(ui2: Rc<Ui>, mut steps: Vec<String>, out: String) {
                 ui2.win.window().set_size(slint::LogicalSize::new(w.parse().unwrap(), h.parse().unwrap()));
             }
             "y" => ui2.win.global::<S>().set_grid_y(v.parse().unwrap()),
+            "moment" => {
+                let (file, ms) = v.split_once('@').unwrap();
+                let ms: f64 = ms.parse().unwrap();
+                let all: Vec<(f64, Step)> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+                let mut show = Show::default();
+                for (at, step) in all.into_iter().filter(|s| s.0 <= ms) {
+                    show.step(step, clock() - (ms - at) / 1000.0);
+                }
+                ui2.play(show);
+                let file = format!("{}.{ms:05}.png", out.trim_end_matches(".png"));
+                // Laid out with the animation in it first.
+                return Timer::single_shot(Duration::from_millis(60), move || {
+                    save(&ui2, &file);
+                    go(ui2, steps, out)
+                });
+            }
             "tab" => ui2.win.global::<S>().set_tab(v.into()),
             "query" => {
                 ui2.win.global::<S>().set_query(v.into());
@@ -66,8 +84,12 @@ fn go(ui2: Rc<Ui>, mut steps: Vec<String>, out: String) {
         }
     }
     Timer::single_shot(Duration::from_millis(700), move || {
-        let px = ui2.win.window().take_snapshot().unwrap();
-        image::save_buffer(&out, px.as_bytes(), px.width(), px.height(), image::ColorType::Rgba8).unwrap();
+        save(&ui2, &out);
         slint::quit_event_loop().unwrap();
     });
+}
+
+fn save(ui: &Ui, out: &str) {
+    let px = ui.win.window().take_snapshot().unwrap();
+    image::save_buffer(out, px.as_bytes(), px.width(), px.height(), image::ColorType::Rgba8).unwrap();
 }

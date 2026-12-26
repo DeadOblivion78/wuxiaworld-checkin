@@ -4,9 +4,11 @@
 use crate::model::{ChapterMap, Settings, Snapshot, Story};
 use crate::view::{View, SORTS};
 use crate::pace::Pace;
+use crate::paint::{Art, Pen, GOLD};
+use crate::show::{self, Pulse, Show};
 use crate::{backdrop, covers, fmt, plan, present, view, wheel, AppWindow, A, S};
 use serde_json::{json, Value};
-use slint::{ComponentHandle, Global, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Global, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,7 +80,32 @@ pub struct Ui {
     /// the page has changed since.
     posed: Cell<Option<Instant>>,
     stale: Cell<bool>,
+    stage: Stage,
     me: Weak<Ui>,
+}
+
+/// The header's animation in this window.
+#[derive(Default)]
+struct Stage {
+    show: RefCell<Show>,
+    art: RefCell<Art>,
+    /// When to look at it again.
+    next: Timer,
+    /// It can be seen.
+    live: Cell<bool>,
+    /// Every part of a frame is of the same moment: Slint's, and ours.
+    moment: Cell<(i64, f64)>,
+    /// An update not drawn yet, since when.
+    late: Cell<Option<Instant>>,
+    /// The user's last click, whose answer never waits.
+    touched: Cell<Option<Instant>>,
+}
+
+/// Seconds, for the animation.
+pub fn clock() -> f64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    // Far from 0, so that something may have been before the start.
+    1e5 + START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 /// Puts `new` in the model, touching only the rows that changed, so the rest
@@ -135,6 +162,7 @@ impl Ui {
             backdrop: Default::default(),
             posed: Default::default(),
             stale: Default::default(),
+            stage: Default::default(),
             me: me.clone(),
         });
         let g = ui.win.global::<S>();
@@ -146,13 +174,31 @@ impl Ui {
         g.set_sorts(ModelRc::new(VecModel::from(sorts)));
         let a = ui.win.global::<A>();
         let me = Rc::downgrade(&ui);
-        a.on_act(move |name, arg| if let Some(ui) = me.upgrade() { ui.act(&name, &arg) });
+        a.on_act(move |name, arg| if let Some(ui) = me.upgrade() {
+            // Starting a scan or run isn't: that's when the animation begins.
+            if !matches!(name.as_str(), "run" | "refresh" | "full-scan" | "deep-scan" | "size" | "wide" | "grid-width") {
+                ui.stage.touched.set(Some(Instant::now()));
+            }
+            ui.act(&name, &arg)
+        });
         let me = Rc::downgrade(&ui);
-        a.on_flag(move |name, arg, on| if let Some(ui) = me.upgrade() { ui.flag(&name, &arg, on) });
+        a.on_flag(move |name, arg, on| if let Some(ui) = me.upgrade() {
+            ui.stage.touched.set(Some(Instant::now()));
+            ui.flag(&name, &arg, on)
+        });
         let me = Rc::downgrade(&ui);
-        a.on_text(move |name, arg, text| if let Some(ui) = me.upgrade() { ui.text(&name, &arg, &text) });
+        a.on_text(move |name, arg, text| if let Some(ui) = me.upgrade() {
+            ui.stage.touched.set(Some(Instant::now()));
+            ui.text(&name, &arg, &text)
+        });
         let me = Rc::downgrade(&ui);
         a.on_square_tip(move |g, x, y| me.upgrade().map(|ui| ui.square_tip(g, x, y)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_frame(move |beat, width| me.upgrade().map(|ui| ui.frame(beat, width)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_word(move |beat, width, i| me.upgrade().map(|ui| ui.word(beat, width, i)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_fly(move |beat, width, i, to| me.upgrade().map(|ui| ui.fly(beat, width, i, to)).unwrap_or_default());
         a.on_wheel_glides(|| wheel::mouse().glide);
         a.on_wheel_distance(|delta, view| wheel::distance(delta, view, wheel::mouse()));
         let me = Rc::downgrade(&ui);
@@ -242,6 +288,8 @@ impl Ui {
 
     /// Countdowns run only while the window can be seen.
     pub fn set_live(&self, live: bool) {
+        self.stage.live.set(live);
+        self.look();
         if !live {
             return self.second.stop();
         }
@@ -280,7 +328,128 @@ impl Ui {
             }
             d.snap = Some(snap);
         }
+        // Drawing all of it takes longer than a frame. While the header's
+        // animation flies, only what belongs to it is, and the rest soon.
+        let asked = self.stage.touched.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        if self.g().get_show_live() && !asked {
+            if self.stage.late.get().is_none() {
+                self.stage.late.set(Some(Instant::now()));
+            }
+            if let Some(snap) = self.snap() {
+                self.g().set_running(snap.status.running);
+                self.g().set_phase(present::phase(&snap, self.now()).into());
+            }
+            return;
+        }
         self.render();
+    }
+
+    // --------------------------------------------- the header's animation --
+
+    /// Goes on with the animation as it is now.
+    pub fn play(&self, show: Show) {
+        *self.stage.show.borrow_mut() = show;
+        self.look();
+    }
+
+    /// How the animation has to be drawn from now on, and when to ask again.
+    fn look(&self) {
+        let (g, st, now) = (self.g(), &self.stage, clock());
+        // Not where it can't be seen, nor for who switched animations off.
+        let can = st.live.get() && !self.menu && self.win.get_wide() && wheel::mouse().glide;
+        let pulse = if can { st.show.borrow().pulse(now) } else { Pulse::Gone };
+        if pulse != Pulse::Gone && !g.get_show() {
+            let n = (32.0 * self.win.window().scale_factor()).round().max(1.0) as u32;
+            let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(n, n);
+            if let Some(mut p) = Pen::new(px.make_mut_bytes(), n, n, n as f32 / 32.0, &mut st.art.borrow_mut()) {
+                p.glow(GOLD, 16.0, 16.0, 16.0, 16.0, 0.8);
+                p.key(14.5, 16.0, 0.8, GOLD, 1.0);
+            }
+            g.set_show_key(Image::from_rgba8_premultiplied(px));
+        }
+        g.set_show(pulse != Pulse::Gone);
+        g.set_show_live(pulse == Pulse::Full);
+        g.set_show_paid(can && st.show.borrow().paid(now));
+        g.set_show_beat(g.get_show_beat().wrapping_add(1));
+        if st.late.get().is_some_and(|t| pulse != Pulse::Full || t.elapsed() > Duration::from_secs(3)) {
+            self.render();
+        }
+        let wait = match pulse {
+            Pulse::Gone => {
+                if st.show.borrow().pulse(now) == Pulse::Gone {
+                    *st.show.borrow_mut() = Show::default();
+                    *st.art.borrow_mut() = Art::default();
+                }
+                return st.next.stop();
+            }
+            Pulse::Full => 0.05,
+            Pulse::Slow => 0.033,
+            Pulse::Rest(s) => s.max(0.01),
+        };
+        let me = self.me.clone();
+        st.next.start(TimerMode::SingleShot, Duration::from_secs_f64(wait), move || if let Some(ui) = me.upgrade() { ui.look() });
+    }
+
+    /// The moment the frame being drawn shows.
+    fn moment(&self, beat: i64) -> f64 {
+        let (last, at) = self.stage.moment.get();
+        if last == beat && at > 0.0 {
+            return at;
+        }
+        let now = clock();
+        self.stage.moment.set((beat, now));
+        now
+    }
+
+    fn frame(&self, beat: i64, width: f32) -> Image {
+        let scale = self.win.window().scale_factor();
+        let (w, h) = ((width * scale).round() as u32, (show::H * scale).round() as u32);
+        if w == 0 || h == 0 {
+            return Image::default();
+        }
+        let (at, show, mut art, d) = (self.moment(beat), self.stage.show.borrow(), self.stage.art.borrow_mut(), self.data.borrow());
+        for slug in show.slugs() {
+            art.cover(slug, (28.0 * scale).round() as u32, || {
+                let img = d.covers.get(slug).and_then(|c| c.1.to_rgba8());
+                let (a, b) = present::cover_colors(slug);
+                let rgb = |c: slint::Color| [c.red(), c.green(), c.blue()];
+                (img.and_then(|i| image::RgbaImage::from_raw(i.width(), i.height(), i.as_bytes().to_vec())), [rgb(a), rgb(b)])
+            });
+        }
+        let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+        if let Some(mut pen) = Pen::new(px.make_mut_bytes(), w, h, scale, &mut art) {
+            show.draw(&mut pen, width, at);
+        }
+        Image::from_rgba8_premultiplied(px)
+    }
+
+    fn word(&self, beat: i64, width: f32, i: i32) -> crate::Word {
+        let (at, d) = (self.moment(beat), self.data.borrow());
+        let name = |slug: &str| {
+            let x = d.snap.as_ref().and_then(|s| s.stories.iter().find(|x| x.slug == slug));
+            x.map_or_else(|| slug.to_string(), |x| x.name().to_string())
+        };
+        let words = self.stage.show.borrow().words(width, at, &name);
+        let Some(w) = words.get(i as usize).filter(|w| w.a > 0.0) else { return Default::default() };
+        let [r, g, b] = w.color;
+        crate::Word {
+            text: s(&w.text),
+            x: w.x,
+            y: w.y,
+            w: w.w,
+            h: w.h,
+            ty: w.ty,
+            th: w.th,
+            size: w.size,
+            weight: w.weight,
+            tint: slint::Color::from_argb_u8((w.a.min(1.0) * 255.0) as u8, r, g, b),
+        }
+    }
+
+    fn fly(&self, beat: i64, width: f32, i: i32, to: f32) -> crate::Fly {
+        let keys = self.stage.show.borrow().keys(width, self.moment(beat));
+        let Some(&(p, from)) = keys.get(i as usize) else { return Default::default() };
+        crate::Fly { on: true, x: crate::paint::mix(from, to, crate::paint::io(p)), y: -crate::paint::bump(p) * 13.0 }
     }
 
     // ------------------------------------------------------------- drawing --
@@ -293,6 +462,7 @@ impl Ui {
 
     pub fn render(&self) {
         self.stale.set(true);
+        self.stage.late.set(None);
         let Some(snap) = self.snap() else { return };
         let (g, st, se, now) = (self.g(), &snap.status, &snap.settings, self.now());
         g.set_who(s(present::who(st)));
@@ -558,6 +728,7 @@ impl Ui {
             }
         }
         self.stale.set(true);
+        self.stage.art.borrow_mut().forget(&key);
         self.data.borrow_mut().covers.insert(key, (file, img));
         self.grid_cover();
     }
@@ -805,6 +976,7 @@ impl Ui {
             "clear-view" => self.clear_view(),
             "size" => self.fit(),
             "wide" => {
+                self.look();
                 self.fit();
                 self.render_stories();
             }

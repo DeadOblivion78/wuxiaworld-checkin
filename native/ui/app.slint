@@ -1,56 +1,129 @@
-import { T, S, A, Tip, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine } from "theme.slint";
+import { T, S, A, Tip, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine, Word, Fly } from "theme.slint";
 import { Label, Icon, Btn, Card, Scroller } from "widgets.slint";
 import { TodayCard, Tiles, Picks, Plan, RunButtons, KeyIcon } from "today.slint";
 import { WideStories, CompactStories } from "stories.slint";
 import { Settings, Activity } from "panels.slint";
 import { Grid } from "grid.slint";
 
-export { S, A, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine }
+export { S, A, Mission, StreakDay, Choice, LogLine, LogRow, Story, Ticks, Tile, GridLine, Word, Fly }
 
-component Header inherits HorizontalLayout {
-    in property <bool> wide;
-    spacing: 10px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 27px;
-            height: 27px;
-            border-radius: 8px;
-            background: @linear-gradient(160deg, #4f8cff, #2849a8);
-            Icon { d: T.key; size: 18px; tint: white; stroke: 1.5px; }
+// The animation of a scan or run (show.rs), a little higher than the header's
+// content but without moving it.
+component Strip inherits Rectangle {
+    in property <duration> beat;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 32px;
+    // Whole pixels, so the picture is only copied.
+    out property <length> room: floor(self.width / 1phx) * 1phx;
+    Image {
+        x: 0;
+        y: -7px;
+        width: root.room;
+        height: 46px;
+        source: A.frame(root.beat, root.room);
+    }
+    for i in 8 : Rectangle {
+        property <Word> word: A.word(root.beat, root.room, i);
+        x: self.word.x;
+        y: self.word.y - 7px;
+        width: self.word.w;
+        height: self.word.h;
+        clip: true;
+        Text {
+            x: 0;
+            y: word.ty;
+            width: max(parent.width, word.ty < 0 || word.th > parent.height ? self.preferred-width : 0px);
+            height: word.th;
+            text: word.text;
+            color: word.tint;
+            font-size: max(1px, word.size);
+            font-weight: word.weight;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Label { text: "Check-In"; font-size: 13px; font-weight: 650; }
-        Label { text: S.who; font-size: 11.5px; color: T.muted; }
-    }
-    if root.wide : VerticalLayout {
-        alignment: center;
-        spacing: 2px;
-        horizontal-stretch: 3;
-        Label { text: S.phase; color: T.muted; horizontal-alignment: right; min-width: 0px; }
-        Plan { one-line: true; align: right; }
-    }
-    if root.wide : VerticalLayout { alignment: center; horizontal-stretch: 0; RunButtons { Picks { } } }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 0;
-        Rectangle {
-            height: 32px;
-            max-width: self.preferred-width;
-            border-radius: 16px;
-            background: T.glass;
-            border-width: 1px;
-            border-color: T.edge;
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 11px;
-                spacing: 6px;
-                VerticalLayout { alignment: center; KeyIcon { size: 18px; } }
-                Label { text: S.keys; font-size: 15px; font-weight: 700; overflow: clip; }
+}
+
+component Header inherits Rectangle {
+    in property <bool> wide;
+    // Room for the phase next to the animation.
+    in property <bool> roomy;
+    in property <length> phase-width: 300px;
+    property <bool> show: root.wide && S.show;
+    // The app's clock, moving only while something flies.
+    property <duration> beat: S.show-live ? animation-tick() : S.show-beat * 1ms;
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 27px;
+                height: 27px;
+                border-radius: 8px;
+                background: @linear-gradient(160deg, #4f8cff, #2849a8);
+                Icon { d: T.key; size: 18px; tint: white; stroke: 1.5px; }
             }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: root.show ? 0 : 1;
+            Label { text: "Check-In"; font-size: 13px; font-weight: 650; }
+            Label { text: S.who; font-size: 11.5px; color: T.muted; }
+        }
+        if root.show : VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            strip := Strip {
+                beat: root.beat;
+                init => { root.strip-x = self.absolute-position.x - root.absolute-position.x; }
+                changed absolute-position => { root.strip-x = self.absolute-position.x - root.absolute-position.x; }
+                changed room => { root.strip-w = self.room; }
+            }
+        }
+        if root.wide && (!root.show || root.roomy) : VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: root.show ? 0 : 3;
+            // Always as wide, or the covers would shift with every new phase.
+            min-width: root.show ? root.phase-width : 0px;
+            max-width: root.show ? root.phase-width : 100000px;
+            Label { text: S.phase; color: T.muted; horizontal-alignment: right; min-width: 0px; }
+            Plan { one-line: true; align: right; }
+        }
+        if root.wide : VerticalLayout { alignment: center; horizontal-stretch: 0; RunButtons { Picks { } } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            pill := Rectangle {
+                height: 32px;
+                max-width: self.preferred-width;
+                border-radius: 16px;
+                background: root.show && S.show-paid ? #fcd34d40 : T.glass;
+                border-width: 1px;
+                border-color: root.show && S.show-paid ? T.gold : T.edge;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 11px;
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; KeyIcon { size: 18px; } }
+                    Label { text: S.keys; font-size: 15px; font-weight: 700; overflow: clip; }
+                }
+            }
+        }
+    }
+    property <length> strip-x;
+    property <length> strip-w;
+    // Over everything in the header, on their way to the key count.
+    if root.show : Rectangle {
+        for i in 6 : Image {
+            property <Fly> fly: A.fly(root.beat, root.strip-w, i, root.width - pill.width + 19px - root.strip-x);
+            visible: self.fly.on;
+            x: root.strip-x + self.fly.x - self.width / 2;
+            y: root.height / 2 + self.fly.y - self.height / 2;
+            width: 32px;
+            height: 32px;
+            source: S.show-key;
         }
     }
 }
@@ -161,7 +234,7 @@ export component AppWindow inherits Window {
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 16px;
-            HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { wide: true; } }
+            HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { wide: true; roomy: root.width >= 1150px; phase-width: root.width >= 1500px ? 300px : 180px; } }
             if S.banner != "" : VerticalLayout { padding-bottom: 10px; Banner { } }
             Tiles { roomy: root.width >= 1760px; tight: root.width < 1200px; }
             Rectangle { height: 14px; }
