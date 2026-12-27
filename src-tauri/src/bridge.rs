@@ -23,6 +23,11 @@ pub static SITE: LazyLock<String> = LazyLock::new(|| {
     "https://www.wuxiaworld.com".to_string()
 });
 
+/// The site's page with the check-in streak and the missions.
+pub fn rewards_url() -> String {
+    format!("{}/manage/subscriptions/daily-rewards", *SITE)
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static PENDING: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
     LazyLock::new(Default::default);

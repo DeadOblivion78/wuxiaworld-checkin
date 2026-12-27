@@ -129,7 +129,8 @@ its chapter grid, and the key goal is in the popup):
 
 The app's main card also shows the rewards page's **My Cultivation Keys**
 box: the streak tier (e.g. Immersed Reader), its progress (8/28 days) and the
-next streak rewards (Day 8 to 12, with the bonus day). In the Window style
+next streak rewards (Day 8 to 12, with the bonus day). In the wide window its
+**Daily rewards** link opens that page in your browser. In the Window style
 the app remembers its size and place (and whether it was maximized).
 
 If a run can't finish (not enough free chapters yet), click **Run now** again

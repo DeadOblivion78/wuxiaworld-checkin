@@ -9,7 +9,7 @@
 //!   3. The key balance is read before and after every such free unlock. If it
 //!      ever drops, automation halts until the user looks at it.
 
-use crate::bridge::{js_str, open_site_window, Site, SITE};
+use crate::bridge::{js_str, open_site_window, rewards_url, Site, SITE};
 use crate::chapters;
 use crate::state::{self, now_ms, Mission, Story};
 use serde::Deserialize;
@@ -218,7 +218,7 @@ impl Run<'_> {
     }
 
     async fn rewards(&mut self) -> Result<Rewards, String> {
-        self.site.goto(&format!("{}/manage/subscriptions/daily-rewards", *SITE)).await?;
+        self.site.goto(&rewards_url()).await?;
         let r: Rewards = self.site.call("return await __ww.probeRewards()", SECS(40)).await?;
         self.apply_rewards(&r);
         Ok(r)
@@ -1119,7 +1119,7 @@ async fn run_mode(app: &AppHandle, mode: Mode) -> Outcome {
         None
     };
     let start = match mode {
-        Mode::Light => format!("{}/manage/subscriptions/daily-rewards", *SITE),
+        Mode::Light => rewards_url(),
         _ => first.unwrap_or_else(|| format!("{}/", *SITE)),
     };
     let win = match open_site_window(app, "worker", &start, "Wuxiaworld reader", show, !show, true).await {
