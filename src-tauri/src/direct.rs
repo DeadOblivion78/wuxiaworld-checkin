@@ -1913,7 +1913,7 @@ fn renew(refresh_token: &str) -> Result<TokenAnswer, String> {
 /// keep the same login (a renewed refresh token can retire the old one). The
 /// tokens never leave memory and are never logged.
 async fn take_token(app: &AppHandle) -> Result<(String, Renewal), String> {
-    let url = format!("{}/manage/subscriptions/daily-rewards", *bridge::SITE);
+    let url = bridge::rewards_url();
     let win = open_site_window(app, "worker", &url, "Wuxiaworld reader", false, true, true)
         .await
         .map_err(|e| format!("Couldn't open the reader: {e}"))?;

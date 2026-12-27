@@ -745,6 +745,11 @@ fn open_story(app: AppHandle, slug: String, chapter: bool) -> Result<(), String>
     open_in_browser(&url).map_err(|e| format!("Couldn't open your browser: {e}"))
 }
 
+/// Open the site's daily rewards page in the default browser.
+fn open_rewards() -> Result<(), String> {
+    open_in_browser(&bridge::rewards_url()).map_err(|e| format!("Couldn't open your browser: {e}"))
+}
+
 fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut cmd;
     #[cfg(target_os = "windows")]
@@ -891,6 +896,7 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
         "set_story_scan" => to_json(set_story_scan(app, arg(&args, "slug")?, arg(&args, "on")?)),
         "test_direct" => to_json(test_direct(app).await?),
         "open_story" => to_json(open_story(app, arg(&args, "slug")?, arg(&args, "chapter")?)?),
+        "open_rewards" => to_json(open_rewards()?),
         "clear_halt" => to_json(clear_halt(app)),
         "sign_in" => to_json(sign_in(app).await?),
         "sign_out" => to_json(sign_out(app).await?),

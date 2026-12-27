@@ -439,6 +439,8 @@ export component Tiles inherits HorizontalLayout {
         HorizontalLayout {
             spacing: 5px;
             Caps { text: "CHECK-IN STREAK"; horizontal-stretch: 1; }
+            Link { text: root.unit < 135px ? "Rewards" : "Daily rewards"; d: T.out; tip: "Open the daily rewards page in your browser"; clicked => { A.act("open-rewards", ""); } }
+            Rectangle { width: 4px; }
             VerticalLayout { alignment: center; Dot { } }
             Label { text: S.checkin-short; overflow: clip; }
         }

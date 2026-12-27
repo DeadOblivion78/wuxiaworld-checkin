@@ -97,6 +97,8 @@ export component Link inherits Rectangle {
     in property <bool> bold;
     in property <length> size: 12px;
     in property <TextWrap> wrap: no-wrap;
+    // An icon after the text.
+    in property <string> d;
     callback clicked();
     horizontal-stretch: 0;
     opacity: root.enabled ? 1 : 0.5;
@@ -113,6 +115,7 @@ export component Link inherits Rectangle {
         }
     }
     HorizontalLayout {
+        spacing: 3px;
         t := Label {
             text: root.text;
             wrap: root.wrap;
@@ -121,6 +124,7 @@ export component Link inherits Rectangle {
             font-weight: root.bold ? 600 : 400;
             color: area.has-hover && root.enabled ? root.tint.brighter(20%) : root.tint;
         }
+        if root.d != "" : VerticalLayout { alignment: center; Icon { d: root.d; size: root.size; tint: t.color; } }
     }
     if area.has-hover && root.enabled && root.wrap == TextWrap.no-wrap : Rectangle {
         y: root.height / 2 + root.size * 0.62;

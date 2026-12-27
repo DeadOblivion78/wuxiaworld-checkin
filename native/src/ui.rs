@@ -1104,6 +1104,7 @@ impl Ui {
             "remove" => self.call("remove_story", json!({ "slug": arg })),
             "open" => self.call("open_story", json!({ "slug": arg, "chapter": false })),
             "open-chapter" => self.call("open_story", json!({ "slug": arg, "chapter": true })),
+            "open-rewards" => self.call("open_rewards", json!({})),
             "log" => {
                 if let Ok(run) = arg.parse::<i64>() {
                     let mut d = self.data.borrow_mut();
