@@ -7,6 +7,7 @@ mod backdrop;
 mod covers;
 mod fmt;
 mod forecast;
+mod idle;
 mod log;
 mod model;
 pub mod pace;

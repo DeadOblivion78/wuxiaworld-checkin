@@ -76,7 +76,7 @@ component Header inherits Rectangle {
             horizontal-stretch: 1;
             strip := Strip {
                 beat: root.beat;
-                init => { root.strip-x = self.absolute-position.x - root.absolute-position.x; }
+                init => { root.strip-x = self.absolute-position.x - root.absolute-position.x; root.strip-w = self.room; }
                 changed absolute-position => { root.strip-x = self.absolute-position.x - root.absolute-position.x; }
                 changed room => { root.strip-w = self.room; }
             }
@@ -234,7 +234,7 @@ export component AppWindow inherits Window {
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 16px;
-            HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { wide: true; roomy: root.width >= 1150px; phase-width: root.width >= 1500px ? 300px : 180px; } }
+            HorizontalLayout { padding: 11px; padding-left: 2px; padding-right: 2px; Header { wide: true; roomy: root.width >= 1150px; phase-width: root.width >= 1500px || S.show-idle ? 300px : 180px; } }
             if S.banner != "" : VerticalLayout { padding-bottom: 10px; Banner { } }
             Tiles { roomy: root.width >= 1760px; tight: root.width < 1200px; }
             Rectangle { height: 14px; }

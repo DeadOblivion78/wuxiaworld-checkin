@@ -5,6 +5,7 @@ use crate::model::{ChapterMap, Settings, Snapshot, Story};
 use crate::view::{View, SORTS};
 use crate::pace::Pace;
 use crate::paint::{Art, Pen, GOLD};
+use crate::idle::Idle;
 use crate::show::{self, Pulse, Show};
 use crate::{backdrop, covers, fmt, plan, present, view, wheel, AppWindow, A, S};
 use serde_json::{json, Value};
@@ -88,6 +89,10 @@ pub struct Ui {
 #[derive(Default)]
 struct Stage {
     show: RefCell<Show>,
+    /// What's there when no scan or run is.
+    idle: RefCell<Idle>,
+    /// The user is in this window. Only then a card is dealt.
+    focus: Cell<bool>,
     art: RefCell<Art>,
     /// When to look at it again.
     next: Timer,
@@ -97,6 +102,8 @@ struct Stage {
     moment: Cell<(i64, f64)>,
     /// An update not drawn yet, since when.
     late: Cell<Option<Instant>>,
+    /// The missions and keys are as in the animation, not as the app says.
+    follow: Cell<bool>,
     /// The user's last click, whose answer never waits.
     touched: Cell<Option<Instant>>,
 }
@@ -199,6 +206,10 @@ impl Ui {
         a.on_word(move |beat, width, i| me.upgrade().map(|ui| ui.word(beat, width, i)).unwrap_or_default());
         let me = Rc::downgrade(&ui);
         a.on_fly(move |beat, width, i, to| me.upgrade().map(|ui| ui.fly(beat, width, i, to)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_cut(move |beat, goal| me.upgrade().map(|ui| ui.cut(beat, goal)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_cut_art(move |beat, goal, w, h| me.upgrade().map(|ui| ui.cut_art(beat, goal, w, h)).unwrap_or_default());
         a.on_wheel_glides(|| wheel::mouse().glide);
         a.on_wheel_distance(|delta, view| wheel::distance(delta, view, wheel::mouse()));
         let me = Rc::downgrade(&ui);
@@ -297,6 +308,36 @@ impl Ui {
         self.each_second();
     }
 
+    /// The user came to this window or left it. Whatever moved between runs
+    /// stands still at once when they leave.
+    pub fn set_focus(&self, on: bool) {
+        self.stage.focus.set(on);
+        if !on && self.g().get_show_idle() {
+            self.stage.idle.borrow_mut().stop();
+            self.look();
+        }
+    }
+
+    /// The deck's next card, if it's time and somebody is there to see it.
+    pub fn deal(&self) {
+        let (g, st) = (self.g(), &self.stage);
+        let can = g.get_show_idle() && st.focus.get() && st.live.get() && !g.get_grid_open() && !g.get_running();
+        if can && st.idle.borrow_mut().deal(clock()) {
+            self.look();
+        }
+    }
+
+    /// The covers for the deck: the novels in use, those with a picture if
+    /// there are enough. None where the deck has no room.
+    fn deck(&self) -> Vec<String> {
+        let d = self.data.borrow();
+        let width = self.win.window().size().width as f32 / self.win.window().scale_factor();
+        let Some(snap) = d.snap.as_ref().filter(|s| width >= 1300.0 && s.status.logged_in == Some(true)) else { return vec![] };
+        let all: Vec<&str> = snap.stories.iter().filter(|s| s.enabled).map(|s| s.slug.as_str()).collect();
+        let nice: Vec<&str> = all.iter().copied().filter(|s| d.covers.contains_key(*s)).collect();
+        (if nice.len() >= 3 { nice } else { all }).into_iter().map(String::from).collect()
+    }
+
     /// Keeps the countdowns going. They change the text in every row, which
     /// takes longer than a frame, so they wait until nothing moves.
     fn each_second(&self) {
@@ -306,6 +347,7 @@ impl Ui {
             if !ui.pace.moving() {
                 ui.tick();
                 ui.keep_posed();
+                ui.deal();
             }
             ui.each_second();
         });
@@ -357,7 +399,23 @@ impl Ui {
         let (g, st, now) = (self.g(), &self.stage, clock());
         // Not where it can't be seen, nor for who switched animations off.
         let can = st.live.get() && !self.menu && self.win.get_wide() && wheel::mouse().glide;
-        let pulse = if can { st.show.borrow().pulse(now) } else { Pulse::Gone };
+        let mut pulse = if can { st.show.borrow().pulse(now) } else { Pulse::Gone };
+        let over = pulse == Pulse::Gone;
+        if st.show.borrow().on() && st.show.borrow().pulse(now) == Pulse::Gone {
+            *st.show.borrow_mut() = Show::default();
+        }
+        let idle = over && can && !st.idle.borrow().novels().is_empty();
+        if idle {
+            let mut i = st.idle.borrow_mut();
+            if !g.get_show_idle() {
+                i.show(now);
+                if !st.focus.get() {
+                    i.stop();
+                }
+            }
+            pulse = i.pulse(now);
+        }
+        g.set_show_idle(idle);
         if pulse != Pulse::Gone && !g.get_show() {
             let n = (32.0 * self.win.window().scale_factor()).round().max(1.0) as u32;
             let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(n, n);
@@ -371,19 +429,22 @@ impl Ui {
         g.set_show_live(pulse == Pulse::Full);
         g.set_show_paid(can && st.show.borrow().paid(now));
         g.set_show_beat(g.get_show_beat().wrapping_add(1));
+        if self.stage.follow.get() || (can && st.show.borrow().tally(now).is_some()) {
+            self.render_today();
+        }
         if st.late.get().is_some_and(|t| pulse != Pulse::Full || t.elapsed() > Duration::from_secs(3)) {
             self.render();
         }
         let wait = match pulse {
             Pulse::Gone => {
-                if st.show.borrow().pulse(now) == Pulse::Gone {
-                    *st.show.borrow_mut() = Show::default();
+                if !st.show.borrow().on() {
                     *st.art.borrow_mut() = Art::default();
                 }
                 return st.next.stop();
             }
             Pulse::Full => 0.05,
             Pulse::Slow => 0.033,
+            Pulse::Rest(s) if s.is_infinite() => return st.next.stop(),
             Pulse::Rest(s) => s.max(0.01),
         };
         let me = self.me.clone();
@@ -408,7 +469,10 @@ impl Ui {
             return Image::default();
         }
         let (at, show, mut art, d) = (self.moment(beat), self.stage.show.borrow(), self.stage.art.borrow_mut(), self.data.borrow());
-        for slug in show.slugs() {
+        let idle = self.stage.idle.borrow();
+        let deck = self.g().get_show_idle();
+        let slugs = if deck { idle.novels().iter().map(String::as_str).collect() } else { show.slugs() };
+        for slug in slugs {
             art.cover(slug, (28.0 * scale).round() as u32, || {
                 let img = d.covers.get(slug).and_then(|c| c.1.to_rgba8());
                 let (a, b) = present::cover_colors(slug);
@@ -418,7 +482,7 @@ impl Ui {
         }
         let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
         if let Some(mut pen) = Pen::new(px.make_mut_bytes(), w, h, scale, &mut art) {
-            show.draw(&mut pen, width, at);
+            if deck { idle.draw(&mut pen, width, at) } else { show.draw(&mut pen, width, at) }
         }
         Image::from_rgba8_premultiplied(px)
     }
@@ -452,7 +516,50 @@ impl Ui {
         crate::Fly { on: true, x: crate::paint::mix(from, to, crate::paint::io(p)), y: -crate::paint::bump(p) * 13.0 }
     }
 
+    fn cut(&self, beat: i64, goal: i32) -> crate::Cut {
+        let c = self.stage.show.borrow().cut(goal as usize, self.moment(beat));
+        c.map_or(crate::Cut { passed: 1.0, tick: 1.0 }, |c| crate::Cut { passed: c.passed, tick: c.tick })
+    }
+
+    fn cut_art(&self, beat: i64, goal: i32, width: f32, height: f32) -> Image {
+        let scale = self.win.window().scale_factor();
+        let (w, h) = ((width * scale).round() as u32, (height * scale).round() as u32);
+        if w == 0 || h == 0 {
+            return Image::default();
+        }
+        let at = self.moment(beat);
+        let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+        if let Some(mut pen) = Pen::new(px.make_mut_bytes(), w, h, scale, &mut self.stage.art.borrow_mut()) {
+            self.stage.show.borrow().draw_cut(&mut pen, goal as usize, width, height, (15.5, 15.0), at);
+        }
+        Image::from_rgba8_premultiplied(px)
+    }
+
     // ------------------------------------------------------------- drawing --
+
+    /// The missions and keys. While a run is animated they change together
+    /// with its cards, and else as the app says.
+    fn render_today(&self) {
+        let Some(snap) = self.snap() else { return };
+        let (g, st, show, at) = (self.g(), &snap.status, self.stage.show.borrow(), clock());
+        let run = g.get_show().then(|| show.tally(at)).flatten();
+        self.stage.follow.set(run.is_some());
+        let t = present::today(st, run.is_some().then_some((&*show, at)));
+        g.set_prog(t.prog as i32);
+        g.set_goal(t.goal as i32);
+        g.set_prog_share(t.share);
+        g.set_prog_fresh(run.as_ref().is_some_and(|r| r.fresh));
+        g.set_all_done(t.all_done);
+        set_list(g.get_fills(), t.fills, |m| g.set_fills(m));
+        set_list(g.get_missions(), t.missions, |m| g.set_missions(m));
+        let run = run.as_ref();
+        let keys = run.and_then(|r| r.keys).or(st.keys);
+        g.set_keys(keys.map(fmt::num).unwrap_or_else(|| "–".into()).into());
+        let today = run.and_then(|r| r.today).or(st.keys_today);
+        g.set_keys_today(today.map(|n| format!("+{n}")).unwrap_or_else(|| "–".into()).into());
+        let week = run.and_then(|r| r.week).or((!st.keys_week.is_empty()).then(|| st.keys_week.iter().sum()));
+        g.set_keys_week(week.map(|n| format!("{n} in 7 days")).unwrap_or_default().into());
+    }
 
     /// The small popup has only the search box, so it keeps the reading order.
     fn active_view(&self) -> View {
@@ -466,7 +573,6 @@ impl Ui {
         let Some(snap) = self.snap() else { return };
         let (g, st, se, now) = (self.g(), &snap.status, &snap.settings, self.now());
         g.set_who(s(present::who(st)));
-        g.set_keys(st.keys.map(fmt::num).unwrap_or_else(|| "–".into()).into());
         self.render_banner(&snap);
 
         let done = present::checked_in(st, now);
@@ -482,12 +588,7 @@ impl Ui {
         g.set_checkin_short(if done { at.unwrap_or_else(|| "done".into()) } else { "pending".into() }.into());
         g.set_streak(st.streak.as_deref().filter(|t| !t.is_empty()).map(|t| format!("Streak {t}")).unwrap_or_default().into());
 
-        let t = present::today(st);
-        g.set_prog(t.prog as i32);
-        g.set_goal(t.goal as i32);
-        g.set_prog_share(t.prog as f32 / t.goal as f32);
-        g.set_all_done(t.all_done);
-        set_list(g.get_missions(), t.missions, |m| g.set_missions(m));
+        self.render_today();
 
         let k = present::streak(st);
         g.set_has_streak(k.is_some());
@@ -500,12 +601,10 @@ impl Ui {
             set_list(g.get_streak_days(), k.days, |m| g.set_streak_days(m));
         }
 
-        g.set_keys_today(st.keys_today.map(|n| format!("+{n}")).unwrap_or_else(|| "–".into()).into());
         let week = &st.keys_week;
         let max = week.iter().copied().max().unwrap_or(0).max(1) as f32;
         set_list(g.get_spark(), week.iter().map(|&k| (k as f32 / max).max(0.04)).collect(), |m| g.set_spark(m));
         set_list(g.get_spark_tips(), week.iter().map(|k| s(format!("{k} keys"))).collect(), |m| g.set_spark_tips(m));
-        g.set_keys_week(if week.is_empty() { String::new() } else { format!("{} in 7 days", week.iter().sum::<u64>()) }.into());
         let k = present::key_goal(&snap, now);
         g.set_goal_text(k.text.into());
         g.set_goal_tip(k.tip.into());
@@ -518,7 +617,7 @@ impl Ui {
         g.set_free_total(ready as i32);
         g.set_free_line(match ready {
             0 => String::new(),
-            n => format!("{} ready{}", fmt::plural(n, "free chapter"), if t.all_done { " · saved until the reset" } else { "" }),
+            n => format!("{} ready{}", fmt::plural(n, "free chapter"), if g.get_all_done() { " · saved until the reset" } else { "" }),
         }.into());
         g.set_free_sub(if coming > 0 { format!("ready · {coming} coming") } else { "ready".into() }.into());
         set_list(g.get_stack(), (0..(ready + coming).min(30)).map(|i| i < ready).collect(), |m| g.set_stack(m));
@@ -533,6 +632,16 @@ impl Ui {
         self.render_grid();
         self.load_covers(&snap);
         self.tick();
+        self.keep_deck();
+    }
+
+    /// Has the header drawn again when the deck's covers changed.
+    fn keep_deck(&self) {
+        let deck = self.deck();
+        if self.stage.idle.borrow_mut().set(deck) && self.stage.show.borrow().pulse(clock()) == Pulse::Gone {
+            let me = self.me.clone();
+            self.stage.next.start(TimerMode::SingleShot, Duration::ZERO, move || if let Some(ui) = me.upgrade() { ui.look() });
+        }
     }
 
     fn render_banner(&self, snap: &Snapshot) {
@@ -974,7 +1083,10 @@ impl Ui {
             }),
             "sort-dir" => self.change_view(|v| v.dir = -v.dir),
             "clear-view" => self.clear_view(),
-            "size" => self.fit(),
+            "size" => {
+                self.fit();
+                self.keep_deck();
+            }
             "wide" => {
                 self.look();
                 self.fit();

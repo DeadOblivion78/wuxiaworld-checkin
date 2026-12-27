@@ -217,6 +217,9 @@ impl Shell {
     }
 
     fn focused(&self, menu: bool, on: bool) {
+        if let Some(m) = self.main.borrow().as_ref().filter(|_| !menu) {
+            m.ui.set_focus(on);
+        }
         self.pipe.event("focus", json!({ "win": if menu { "menu" } else { "main" }, "on": on }));
         let timer = if menu { &self.menu_left } else { &self.left };
         if on {

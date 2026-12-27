@@ -3,6 +3,7 @@
 
 use crate::fmt::{self, num, plural};
 use crate::model::{Chapter, ChapterMap, Snapshot, Status, Story};
+use crate::show::Show;
 use crate::view::{free_now, View, FILTERS};
 use crate::{forecast, log, plan, view};
 use slint::{Color, ModelRc, SharedString, VecModel};
@@ -342,23 +343,46 @@ pub struct Today {
     pub prog: u32,
     pub goal: u32,
     pub all_done: bool,
+    pub share: f32,
     pub missions: Vec<crate::Mission>,
+    /// How full each mission's bar is.
+    pub fills: Vec<f32>,
 }
 
 /// Missions, exactly as the rewards page shows them (2/2, 5/5, 10/10).
-pub fn today(st: &Status) -> Today {
-    let missions = match st.missions.is_empty() {
+/// While a run is animated they follow its cards: `show` at the time `t`.
+pub fn today(st: &Status, show: Option<(&Show, f64)>) -> Today {
+    let run = show.and_then(|(s, t)| Some((s, t, s.tally(t)?)));
+    // Steps a bar can take, so that it isn't drawn again for less than a pixel.
+    let fine = |x: f32| if run.is_some() { (x.min(1.0) * 500.0).round() / 500.0 } else { x.min(1.0) };
+    let mut missions = match st.missions.is_empty() {
         false => st.missions.clone(),
         true => [2, 5, 10].map(|t| crate::model::Mission { target: t, total: t, ..Default::default() }).to_vec(),
     };
+    let mut live = vec![false; missions.len()];
+    if let Some((s, t, now)) = &run {
+        for (m, live) in missions.iter_mut().zip(&mut live) {
+            let goal = m.goal();
+            *live = s.cut(goal as usize, *t).is_some();
+            // Without its own step it was redeemed some other way.
+            m.redeemed = s.opened(goal as usize, *t).unwrap_or(m.redeemed);
+            m.progress = if m.redeemed || *live { goal } else { now.read as u32 };
+            m.can_redeem = !m.redeemed && m.progress >= goal;
+        }
+    }
     let goal = missions.iter().map(|m| m.goal()).max().unwrap_or(10).max(1);
+    let prog = run.as_ref().map(|r| r.2.read as u32).or(missions.iter().map(|m| m.done()).max()).unwrap_or(0).min(goal);
+    let part = |of: u32, done: u32| fine(run.as_ref().map_or(done as f32, |r| r.2.sum) / of.max(1) as f32);
     Today {
-        prog: missions.iter().map(|m| m.done()).max().unwrap_or(0).min(goal),
+        prog,
         goal,
+        share: part(goal, prog),
         all_done: !st.missions.is_empty() && missions.iter().all(|m| m.redeemed),
+        fills: missions.iter().map(|m| if m.redeemed || m.can_redeem { 1.0 } else { part(m.goal(), m.done()) }).collect(),
         missions: missions
             .iter()
-            .map(|m| {
+            .zip(live)
+            .map(|(m, live)| {
                 let t = m.goal();
                 let p = m.done().min(t);
                 let state = if m.redeemed { "Redeemed".into() } else if m.can_redeem { "Ready to redeem".into() } else { format!("{} to go", t - p) };
@@ -369,8 +393,8 @@ pub fn today(st: &Status) -> Today {
                     state: state.into(),
                     done: m.redeemed,
                     claim: m.can_redeem && !m.redeemed,
+                    live,
                     reward: if m.reward > 0 { m.reward.to_string() } else { String::new() }.into(),
-                    share: p as f32 / t.max(1) as f32,
                 }
             })
             .collect(),
@@ -848,7 +872,7 @@ mod tests {
             json!({"missions":[{"target":2,"total":2,"progress":2,"redeemed":true,"reward":1},{"target":5,"total":5,"progress":5,"canRedeem":true},{"target":10,"total":10,"progress":7}],
                    "streak":"8/28","streakRewards":[{"day":8,"keys":5,"label":"TODAY"},{"day":14,"keys":20,"label":"BONUS"}],"loggedIn":true}),
         );
-        let t = today(&s.status);
+        let t = today(&s.status, None);
         assert_eq!((t.prog, t.goal, t.all_done), (7, 10, false));
         assert_eq!(t.missions.iter().map(|m| m.state.to_string()).collect::<Vec<_>>(), ["Redeemed", "Ready to redeem", "3 to go"]);
         let k = streak(&s.status).unwrap();

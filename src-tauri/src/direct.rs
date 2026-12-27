@@ -912,20 +912,23 @@ impl Reader<'_> {
 
     /// Redeem every finished read mission. Returns the fresh missions and how
     /// many were redeemed.
-    fn redeem_ready(&self) -> Result<(Vec<MissionRow>, u32), Stop> {
+    /// Returns the missions, how many were redeemed now, and their keys.
+    fn redeem_ready(&self) -> Result<(Vec<MissionRow>, u32, i64), Stop> {
         let mut missions = self.api.read_missions()?;
-        let mut n = 0;
+        let (mut n, mut keys) = (0, 0);
         for m in missions.iter().filter(|m| !m.redeemed && m.count >= m.required) {
             if self.api.redeem(m)? {
                 n += 1;
+                keys += m.reward as i64;
                 crate::ui::step(json!({ "do": "paid", "goal": m.required, "keys": m.reward }));
                 self.log(format!("Redeemed the {}-chapter mission", m.required));
             }
         }
         if n > 0 {
             missions = self.api.read_missions()?;
+            state::update(&self.app, |d| d.status.add_keys_today(keys as u64));
         }
-        Ok((missions, n))
+        Ok((missions, n, keys))
     }
 
     /// Open one chapter and mark it read. `by_timer`: it's locked and the
@@ -1002,11 +1005,11 @@ impl Reader<'_> {
         }
 
         state::set_phase(app, Some("Redeeming rewards"));
-        let (mut missions, mut redeemed) = self.redeem_ready()?;
+        let (mut missions, mut redeemed, mut won) = self.redeem_ready()?;
         if missions.is_empty() {
             return Err(Stop::Fail("the API returned no read missions".into()));
         }
-        show_missions(app, &missions, keys0);
+        show_missions(app, &missions, keys0 + won);
         let goal = state::picked_goal(app, missions.iter().map(|m| m.required as u32));
         let progress = |m: &[MissionRow]| m.iter().map(|m| m.count).max().unwrap_or(0) as u32;
         let all_redeemed = |m: &[MissionRow]| !m.is_empty() && m.iter().all(|m| m.redeemed);
@@ -1015,7 +1018,11 @@ impl Reader<'_> {
             state::set_phase(app, Some("Checking free chapters"));
             let slugs = self.timed();
             let paid: Vec<u64> = missions.iter().filter(|m| m.redeemed).map(|m| m.required).collect();
-            crate::ui::step(json!({ "do": "run", "goal": goal, "read": progress(&missions), "paid": paid, "novels": slugs }));
+            let st = state::snapshot(app)["status"].take();
+            crate::ui::step(json!({
+                "do": "run", "goal": goal, "read": progress(&missions), "paid": paid, "novels": slugs,
+                "keys": st["keys"], "today": st["keysToday"], "week": st["keysWeek"],
+            }));
             self.check_timers(&slugs)?;
         }
         let snap = state::snapshot(app);
@@ -1110,9 +1117,12 @@ impl Reader<'_> {
                     // Check the missions right away and redeem what's done.
                     state::set_phase(app, Some("Checking missions"));
                     let before = progress(&missions);
-                    let (m, k) = self.redeem_ready()?;
+                    let (m, k, w) = self.redeem_ready()?;
                     missions = m;
                     redeemed += k;
+                    won += w;
+                    // Every window shows it now, not only at the end.
+                    show_missions(app, &missions, keys0 + won);
                     let after = progress(&missions);
                     if after <= before {
                         self.warn(format!(
