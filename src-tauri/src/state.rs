@@ -497,6 +497,16 @@ pub fn already_there(progress: u32, goal: u32) -> String {
 }
 
 impl Status {
+    /// Keys just redeemed, until the list of awards is read again.
+    pub fn add_keys_today(&mut self, keys: u64) {
+        if let Some(n) = self.keys_today.as_mut() {
+            *n += keys;
+        }
+        if let Some(n) = self.keys_week.last_mut() {
+            *n += keys;
+        }
+    }
+
     /// Keys awarded per day for the 7 days up to `reset` (oldest first), from
     /// (time, keys) awards. The last entry is today.
     pub fn set_key_awards(&mut self, reset: i64, awards: &[(i64, u64)]) {

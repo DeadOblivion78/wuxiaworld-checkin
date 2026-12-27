@@ -29,7 +29,19 @@ pub enum Step {
     Done { slug: String, ok: bool, free: u32 },
     /// A run begins, for `goal` chapters today with `read` of them read and
     /// the missions in `paid` redeemed. It first asks these novels' timers.
-    Run { goal: usize, read: usize, paid: Vec<usize>, novels: Vec<String> },
+    /// `keys` the user has, and got today and on each of the last seven days.
+    Run {
+        goal: usize,
+        read: usize,
+        paid: Vec<usize>,
+        novels: Vec<String>,
+        #[serde(default)]
+        keys: Option<u64>,
+        #[serde(default)]
+        today: Option<u64>,
+        #[serde(default)]
+        week: Vec<u64>,
+    },
     Asked { slug: String, free: u32 },
     /// The chapters still to unlock, as their novels, in order.
     Plan { cards: Vec<String> },
@@ -71,10 +83,42 @@ pub struct Word {
     pub a: f32,
 }
 
+/// What a run has reached at some moment of its animation, so that the rest of
+/// the window changes together with the cards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tally {
+    pub read: usize,
+    /// With the part of the chapter being read.
+    pub sum: f32,
+    /// A chapter was finished just now.
+    pub fresh: bool,
+    pub keys: Option<u64>,
+    pub today: Option<u64>,
+    pub week: Option<u64>,
+}
+
+/// A mission's tile while its card in the header is cut open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// How much of the tile the blade has passed.
+    pub passed: f32,
+    /// The size of the tick.
+    pub tick: f32,
+}
+
 /// The most words there are at once.
 pub const WORDS: usize = 8;
 /// And keys in the air.
 pub const KEYS: usize = 6;
+
+/// A mission's card gets its tick this long after the cut, and its tile too.
+const TICKED: f32 = 0.45;
+/// The tile is drawn as being cut this long before and after.
+const CUTTING: [f32; 2] = [0.12, 1.2];
+/// How long a key flies to the key count.
+const FLIGHT: f32 = 0.55;
+/// The window follows the animation until this long after its end.
+const SETTLED: f64 = 1.8;
 
 /// The result stays this long, then the header is as always.
 const STAY: f64 = 60.0;
@@ -182,6 +226,9 @@ struct Run {
     deck: Vec<String>,
     cards: Vec<Card>,
     gates: Vec<Gate>,
+    keys: Option<u64>,
+    today: Option<u64>,
+    week: Option<u64>,
 }
 
 impl Run {
@@ -649,8 +696,8 @@ impl Run {
                 p.ring(0.0, 0.0, 10.5, GOLD, 1.0, 1.3);
                 p.number(&g.at.to_string(), 0.0, 0.0, 14.0, [0xff, 0xe9, 0xa8], 1.0);
             });
-            if b > 0.45 {
-                p.tick(x + z * (w / 2.0 - 2.0), MID + z * (h / 2.0 - 3.0), 5.8 * back((b - 0.45) / 0.25));
+            if b > TICKED {
+                p.tick(x + z * (w / 2.0 - 2.0), MID + z * (h / 2.0 - 3.0), 5.8 * back((b - TICKED) / 0.25));
             }
         });
         p.wave(x, MID, b / 0.6, GOLD, 34.0);
@@ -719,11 +766,11 @@ impl Show {
                 *self = Show { kind: Some(Kind::Scan(Scan { items: novels.into_iter().map(new).collect() })), begun: now, end: NEVER, gone: NEVER };
                 return;
             }
-            Step::Run { goal, read, paid, novels } => {
+            Step::Run { goal, read, paid, novels, keys, today, week } => {
                 let gate = |at: usize| Gate { at, open: if paid.contains(&at) { f64::NEG_INFINITY } else { NEVER }, keys: 0 };
                 let gates = [2, 5, 10].into_iter().filter(|&g| g <= goal.max(read)).map(gate).collect();
                 let novels = novels.into_iter().map(|s| (s, NEVER, 0)).collect();
-                let run = Run { goal, base: read, slots: goal.max(read), novels, pick: NEVER, gates, ..Run::default() };
+                let run = Run { goal, base: read, slots: goal.max(read), novels, pick: NEVER, gates, keys, today, week: (!week.is_empty()).then(|| week.iter().sum()), ..Run::default() };
                 *self = Show { kind: Some(Kind::Run(run)), begun: now, end: NEVER, gone: NEVER };
                 return;
             }
@@ -841,7 +888,7 @@ impl Show {
             None => Pulse::Gone,
             _ if t >= over => Pulse::Gone,
             _ if t >= over - FADE => Pulse::Full,
-            _ if t >= self.end + 1.8 => Pulse::Rest(over - FADE - t),
+            _ if t >= self.end + SETTLED => Pulse::Rest(over - FADE - t),
             Some(Kind::Scan(_)) => Pulse::Full,
             Some(Kind::Run(r)) => {
                 let near = |at: f64, before: f64, after: f64| at.is_finite() && t > at - before && t < at + after;
@@ -880,9 +927,66 @@ impl Show {
         let tr = r.track(w);
         let one = |(g, &x): (&Gate, &f32)| {
             let b = since(t, g.open);
-            (0..g.keys.min(KEYS as u32)).map(move |k| ((b - 0.1 - k as f32 * 0.06) / 0.55, x)).filter(|k| k.0 > 0.0 && k.0 < 1.0).collect::<Vec<_>>()
+            (0..g.keys.min(KEYS as u32)).map(move |k| (flown(b, k), x)).filter(|k| k.0 > 0.0 && k.0 < 1.0).collect::<Vec<_>>()
         };
         r.gates.iter().zip(&tr.gates).flat_map(one).take(KEYS).collect()
+    }
+
+    /// What the run has reached. None when there's no run or it has settled:
+    /// then the app's own numbers are right.
+    pub fn tally(&self, t: f64) -> Option<Tally> {
+        let Some(Kind::Run(r)) = &self.kind else { return None };
+        if t >= self.over().min(self.end + SETTLED) {
+            return None;
+        }
+        let good = || r.cards.iter().filter(|c| !c.bad);
+        let got: u64 = r.gates.iter().map(|g| (0..g.keys).filter(|&k| flown(since(t, g.open), k) >= 1.0).count() as u64).sum();
+        let plus = |n: Option<u64>| n.map(|n| n + got);
+        Some(Tally {
+            read: r.base + good().filter(|c| t >= c.e).count(),
+            sum: r.read(t),
+            fresh: good().any(|c| (0.0..0.35).contains(&since(t, c.e))),
+            keys: plus(r.keys),
+            today: plus(r.today),
+            week: plus(r.week),
+        })
+    }
+
+    /// Whether this mission is redeemed in the animation, once it's its turn.
+    pub fn opened(&self, goal: usize, t: f64) -> Option<bool> {
+        let Some(Kind::Run(r)) = &self.kind else { return None };
+        let g = r.gates.iter().find(|g| g.at == goal && g.open < NEVER)?;
+        Some(since(t, g.open) >= CUTTING[1])
+    }
+
+    /// The cut through this mission's tile, while there's one.
+    pub fn cut(&self, goal: usize, t: f64) -> Option<Cut> {
+        let b = self.cut_since(goal, t)?;
+        Some(Cut { passed: cl((b + 0.03) / 0.33), tick: if b > TICKED { back((b - TICKED) / 0.25) } else { 0.0 } })
+    }
+
+    fn cut_since(&self, goal: usize, t: f64) -> Option<f32> {
+        let Some(Kind::Run(r)) = &self.kind else { return None };
+        let b = since(t, r.gates.iter().find(|g| g.at == goal)?.open);
+        (-CUTTING[0]..CUTTING[1]).contains(&b).then_some(b)
+    }
+
+    /// The gold blade over a mission's tile of this size, its ring around the
+    /// tick at `tick`.
+    pub fn draw_cut(&self, p: &mut Pen, goal: usize, w: f32, h: f32, tick: (f32, f32), t: f64) {
+        let Some(b) = self.cut_since(goal, t) else { return };
+        // The blade's point is where the tile has changed, and flies on.
+        let x = w * (b + 0.03) / 0.33;
+        let long = (w / 130.0).clamp(0.5, 1.2);
+        if x > -10.0 && x < w + 200.0 {
+            p.at(0.0, h / 2.0 - MID, 0.0, 1.0, 1.0, |p| {
+                p.glow(GOLD, x, MID, 24.0, h * 0.7, 0.9);
+                p.blade(x, long, 1.0, GOLD);
+            });
+        }
+        let a = cl((b + 0.03) / 0.06) * (1.0 - cl((b - 0.28) / 0.3));
+        p.frame(0.8, 0.8, w - 1.6, h - 1.6, 8.5, GOLD, a, 1.6, None);
+        p.wave(tick.0, tick.1, (b - TICKED) / 0.5, GOOD, 18.0);
     }
 
     /// Keys are just arriving.
@@ -893,6 +997,11 @@ impl Show {
     fn shown(&self, t: f64) -> f32 {
         1.0 - io(((t - self.over() + FADE) / FADE) as f32)
     }
+}
+
+/// How far a mission's key number `k` has flown, `b` seconds after the cut.
+fn flown(b: f32, k: u32) -> f32 {
+    (b - 0.1 - k as f32 * 0.06) / FLIGHT
 }
 
 #[cfg(test)]
@@ -1002,6 +1111,35 @@ mod tests {
         let row = sc.row(900.0, 5.0, s.end + 5.0);
         assert_eq!(row.seats.iter().map(|x| x.cut.is_some()).collect::<Vec<_>>(), [false, false, true]);
         assert_eq!(s.words(900.0, s.end + 5.0, &|x| x.into())[0].text, "3 free chapters ready");
+    }
+
+    #[test]
+    fn the_window_counts_along_with_the_cards() {
+        let mut s = Show::default();
+        s.step(step(serde_json::json!({ "do": "run", "goal": 10, "read": 1, "paid": [], "novels": ["a"], "keys": 100, "today": 8, "week": [3, 8] })), 100.0);
+        s.step(step(serde_json::json!({ "do": "plan", "cards": ["a", "a"] })), 100.1);
+        s.step(step(serde_json::json!({ "do": "unlock", "slug": "a" })), 101.0);
+        s.step(step(serde_json::json!({ "do": "opened", "ok": true, "ms": 2000 })), 101.2);
+        let mid = s.tally(103.0).unwrap();
+        assert!(mid.read == 1 && mid.sum > 1.2 && mid.sum < 2.0, "{mid:?}");
+        s.step(Step::Read, 104.0);
+        // Read, but not paid yet: nothing says it's redeemed.
+        assert_eq!((s.tally(104.5).unwrap().read, s.opened(2, 104.5), s.cut(2, 104.5)), (2, None, None));
+        s.step(Step::Paid { goal: 2, keys: 2 }, 105.0);
+        let open = 105.15;
+        assert_eq!(s.cut(2, open - 0.05).unwrap().passed, 0.0);
+        let cut = s.cut(2, open + 0.4).unwrap();
+        assert_eq!((cut.passed, cut.tick, s.opened(2, open + 0.4)), (1.0, 0.0, Some(false)));
+        assert!(s.cut(2, open + 0.7).unwrap().tick > 0.9);
+        // The keys count once they've landed.
+        let keys = |t: f64| { let y = s.tally(t).unwrap(); (y.keys, y.today, y.week) };
+        assert_eq!(keys(open + 0.5), (Some(100), Some(8), Some(11)));
+        assert_eq!(keys(open + 0.67), (Some(101), Some(9), Some(12)));
+        assert_eq!(keys(open + 1.3), (Some(102), Some(10), Some(13)));
+        assert_eq!((s.cut(2, open + 1.3), s.opened(2, open + 1.3)), (None, Some(true)));
+        // Once it's over, the app's own numbers show.
+        s.step(Step::End { ok: true }, 107.0);
+        assert!(s.tally(s.end + 1.0).is_some() && s.tally(s.end + SETTLED).is_none());
     }
 
     #[test]

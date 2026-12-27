@@ -68,7 +68,7 @@ ui.send(main(true)); await ui.until('shown', 'main');
 for (const slug of slugs.slice(1)) { step({ do: 'start', slug }); step({ do: 'done', slug, ok: slug !== slugs[3], free: 0 }); await wait(40); }
 step({ do: 'end', ok: true });
 await shot('scan');
-step({ do: 'run', goal: 10, read: 1, paid: [], novels: slugs }); step({ do: 'asked', slug: slugs[1], free: 1 });
+step({ do: 'run', goal: 10, read: 1, paid: [], novels: slugs, keys: 1234, today: null, week: [] }); step({ do: 'asked', slug: slugs[1], free: 1 });
 step({ do: 'plan', cards: [slugs[1]] }); step({ do: 'unlock', slug: slugs[1] }); step({ do: 'opened', ok: true, ms: 1000 });
 await wait(1200);
 step({ do: 'read' }); step({ do: 'paid', goal: 2, keys: 2 });

@@ -1,4 +1,4 @@
-import { T, S, A, Mission, StreakDay } from "theme.slint";
+import { Cut, T, S, A, Mission, StreakDay } from "theme.slint";
 import { Label, Icon, TipArea, Btn, Link, Seg, Field, Bar, Card, Caps } from "widgets.slint";
 
 export component KeyIcon inherits Icon {
@@ -306,21 +306,26 @@ component Tile inherits Card {
 
 component Reward inherits HorizontalLayout {
     in property <Mission> m;
+    alignment: end;
     spacing: 3px;
     VerticalLayout { alignment: center; KeyIcon { size: 12px; stroke: 1.2px; } }
     Label { text: root.m.reward; font-size: 11px; font-weight: 600; color: T.gold; overflow: clip; }
 }
 
-component MissionCard inherits Rectangle {
+// What's in a mission's tile. `done` can come before the mission's own, while
+// the blade crosses the tile.
+component MissionFace inherits Rectangle {
     in property <Mission> m;
+    in property <float> fill;
     in property <bool> roomy;
     in property <bool> tight;
-    horizontal-stretch: 1;
-    preferred-width: 0px;
+    in property <bool> done: root.m.done;
+    in property <float> tick: 1;
+    property <bool> ready: root.m.claim && !root.done;
     border-radius: 9px;
     border-width: 1px;
-    border-color: T.edge;
-    background: T.glass;
+    border-color: root.ready ? #fcd34db3 : T.edge;
+    background: root.ready ? #fcd34d1f : T.glass;
     clip: true;
     VerticalLayout {
         padding: 6px;
@@ -329,18 +334,62 @@ component MissionCard inherits Rectangle {
         spacing: 4px;
         HorizontalLayout {
             spacing: 5px;
-            VerticalLayout { alignment: center; Done { m: m; size: 15px; } }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 15px;
+                    height: 15px;
+                    if !root.done || root.tick == 1 : Done { m: { done: root.done, claim: root.m.claim }; size: 15px; }
+                    if root.done && root.tick != 1 : Rectangle { border-radius: 7.5px; border-width: 2px; border-color: T.good.with-alpha(60%); }
+                    if root.done && root.tick != 1 && root.tick > 0.05 : Done {
+                        m: { done: true };
+                        size: 15px * root.tick;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
             Label { text: (root.tight ? "" : "Read ") + root.m.goal; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; }
             if root.roomy && root.m.reward != "" : Reward { m: root.m; }
         }
-        Bar { share: root.m.share; thick: 3px; fill: root.m.done ? T.good : T.accent; track: #ffffff1a; }
+        Bar { share: root.fill; thick: 3px; fill: root.done ? T.good : root.ready ? T.gold : T.accent; track: #ffffff1a; }
         HorizontalLayout {
             Label { text: root.m.count; font-size: 10px; color: T.muted; overflow: clip; }
             Rectangle { min-width: 0px; }
             if !root.roomy && root.m.reward != "" : Reward { m: root.m; }
-            if root.roomy : Label { text: root.m.claim ? "Ready" : root.m.state; font-size: 10px; color: root.m.done ? T.good : T.muted; }
+            if root.roomy : Label { text: root.done ? "Redeemed" : root.m.claim ? "Ready" : root.m.state; font-size: 10px; color: root.done ? T.good : root.ready ? T.gold : T.muted; }
         }
     }
+}
+
+component MissionCard inherits Rectangle {
+    in property <Mission> m;
+    in property <float> fill;
+    in property <bool> roomy;
+    in property <bool> tight;
+    // The header's clock, looked at only while the blade is here.
+    property <duration> beat: !root.m.live ? 0ms : S.show-live ? animation-tick() : S.show-beat * 1ms;
+    property <Cut> cut: root.m.live ? A.cut(root.beat, root.m.goal) : { passed: 0, tick: 1 };
+    property <length> edge: root.width * root.cut.passed;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: before.min-width;
+    min-height: before.min-height;
+    preferred-height: before.preferred-height;
+    // Left of the blade the tile is as after it, right of it as before.
+    if root.m.live : Rectangle {
+        x: 0;
+        width: root.edge;
+        clip: true;
+        MissionFace { x: 0; width: root.width; m: root.m; fill: 1; roomy: root.roomy; tight: root.tight; done: true; tick: root.cut.tick; }
+    }
+    Rectangle {
+        x: root.edge;
+        width: root.width - root.edge;
+        clip: root.m.live;
+        before := MissionFace { x: -root.edge; width: root.width; height: root.height; m: root.m; fill: root.fill; roomy: root.roomy; tight: root.tight; }
+    }
+    if root.m.live : Image { x: 0; y: 0; width: root.width; height: root.height; source: A.cut-art(root.beat, root.m.goal, root.width, root.height); }
     TipArea { tip: root.m.tip; }
 }
 
@@ -351,7 +400,7 @@ component Count inherits HorizontalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: start;
-            Label { text: S.prog; font-size: 34px; font-weight: 700; overflow: clip; }
+            Label { text: S.prog; font-size: 34px; font-weight: 700; overflow: clip; color: S.prog-fresh ? T.good : T.text; }
             VerticalLayout { alignment: end; padding-bottom: 4px; Label { text: "/" + S.goal; font-size: 18px; font-weight: 600; color: T.muted; overflow: clip; } }
         }
         if root.stacked : Label { text: "chapters today"; color: T.muted; overflow: clip; }
@@ -380,7 +429,7 @@ export component Tiles inherits HorizontalLayout {
             HorizontalLayout {
                 spacing: 6px;
                 horizontal-stretch: 1;
-                for m in S.missions : MissionCard { m: m; roomy: root.roomy; tight: root.tight; }
+                for m[i] in S.missions : MissionCard { m: m; fill: S.fills[i]; roomy: root.roomy; tight: root.tight; }
             }
         }
         Bar { share: S.prog-share; fill: S.all-done ? @linear-gradient(90deg, #22c58b, T.good) : @linear-gradient(90deg, T.accent, T.accent2); }

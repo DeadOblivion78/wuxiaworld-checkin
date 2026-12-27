@@ -75,6 +75,20 @@ fn go(ui2: Rc<Ui>, mut steps: Vec<String>, out: String) {
                     go(ui2, steps, out)
                 });
             }
+            // The deck between runs, this many ms after a card was dealt.
+            "deal" => {
+                ui2.set_focus(true);
+                ui2.play(Show::default());
+                let ms = v.parse().unwrap();
+                let file = format!("{}.deal{ms:05}.png", out.trim_end_matches(".png"));
+                return Timer::single_shot(Duration::from_millis(3000), move || {
+                    ui2.deal();
+                    Timer::single_shot(Duration::from_millis(ms), move || {
+                        save(&ui2, &file);
+                        go(ui2, steps, out)
+                    });
+                });
+            }
             "tab" => ui2.win.global::<S>().set_tab(v.into()),
             "query" => {
                 ui2.win.global::<S>().set_query(v.into());

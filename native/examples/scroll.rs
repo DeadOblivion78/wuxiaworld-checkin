@@ -5,6 +5,7 @@
 //! `notch` instead of `grid` measures how far one notch goes, then five quick ones.
 //! `scan` and `run` measure the header's animation instead, with the app's
 //! updates coming in meanwhile.
+//! `idle` and `away`: the deck between runs, with the window in focus and not.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
 use checkin_ui::show::{Show, Step};
@@ -128,7 +129,7 @@ fn steps(kind: &str, novels: usize) -> Vec<(u64, Value)> {
         }
         all.push((3500, json!({ "do": "end", "ok": true })));
     } else {
-        all.push((0, json!({ "do": "run", "goal": 5, "read": 0, "paid": [], "novels": slugs })));
+        all.push((0, json!({ "do": "run", "goal": 5, "read": 0, "paid": [], "novels": slugs, "keys": 1200, "today": 8, "week": [8, 8] })));
         all.extend(slugs.iter().map(|s| (300, json!({ "do": "asked", "slug": s, "free": 2 }))));
         all.push((400, json!({ "do": "plan", "cards": &slugs[..5] })));
         for i in 0..5 {
@@ -247,9 +248,11 @@ fn main() {
 
     let kind = args.get(2).map_or("list", |a| a.as_str()).to_string();
     let grid = kind == "grid";
-    let wheels = !matches!(kind.as_str(), "scan" | "run");
-    if !wheels {
-        play(&ui, &kind, novels);
+    let wheels = !matches!(kind.as_str(), "scan" | "run" | "idle" | "away");
+    match kind.as_str() {
+        "scan" | "run" => play(&ui, &kind, novels),
+        "idle" | "away" => ui.set_focus(kind == "idle"),
+        _ => {}
     }
     let (turn, turns) = (Timer::default(), Rc::new(Cell::new(0)));
     let (ui2, n) = (ui.clone(), turns.clone());
@@ -281,6 +284,7 @@ fn main() {
     let at = |q: f64| gaps[((gaps.len() - 1) as f64 * q) as usize];
     let mut drawn = DRAWN.take();
     drawn.sort_by(f64::total_cmp);
+    println!("{} frames, {:.0} ms of drawing in 4.8 s", gaps.len() + 1, drawn.iter().sum::<f64>());
     let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
     println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", kind, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
 }
