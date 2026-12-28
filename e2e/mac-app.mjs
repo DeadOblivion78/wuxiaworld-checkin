@@ -42,7 +42,10 @@ if (process.arch !== 'arm64') {
 // Its window process alone.
 const shots = mkdtempSync(join(tmp, 'shots-'));
 process.env.WW_UI_RELEASE = '1';
-try { console.log('Reduce motion:', run('defaults', 'read', 'com.apple.universalaccess', 'reduceMotion').trim()); } catch { console.log('Reduce motion: not set'); }
+// GitHub's Macs have "Reduce motion" on, and the app then shows no animation.
+if (process.env.CI) run('defaults', 'write', 'com.apple.universalaccess', 'reduceMotion', '-bool', 'false');
+const still = run('osascript', '-l', 'JavaScript', '-e', "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion").trim();
+console.log('Reduce motion:', still);
 console.log(run('node', join(import.meta.dirname, 'ui.mjs'), exe, shots));
 for (const f of readdirSync(shots)) show(join(shots, f), f.replace('.png', ''));
 
