@@ -73,7 +73,8 @@ fn fetch_feed() -> Result<Feed, String> {
 fn asset_for_this_os(feed: &Feed) -> Option<Asset> {
     if cfg!(target_os = "windows") {
         feed.windows.clone()
-    } else if cfg!(target_os = "macos") {
+    // The Mac build is for Apple Silicon only since v0.3.11.
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         feed.macos.clone()
     } else {
         None

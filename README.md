@@ -22,9 +22,11 @@ Download the latest installer from
 
 - **Windows:** run the `.exe` (or `.msi`) installer. Windows 10/11 already
   include the WebView2 runtime it uses for signing in.
-- **macOS:** open the `.dmg` and drag the app to Applications. The build isn't
-  signed, so the first time right-click the app → **Open** → **Open** (or run
-  `xattr -dr com.apple.quarantine "/Applications/Wuxiaworld Check-In.app"`).
+- **macOS (Apple Silicon: M1 or newer):** open the `.dmg` and drag the app to
+  Applications. Apple hasn't checked the app, so the first time macOS refuses
+  to open it: click **Done**, then **System Settings → Privacy & Security →
+  Open Anyway**. Or run
+  `xattr -dr com.apple.quarantine "/Applications/Wuxiaworld Check-In.app"`.
 
 ## First run
 
