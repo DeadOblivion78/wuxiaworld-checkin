@@ -1,5 +1,6 @@
-import { T, S, A, Tip, GridLine, Tile } from "theme.slint";
-import { Label, Icon, TipArea, Btn, IconBtn, Toggle, Seg, Bar, Mark, Cover, Glide } from "widgets.slint";
+import { T, S, A, Tip, GridLine, Tile, Lift } from "theme.slint";
+import { Label, Icon, TipArea, Btn, IconBtn, Toggle, Seg, Bar, Mark, Cover, Glide, Field } from "widgets.slint";
+import { KeyIcon } from "today.slint";
 import { ListView } from "std-widgets.slint";
 
 component Square inherits Rectangle {
@@ -22,35 +23,194 @@ component Key inherits HorizontalLayout {
     Label { text: root.text; font-size: 11.5px; color: T.muted; overflow: clip; }
 }
 
+// A locked chapter in its chains: one picture, with a bit of the tile's own
+// color behind the words so that they stay clear.
+component Chains inherits Rectangle {
+    in property <image> face;
+    in property <color> under;
+    in property <length> text-w;
+    in property <length> sub-w;
+    in property <bool> single;
+    Image { x: 0; y: 0; width: S.face-width; height: 38px; source: root.face; }
+    Rectangle { x: 26px; y: root.single ? 11px : 4px; width: root.text-w + 6px; height: 16px; border-radius: 5px; background: root.under; }
+    if !root.single : Rectangle { x: 26px; y: 19px; width: root.sub-w + 6px; height: 15px; border-radius: 5px; background: root.under; }
+}
+
 component Chapter inherits Rectangle {
     in property <Tile> t;
+    property <bool> locked: root.t.state == "l" || root.t.state == "b";
+    // How much of it is gold, from the left.
+    property <float> gold: root.t.gold ? 1 : 0;
+    animate gold { duration: S.grid-calm ? 0ms : 200ms; delay: S.grid-calm ? 0ms : root.t.delay * 1ms; easing: ease-in-out; }
+    // The green wave: up and down again.
+    property <float> passed: root.t.wave ? 1 : 0;
+    animate passed { duration: root.t.wave && !S.grid-calm ? 360ms : 0ms; delay: root.t.wave && !S.grid-calm ? root.t.wait * 1ms : 0ms; }
+    property <float> lift: 4 * root.passed * (1 - root.passed);
     horizontal-stretch: 1;
     preferred-width: 0px;
     height: 38px;
-    border-radius: 8px;
-    clip: true;
-    visible: root.t.state != "";
-    border-width: root.t.cur || root.t.gap ? 2px : 1px;
-    border-color: root.t.gap ? #3b9cff : root.t.cur ? white : root.t.state == "o" ? #3ee0a138 : root.t.state == "f" ? #ffffff4d : #ff7a4540;
-    background: root.t.state == "o" ? #3ee0a114 : root.t.state == "f" ? #ffffff1a : #ff7a4514;
+    visible: root.t.state != "" && !root.t.gone;
+    box := Rectangle {
+        y: root.lift * -3px;
+        width: 100%;
+        height: 38px;
+        border-radius: 8px;
+        clip: !root.locked;
+        border-width: root.locked ? 0px : root.t.cur || root.t.gap ? 2px : 1px;
+        border-color: root.t.gap ? #3b9cff : root.t.cur ? white : root.t.state == "o" ? #3ee0a138 : #ffffff4d;
+        background: root.t.state == "o" ? #3ee0a114 : root.t.state == "f" ? #ffffff1a : transparent;
+        property <length> room: root.width - 36px;
+        property <length> text-w: min(name.preferred-width, self.room);
+        property <length> sub-w: min(title.preferred-width, self.room);
+        if root.locked && root.gold < 1 : Chains {
+            width: 100%;
+            height: 100%;
+            face: root.t.state == "b" ? S.face-refused : S.face-locked;
+            under: root.t.state == "b" ? #4a2a33 : #322b34;
+            text-w: box.text-w;
+            sub-w: box.sub-w;
+            single: root.t.sub == "";
+        }
+        if root.locked && root.gold > 0 : Rectangle {
+            x: 0;
+            y: 0;
+            width: root.gold >= 1 ? root.width : root.width * root.gold;
+            height: 100%;
+            clip: root.gold < 1;
+            Chains { x: 0; y: 0; width: root.width; height: 38px; face: S.face-chosen; under: #453b22; text-w: box.text-w; sub-w: box.sub-w; single: root.t.sub == ""; }
+            if root.gold < 1 : Rectangle { x: parent.width - 2px; width: 2px; background: #fff3c4; }
+        }
+        if root.locked && (root.t.cur || root.t.gap) : Rectangle { border-radius: 8px; border-width: 2px; border-color: root.t.gap ? #3b9cff : white; }
+        if !root.locked : Mark { x: 7px; y: (parent.height - self.height) / 2; state: root.t.state; size: 15px; }
+        name := Label {
+            x: 29px;
+            y: root.t.sub == "" ? 11px : 4px;
+            width: box.room;
+            height: 16px;
+            text: root.t.text;
+            font-weight: 700;
+            color: !root.locked ? T.text : root.t.state == "b" ? #ffc2c2 : root.gold > 0.3 ? #ffe9a8 : #ffb08f;
+        }
+        title := Label {
+            x: 29px;
+            y: 19px;
+            width: box.room;
+            height: 15px;
+            text: root.t.sub;
+            font-size: 11px;
+            color: T.muted;
+            font-italic: root.t.spoiler;
+        }
+        if root.lift > 0.01 : Rectangle { border-radius: 8px; background: T.good.with-alpha(root.lift * 45%); border-width: 1.5px; border-color: T.good.with-alpha(root.lift); }
+    }
+    TipArea {
+        tip: root.t.tip;
+        mouse-cursor: root.locked ? pointer : default;
+        accessible-role: button;
+        accessible-enabled: root.locked;
+        accessible-label: root.t.tip;
+        accessible-action-default => { if root.locked { A.act("pick", root.t.path); } }
+        clicked => { if root.locked { A.act("pick", root.t.path); } }
+    }
+}
+
+// How many chapters to unlock, next to the one clicked.
+component Picker inherits Rectangle {
+    width: 296px;
+    height: 170px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #fcd34d80;
+    background: #202636;
+    // Nothing behind it gets the click or the wheel.
+    TouchArea { scroll-event => { accept } }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 9px;
+        HorizontalLayout {
+            spacing: 8px;
+            Label { text: S.pick-range; font-size: 13px; font-weight: 650; horizontal-stretch: 1; min-width: 0px; }
+            Label { text: S.pick-skip; color: T.muted; overflow: clip; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Btn { text: "−"; width: 32px; tip: "One fewer"; enabled: S.pick-n > 1; clicked => { A.act("pick-less", ""); } }
+            Field {
+                width: 66px;
+                horizontal-stretch: 0;
+                amount: true;
+                height: 32px;
+                input-type: number;
+                placeholder: "How many chapters";
+                text <=> S.pick-text;
+                edited(t) => { A.text("pick", "", t); }
+                accepted(t) => { A.text("pick", "", t); }
+                left => { S.pick-text = S.pick-n; }
+            }
+            Btn { text: "+"; width: 32px; tip: "One more"; clicked => { A.act("pick-more", ""); } }
+            VerticalLayout {
+                padding-left: 6px;
+                alignment: center;
+                horizontal-stretch: 1;
+                Label { text: S.pick-cost; font-weight: 650; color: T.gold; min-width: 0px; }
+                Label { text: S.pick-left; font-size: 11.5px; color: T.muted; min-width: 0px; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for c in S.pick-chips : Btn { small: true; text: c.label; kind: c.n == S.pick-n ? "primary" : "ghost"; clicked => { A.act("pick-n", c.n); } }
+        }
+        HorizontalLayout {
+            alignment: space-between;
+            Btn { text: "Cancel"; clicked => { A.act("pick-cancel", ""); } }
+            Btn { text: S.pick-go; kind: "gold"; enabled: S.pick-can; clicked => { A.act("unlock", ""); } }
+        }
+    }
+}
+
+// How the unlocking goes, or how to begin.
+component Progress inherits Rectangle {
+    property <color> tone: S.unlock-tone == "gold" ? T.gold : S.unlock-tone == "good" ? T.good : S.unlock-tone == "bad" ? T.bad : T.text;
+    height: 48px;
+    Rectangle { y: 0; height: 1px; background: T.line; }
     HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
-        spacing: 7px;
-        VerticalLayout { alignment: center; Mark { state: root.t.state; size: 15px; } }
+        padding-left: 18px;
+        padding-right: 16px;
+        spacing: 16px;
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            Label { text: root.t.text; font-weight: 700; color: root.t.state == "l" ? #ffb08f : T.text; min-width: 0px; }
-            if root.t.sub != "" : Label { text: root.t.sub; font-size: 11px; color: T.muted; font-italic: root.t.spoiler; min-width: 0px; }
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                Label { text: S.unlock-line; font-size: 13px; font-weight: S.unlock-tone == "" && !S.pick-open && !S.unlock-bar ? 400 : 650; color: S.unlock-tone == "" && !S.pick-open && !S.unlock-bar ? T.muted : root.tone; min-width: 0px; }
+                Label { text: S.unlock-more; font-size: 13px; color: T.muted; horizontal-stretch: 1; min-width: 0px; }
+            }
+            if S.unlock-bar : Rectangle {
+                height: 5px;
+                border-radius: 2.5px;
+                background: #ffffff1c;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * S.unlock-share;
+                    border-radius: 2.5px;
+                    background: root.tone;
+                    animate width { duration: S.grid-calm ? 0ms : 300ms; easing: ease-out; }
+                }
+            }
         }
+        if S.unlock-button != "" : VerticalLayout { alignment: center; Btn { text: S.unlock-button; enabled: S.unlock-action != ""; clicked => { A.act(S.unlock-action, ""); } } }
     }
-    TipArea { tip: root.t.tip; }
 }
 
 component Line inherits Rectangle {
     in property <GridLine> l;
+    in property <int> i;
     in property <bool> narrow;
+    // A chapter drawn on its own has to know where its line is.
+    init => { A.line-at(root.i, root.y); }
+    changed y => { A.line-at(root.i, root.y); }
     property <bool> head: root.l.kind == "head";
     callback wheel(y: length) -> EventResult;
     TouchArea { scroll-event(e) => { root.wheel(e.delta-y) } }
@@ -108,6 +268,7 @@ component Line inherits Rectangle {
                         sq := TouchArea {
                             property <string> tip: A.square-tip(root.l.group, self.mouse-x, self.mouse-y);
                             moved => { }
+                            clicked => { A.act("pick-square", root.l.group + " " + self.mouse-x / 1px + " " + self.mouse-y / 1px); }
                             changed tip => { if self.has-hover { Tip.show(self.tip, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y - 6px, 18px); } }
                             changed has-hover => { if !self.has-hover { Tip.hide(Tip.text); } }
                         }
@@ -119,6 +280,24 @@ component Line inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// How many keys there are; it shines when one is used.
+component KeyPill inherits Rectangle {
+    height: 32px;
+    width: self.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: self.height / 2;
+    background: S.grid-hot ? #fcd34d40 : T.glass;
+    border-width: 1px;
+    border-color: S.grid-hot ? T.gold : T.edge;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 6px;
+        VerticalLayout { alignment: center; KeyIcon { size: 18px; } }
+        Label { text: S.grid-keys; font-size: 15px; font-weight: 700; overflow: clip; }
     }
 }
 
@@ -166,7 +345,7 @@ export component Grid inherits Rectangle {
                         alignment: center;
                         horizontal-stretch: 1;
                         spacing: 4px;
-                        Label { text: S.grid-title; font-size: root.narrow ? 15px : 17px; font-weight: 650; min-width: 0px; max-width: root.narrow ? 200px : 2000px; }
+                        Label { text: S.grid-title; font-size: root.narrow ? 15px : 17px; font-weight: 650; min-width: 0px; max-width: root.narrow ? 160px : 2000px; }
                         if S.grid-count != "" : FlexboxLayout {
                             spacing-horizontal: 14px;
                             spacing-vertical: 3px;
@@ -210,6 +389,7 @@ export component Grid inherits Rectangle {
                             VerticalLayout { alignment: center; Toggle { mini: true; on: S.grid-fill; tip: "Fill the gaps in this novel: oldest locked chapter first"; toggled(on) => { A.flag("gaps", S.grid-slug, on); } } }
                         }
                         Btn { text: root.narrow ? "Open" : "Open on site"; clicked => { A.act("open", S.grid-slug); } }
+                        if !root.narrow : KeyPill { }
                         if !root.narrow : IconBtn { size: 32px; d: T.cross; tip: "Close"; clicked => { A.act("grid-close", ""); } }
                     }
                     HorizontalLayout {
@@ -243,14 +423,49 @@ export component Grid inherits Rectangle {
                         mouse-drag-pan-enabled: false;
                         // Rust lays out the squares and tiles for this width.
                         property <length> room: self.visible-width - 34px;
-                        init => { S.grid-width = self.room; A.act("grid-width", ""); }
+                        changed visible-height => { S.grid-view = self.visible-height; }
+                        init => { S.grid-view = self.visible-height; S.grid-width = self.room; A.act("grid-width", ""); }
                         changed room => { S.grid-width = self.room; A.act("grid-width", ""); }
-                        for l in S.grid-lines : Line { l: l; narrow: root.narrow; width: parent.visible-width - 12px; wheel(y) => { glide.wheel(y) ? EventResult.accept : EventResult.reject } }
+                        for l[i] in S.grid-lines : Line { l: l; i: i; narrow: root.narrow; width: parent.visible-width - 12px; wheel(y) => { glide.wheel(y) ? EventResult.accept : EventResult.reject } }
                     }
                     glide := Glide { y-now <=> S.grid-y; view: lines.visible-height; content: lines.content-height; }
+                    // The chapters being unlocked, over the others.
+                    over := Rectangle {
+                        x: 16px;
+                        y: 12px;
+                        width: lines.visible-width;
+                        height: lines.height;
+                        clip: true;
+                        property <duration> beat: S.unlock-live ? animation-tick() : S.unlock-beat * 1ms;
+                        for i in 2 : Rectangle {
+                            property <Lift> lift: A.lift(over.beat, i);
+                            visible: self.lift.on;
+                            // Whole pixels, so the picture is only copied.
+                            x: round(self.lift.x / 1phx) * 1phx;
+                            y: round((self.lift.y + S.grid-y) / 1phx) * 1phx;
+                            width: round(self.lift.w / 1phx) * 1phx;
+                            height: round(self.lift.h / 1phx) * 1phx;
+                            Image { width: 100%; height: 100%; source: lift.on ? A.lift-art(over.beat, i, parent.width, parent.height, words.width, sub.width) : @image-url(""); }
+                            words := Text { visible: false; text: lift.text; font-size: 12px; font-weight: 700; width: min(self.preferred-width, lift.tw / max(lift.size, 1)); }
+                            sub := Text { visible: false; text: lift.sub; font-size: 11px; width: min(self.preferred-width, lift.tw / max(lift.size, 1)); }
+                            if lift.text != "" : Label { x: lift.tx; y: lift.ty - self.height / 2; width: lift.tw; height: 16px * lift.size; text: lift.text; font-size: 12px * lift.size; font-weight: 700; color: lift.tint; }
+                            if lift.sub != "" : Label { x: lift.tx; y: lift.sy - self.height / 2; width: lift.tw; height: 15px * lift.size; text: lift.sub; font-size: 11px * lift.size; color: T.muted; }
+                        }
+                        if S.pick-open : Picker {
+                            property <length> top: S.pick-y + S.grid-y;
+                            property <bool> fits-up: self.top - self.height - 8px >= 0px;
+                            property <bool> fits-down: self.top + S.pick-h + 8px + self.height <= parent.height;
+                            // On the side the chosen chapters don't go to, if there's room.
+                            property <bool> up: S.grid-newest ? !self.fits-down && self.fits-up : self.fits-up || !self.fits-down;
+                            x: (S.pick-x - self.width / 2).clamp(0px, max(0px, parent.width - self.width));
+                            y: (self.up ? self.top - self.height - 8px : self.top + S.pick-h + 8px).clamp(0px, max(0px, parent.height - self.height));
+                        }
+                    }
                 }
             }
+            if S.grid-count != "" && S.unlock-line != "" : Progress { }
         }
+        if root.narrow : KeyPill { x: parent.width - 44px - self.width; y: 9px; height: 28px; }
         if root.narrow : IconBtn { x: parent.width - 38px; y: 8px; size: 30px; d: T.cross; tip: "Close"; clicked => { A.act("grid-close", ""); } }
     }
 }

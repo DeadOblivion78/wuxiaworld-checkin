@@ -6,7 +6,9 @@ use crate::view::{View, SORTS};
 use crate::pace::Pace;
 use crate::paint::{Art, Pen, GOLD};
 use crate::idle::Idle;
+use crate::present::{Mark, Spot};
 use crate::show::{self, Pulse, Show};
+use crate::unlock::{self, Now, Unlocks};
 use crate::{backdrop, covers, fmt, plan, present, view, wheel, AppWindow, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
@@ -33,6 +35,42 @@ struct Grid {
     open: Vec<String>,
     /// What the lines were last drawn from.
     drawn: String,
+    squares: RefCell<HashMap<usize, (String, (Image, f32, f32))>>,
+    /// The chapters chosen for unlocking.
+    pick: Option<Pick>,
+    marks: HashMap<String, Mark>,
+}
+
+/// The chapter clicked, and how many locked ones from there on.
+#[derive(Clone)]
+struct Pick {
+    from: String,
+    n: usize,
+    max: usize,
+    list: Vec<String>,
+}
+
+/// The unlocking with keys in this window.
+#[derive(Default)]
+struct Bench {
+    run: RefCell<Unlocks>,
+    /// Where the lines of the list are, and the chapters worked on in them.
+    lines: RefCell<Vec<Option<f32>>>,
+    spots: RefCell<HashMap<String, Spot>>,
+    /// The chapters drawn on their own, and the moment of the frame.
+    moment: Cell<(i64, f64)>,
+    art: RefCell<Art>,
+    next: Timer,
+    /// Stop was clicked.
+    stopping: Cell<bool>,
+    /// Why the app wouldn't start.
+    refused: RefCell<String>,
+    /// How many are open, and what else the lines were drawn with.
+    drawn: RefCell<(usize, String)>,
+    /// The tiles' pictures were made for this width and scale.
+    faces: Cell<(f32, f32)>,
+    /// Where the list has to go so that the chapter worked on is in view.
+    goal: Cell<Option<f32>>,
 }
 
 /// The window's background: the page's own, and with the grid open a picture
@@ -82,6 +120,7 @@ pub struct Ui {
     posed: Cell<Option<Instant>>,
     stale: Cell<bool>,
     stage: Stage,
+    bench: Bench,
     me: Weak<Ui>,
 }
 
@@ -140,6 +179,23 @@ fn set_list<T: Clone + PartialEq + 'static>(old: ModelRc<T>, new: Vec<T>, set: i
     }
 }
 
+/// Puts the grid's lines in place, changing only what's different, so that
+/// chapters that turn gold or green do it where they are. `set` gets a new
+/// model if the lines are others.
+fn set_lines(old: ModelRc<crate::GridLine>, mut new: Vec<crate::GridLine>, set: impl FnOnce(ModelRc<crate::GridLine>)) {
+    let same = old.row_count() == new.len() && old.iter().zip(&new).all(|(a, b)| (&a.kind, a.group, a.tiles.row_count()) == (&b.kind, b.group, b.tiles.row_count()));
+    let Some(m) = old.as_any().downcast_ref::<VecModel<crate::GridLine>>().filter(|_| same && !new.is_empty()) else {
+        return set(ModelRc::new(VecModel::from(new)));
+    };
+    for (a, b) in old.iter().zip(&mut new) {
+        if let Some(t) = a.tiles.as_any().downcast_ref::<VecModel<crate::Tile>>() {
+            sync(t, b.tiles.iter().collect());
+            b.tiles = a.tiles.clone();
+        }
+    }
+    sync(m, new);
+}
+
 fn local_now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -170,6 +226,7 @@ impl Ui {
             posed: Default::default(),
             stale: Default::default(),
             stage: Default::default(),
+            bench: Default::default(),
             me: me.clone(),
         });
         let g = ui.win.global::<S>();
@@ -210,6 +267,12 @@ impl Ui {
         a.on_cut(move |beat, goal| me.upgrade().map(|ui| ui.cut(beat, goal)).unwrap_or_default());
         let me = Rc::downgrade(&ui);
         a.on_cut_art(move |beat, goal, w, h| me.upgrade().map(|ui| ui.cut_art(beat, goal, w, h)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_line_at(move |i, y| if let Some(ui) = me.upgrade() { ui.line_at(i, y) });
+        let me = Rc::downgrade(&ui);
+        a.on_lift(move |beat, i| me.upgrade().map(|ui| ui.lift(beat, i)).unwrap_or_default());
+        let me = Rc::downgrade(&ui);
+        a.on_lift_art(move |beat, i, w, h, name, sub| me.upgrade().map(|ui| ui.lift_art(beat, i, (w, h), (name, sub))).unwrap_or_default());
         a.on_wheel_glides(|| wheel::mouse().glide);
         a.on_wheel_distance(|delta, view| wheel::distance(delta, view, wheel::mouse()));
         let me = Rc::downgrade(&ui);
@@ -301,6 +364,7 @@ impl Ui {
     pub fn set_live(&self, live: bool) {
         self.stage.live.set(live);
         self.look();
+        self.tend();
         if !live {
             return self.second.stop();
         }
@@ -373,7 +437,7 @@ impl Ui {
         // Drawing all of it takes longer than a frame. While the header's
         // animation flies, only what belongs to it is, and the rest soon.
         let asked = self.stage.touched.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-        if self.g().get_show_live() && !asked {
+        if (self.g().get_show_live() || self.g().get_unlock_live()) && !asked {
             if self.stage.late.get().is_none() {
                 self.stage.late.set(Some(Instant::now()));
             }
@@ -573,6 +637,7 @@ impl Ui {
         let Some(snap) = self.snap() else { return };
         let (g, st, se, now) = (self.g(), &snap.status, &snap.settings, self.now());
         g.set_who(s(present::who(st)));
+        self.render_bench();
         self.render_banner(&snap);
 
         let done = present::checked_in(st, now);
@@ -851,10 +916,16 @@ impl Ui {
             let Some(ui) = me.upgrade() else { return };
             let Some(snap) = ui.snap() else { return };
             let Some(x) = snap.stories.iter().find(|x| x.slug == name) else { return };
-            let map: ChapterMap = r.ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            let mut map: ChapterMap = r.ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            // One the app already unlocked is still locked here until its
+            // animation gets there.
+            let left = ui.bench.run.borrow().left(clock());
+            map.groups.iter_mut().flat_map(|gr| &mut gr.chapters).filter(|c| left.contains(&c.p)).for_each(|c| c.s = "l".into());
             // Start with the group holding the current chapter open.
             let open = map.groups.iter().filter(|gr| gr.chapters.iter().any(|c| present::is_current(x, c))).map(|gr| gr.name.clone()).collect();
-            ui.data.borrow_mut().grid = Some(Grid { slug: name, map, newest: true, open, drawn: String::new() });
+            ui.data.borrow_mut().grid = Some(Grid { slug: name, map, newest: true, open, drawn: String::new(), squares: Default::default(), pick: None, marks: Default::default() });
+            *ui.bench.drawn.borrow_mut() = Default::default();
+            ui.bench.refused.take();
             ui.render_grid();
             ui.grid_cover();
             ui.g().set_grid_y(0.0);
@@ -863,11 +934,19 @@ impl Ui {
             ui.g().set_grid_open(true);
             ui.win.invoke_focus_keys(); // Escape closes it
             ui.tick();
+            ui.tend();
         }));
     }
 
     fn close_grid(&self) {
         self.data.borrow_mut().grid = None;
+        if self.bench.run.borrow().over(clock()) {
+            self.bench.run.take();
+        }
+        self.bench.lines.take();
+        self.bench.faces.set((0.0, 0.0));
+        self.g().set_pick_open(false);
+        self.tend();
         self.g().set_grid_open(false);
         self.fit();
         self.g().set_grid_lines(Default::default());
@@ -924,16 +1003,26 @@ impl Ui {
             return;
         }
         let scale = self.win.window().scale_factor().max(1.0);
-        let key = format!("{width}|{scale}|{}|{:?}|{:?}|{:?}|{}|{}", gr.newest, gr.open, x.chapter_url, x.chapter_name.label, g.get_grid_fill(), gr.slug);
+        self.make_faces(present::tile_width(width), scale);
+        let key = format!("{width}|{scale}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}", gr.newest, gr.open, x.chapter_url, x.chapter_name.label, g.get_grid_fill(), gr.slug, self.bench.drawn.borrow());
         if key == gr.drawn {
             return;
         }
         let first = gr.drawn.is_empty();
         gr.drawn = key;
-        let look = present::GridLook { newest: gr.newest, open: &gr.open, width, scale };
+        let look = present::GridLook { newest: gr.newest, open: &gr.open, width, scale, marks: &gr.marks, drawn: &gr.squares };
         let (lines, at) = present::grid_lines(&snap, x, &gr.map, &look);
+        // Only these are ever drawn on their own or have the card beside them.
+        let run = self.bench.run.borrow();
+        let want = run.paths().filter(|_| run.slug == gr.slug).chain(gr.pick.as_ref().map(|p| p.from.as_str()));
+        *self.bench.spots.borrow_mut() = want.filter_map(|p| Some((p.to_string(), present::spot(&gr.map, &look, p)?))).collect();
+        drop(run);
         drop(d);
-        g.set_grid_lines(ModelRc::new(VecModel::from(lines)));
+        set_lines(g.get_grid_lines(), lines, |m| {
+            self.bench.lines.take();
+            g.set_grid_lines(m)
+        });
+        self.place_pick();
         if first {
             // Once the list has its lines, go to the group being read.
             let me = self.me.clone();
@@ -946,6 +1035,365 @@ impl Ui {
         let Ok(d) = self.data.try_borrow() else { return SharedString::new() };
         let Some(gr) = &d.grid else { return SharedString::new() };
         present::square_at(&gr.map, group as usize, gr.newest, self.g().get_grid_width(), x, y).map(present::chapter_tip).unwrap_or_default().into()
+    }
+
+    // ------------------------------------------------- unlocking with keys --
+
+    /// A locked chapter was clicked: the card opens next to it.
+    fn pick(&self, path: &str) {
+        {
+            let mut d = self.data.borrow_mut();
+            let Some(gr) = d.grid.as_mut() else { return };
+            let run = self.bench.run.borrow();
+            if (run.on() && !run.over(clock())) || path.is_empty() {
+                return;
+            }
+            let max = present::locked_from(&gr.map, path).len();
+            if max == 0 || !gr.map.groups.iter().flat_map(|g| &g.chapters).any(|c| c.p == path && present::is_locked(c)) {
+                return;
+            }
+            gr.pick = Some(Pick { from: path.into(), n: 0, max, list: vec![] });
+        }
+        self.bench.run.take();
+        self.bench.refused.take();
+        self.choose(1);
+    }
+
+    fn unpick(&self) {
+        if let Some(gr) = self.data.borrow_mut().grid.as_mut() {
+            gr.pick = None;
+        }
+        self.win.invoke_focus_keys();
+        self.tend();
+    }
+
+    /// This many chapters, as far as there are that many and keys for them.
+    fn choose(&self, n: usize) {
+        let keys = self.snap().and_then(|x| x.status.keys).unwrap_or(0) as usize;
+        if let Some(gr) = self.data.borrow_mut().grid.as_mut() {
+            if let Some(p) = gr.pick.as_mut() {
+                p.n = n.clamp(1, p.max.min(keys.max(1)));
+                p.list = present::locked_from(&gr.map, &p.from).iter().take(p.n).map(|c| c.p.clone()).collect();
+            }
+        }
+        self.tend();
+    }
+
+    fn picked(&self) -> Option<usize> {
+        self.data.borrow().grid.as_ref()?.pick.as_ref().map(|p| p.n)
+    }
+
+    /// The user's click on Unlock: the only thing that spends keys.
+    fn unlock(&self, slug: &str, paths: Vec<String>) {
+        let me = self.me.clone();
+        self.bench.refused.take();
+        self.app.call("unlock_with_keys", json!({ "slug": slug, "paths": paths }), Box::new(move |r| {
+            let (Some(ui), Err(e)) = (me.upgrade(), r) else { return };
+            ui.bench.refused.replace(e);
+            ui.tend();
+        }));
+    }
+
+    /// The unlocking as it is now.
+    pub fn unlocking(&self, run: Unlocks) {
+        let new = !self.bench.run.borrow().on() || self.bench.run.borrow().over(clock());
+        *self.bench.run.borrow_mut() = run;
+        if new {
+            self.bench.stopping.set(false);
+            self.bench.refused.take();
+            if let Some(gr) = self.data.borrow_mut().grid.as_mut() {
+                gr.pick = None;
+            }
+        }
+        self.tend();
+    }
+
+    /// Brings the grid up to this moment, and says when to look again.
+    fn tend(&self) {
+        let (g, b, now) = (self.g(), &self.bench, clock());
+        let open = g.get_grid_open() && self.data.borrow().grid.as_ref().is_some_and(|gr| gr.slug == b.run.borrow().slug);
+        let calm = !wheel::mouse().glide;
+        let pulse = b.run.borrow().pulse(now);
+        g.set_grid_calm(calm);
+        g.set_unlock_live(pulse == Pulse::Full && open && !calm && self.stage.live.get());
+        g.set_unlock_beat(g.get_unlock_beat().wrapping_add(1));
+        if self.data.borrow().grid.is_some() {
+            self.mark(now, open, calm);
+            self.render_grid();
+            if open {
+                self.follow(now);
+            }
+        }
+        self.render_bench();
+        if self.stage.late.get().is_some_and(|t| !g.get_unlock_live() && !g.get_show_live() || t.elapsed() > Duration::from_secs(3)) {
+            self.render();
+        }
+        let wait = match pulse {
+            Pulse::Gone => return b.next.stop(),
+            Pulse::Rest(s) if s.is_infinite() => return b.next.stop(),
+            Pulse::Rest(s) => s.max(0.01),
+            Pulse::Full => 0.02,
+            Pulse::Slow => 0.033,
+        };
+        let me = self.me.clone();
+        b.next.start(TimerMode::SingleShot, Duration::from_secs_f64(wait), move || if let Some(ui) = me.upgrade() { ui.tend() });
+    }
+
+    /// Which chapters are gold, open or refused now.
+    fn mark(&self, now: f64, open: bool, calm: bool) {
+        let mut d = self.data.borrow_mut();
+        let Some(gr) = d.grid.as_mut() else { return };
+        let run = self.bench.run.borrow();
+        let mut done = 0;
+        if open {
+            let yours: Vec<&str> = run.open(now).collect();
+            done = yours.len();
+            if done != self.bench.drawn.borrow().0 {
+                gr.map.groups.iter_mut().flat_map(|g| &mut g.chapters).filter(|c| present::is_locked(c) && yours.contains(&c.p.as_str())).for_each(|c| c.s = "o".into());
+            }
+        }
+        let mut marks: HashMap<String, Mark> = HashMap::new();
+        if let Some(p) = &gr.pick {
+            // Gold runs into newly chosen chapters one after another.
+            let was = |p: &String| gr.marks.get(p).filter(|m| m.gold);
+            let each = (450 / p.list.iter().filter(|p| was(p).is_none()).count().max(1)).min(30) as i32;
+            let mut k = 0;
+            for path in &p.list {
+                let m = was(path).copied().unwrap_or_else(|| {
+                    k += 1;
+                    Mark { gold: true, delay: (k - 1) * each, ..Mark::default() }
+                });
+                marks.insert(path.clone(), m);
+            }
+        } else if open {
+            let bad = if calm && run.over(now) { run.bad(f64::MAX) } else { run.bad(now) };
+            if !run.over(now) {
+                marks.extend(run.left(now).into_iter().map(|p| (p, Mark { gold: true, ..Mark::default() })));
+            }
+            marks.extend(run.wave(now).into_iter().map(|(p, ms)| (p.to_string(), Mark { wave: Some(ms), ..Mark::default() })));
+            marks.extend(bad.map(|p| (p.to_string(), Mark { bad: true, ..Mark::default() })));
+            marks.extend(run.shaking(now).filter(|_| !calm).map(|p| (p.to_string(), Mark { gone: true, ..Mark::default() })));
+        }
+        if marks != gr.marks || done != self.bench.drawn.borrow().0 {
+            // The latest change, however often it goes back and forth.
+            thread_local!(static CHANGES: Cell<u64> = const { Cell::new(0) });
+            CHANGES.set(CHANGES.get() + 1);
+            *self.bench.drawn.borrow_mut() = (done, CHANGES.get().to_string());
+            gr.marks = marks;
+        }
+    }
+
+    /// Scrolls along once the chapter worked on has left the list's view.
+    fn follow(&self, now: f64) {
+        let (g, b) = (self.g(), &self.bench);
+        let run = b.run.borrow();
+        let Now::At(path, _) = run.now(now) else { return b.goal.set(None) };
+        let spots = b.spots.borrow();
+        let Some(sp) = spots.get(&path) else { return };
+        let (view, y) = (g.get_grid_view(), g.get_grid_y());
+        let top = b.lines.borrow().get(sp.line).copied().flatten().unwrap_or(sp.top) + sp.y;
+        let seen = top + y >= 0.0 && top + sp.h + y <= view;
+        // Only if the one before was in view: the user may be looking elsewhere.
+        let before = run.open(now).last().and_then(|p| spots.get(p)).is_none_or(|p| {
+            let t = b.lines.borrow().get(p.line).copied().flatten().unwrap_or(p.top) + y;
+            t > -60.0 && t < view + 20.0
+        });
+        if b.goal.get().is_none() && !seen && before {
+            b.goal.set(Some((view * 0.5 - top).min(0.0)));
+        }
+        if let Some(to) = b.goal.get() {
+            let next = if g.get_grid_calm() { to } else { y + (to - y) * 0.22 };
+            if (to - next).abs() < 1.0 {
+                b.goal.set(None);
+            }
+            let k = self.win.window().scale_factor();
+            g.set_grid_y((next * k).round() / k);
+        }
+    }
+
+    /// The pictures of a locked, a chosen and a refused tile.
+    fn make_faces(&self, w: f32, scale: f32) {
+        if self.bench.faces.replace((w, scale)) == (w, scale) {
+            return;
+        }
+        let (pw, ph) = (((w * scale) as u32).max(1), (unlock::TILE * scale).round().max(1.0) as u32);
+        let make = |kind| {
+            let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(pw, ph);
+            if let Some(mut p) = Pen::new(px.make_mut_bytes(), pw, ph, scale, &mut self.bench.art.borrow_mut()) {
+                unlock::face(&mut p, pw as f32 / scale, kind);
+            }
+            Image::from_rgba8_premultiplied(px)
+        };
+        let g = self.g();
+        g.set_face_locked(make('l'));
+        g.set_face_chosen(make('g'));
+        g.set_face_refused(make('b'));
+        g.set_face_width(pw as f32 / scale);
+    }
+
+    /// The list says where one of its lines is.
+    fn line_at(&self, i: i32, y: f32) {
+        let mut l = self.bench.lines.borrow_mut();
+        let i = i.max(0) as usize;
+        if l.len() <= i {
+            l.resize(i + 1, None);
+        }
+        if l[i] != Some(y) {
+            l[i] = Some(y);
+            drop(l);
+            self.place_pick();
+        }
+    }
+
+    fn place_pick(&self) {
+        let Ok(d) = self.data.try_borrow() else { return };
+        let Some(p) = d.grid.as_ref().and_then(|gr| gr.pick.as_ref()) else { return };
+        let (spots, g) = (self.bench.spots.borrow(), self.g());
+        let Some(sp) = spots.get(&p.from) else { return };
+        let top = self.bench.lines.borrow().get(sp.line).copied().flatten().unwrap_or(sp.top);
+        g.set_pick_x(sp.x + sp.w / 2.0);
+        g.set_pick_y(top + sp.y);
+        g.set_pick_h(sp.h);
+    }
+
+    /// One of the chapters drawn on its own in this frame: where, and its words.
+    fn lift(&self, beat: i64, i: i32) -> crate::Lift {
+        let (g, b) = (self.g(), &self.bench);
+        let (last, at) = b.moment.get();
+        let now = if last == beat && at > 0.0 { at } else { clock() };
+        b.moment.set((beat, now));
+        let (run, spots, lines) = (b.run.borrow(), b.spots.borrow(), b.lines.borrow());
+        let lifts = run.lifts(now);
+        let Some((path, l)) = lifts.get(i as usize).filter(|_| !g.get_grid_calm()) else { return Default::default() };
+        let Some(sp) = spots.get(*path) else { return Default::default() };
+        let Some(top) = lines.get(sp.line).copied().flatten() else { return Default::default() };
+        let y = top + sp.y;
+        if sp.small {
+            let n = sp.w + 2.0 * unlock::AROUND;
+            return crate::Lift { on: true, x: sp.x - unlock::AROUND, y: y - unlock::AROUND, w: n, h: n, ..Default::default() };
+        }
+        let mid = sp.x + sp.w / 2.0;
+        let p = unlock::place(*l, sp.w, (mid, g.get_grid_width() + 22.0 - mid));
+        // Its words are where the tile's are, seen from its middle.
+        let to = |x: f32, y: f32| (p.x + (x - sp.w / 2.0) * p.size, p.y + (y - unlock::TILE / 2.0) * p.size);
+        let ((x, y1), (_, y2)) = (to(29.0, if sp.sub.is_empty() { 19.0 } else { 12.0 }), to(29.0, 26.5));
+        let [r, gr, bl] = p.ink;
+        crate::Lift {
+            on: true,
+            x: sp.x - unlock::SIDE,
+            y: y - unlock::OVER,
+            w: sp.w + 2.0 * unlock::SIDE,
+            h: unlock::TILE + 2.0 * unlock::OVER,
+            text: s(&sp.text),
+            sub: s(&sp.sub),
+            tx: x,
+            ty: y1,
+            sy: y2,
+            tw: (sp.w - 36.0) * p.size,
+            size: p.size,
+            tint: slint::Color::from_rgb_u8(r, gr, bl),
+        }
+    }
+
+    fn lift_art(&self, beat: i64, i: i32, (width, height): (f32, f32), words: (f32, f32)) -> Image {
+        let (g, b, scale) = (self.g(), &self.bench, self.win.window().scale_factor());
+        let (w, h) = ((width * scale).round() as u32, (height * scale).round() as u32);
+        let (last, now) = b.moment.get();
+        let run = b.run.borrow();
+        let lifts = run.lifts(if last == beat { now } else { clock() });
+        let (Some((path, l)), true) = (lifts.get(i as usize), w > 0 && h > 0) else { return Image::default() };
+        let spots = b.spots.borrow();
+        let Some(sp) = spots.get(*path) else { return Image::default() };
+        let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+        if let Some(mut pen) = Pen::new(px.make_mut_bytes(), w, h, scale, &mut b.art.borrow_mut()) {
+            if sp.small {
+                unlock::draw_small(&mut pen, *l, sp.w);
+            } else {
+                let mid = sp.x + sp.w / 2.0;
+                let at = unlock::place(*l, sp.w, (mid, g.get_grid_width() + 22.0 - mid));
+                unlock::draw(&mut pen, *l, sp.w, at, words, path.len() + i as usize);
+            }
+        }
+        Image::from_rgba8_premultiplied(px)
+    }
+
+    /// The card, the line under the grid and the key count.
+    fn render_bench(&self) {
+        let (g, now) = (self.g(), clock());
+        let Some(snap) = self.snap() else { return };
+        let d = self.data.borrow();
+        let Some(gr) = &d.grid else { return g.set_pick_open(false) };
+        let run = self.bench.run.borrow();
+        let mine = run.on() && run.slug == gr.slug;
+        let (spent, left) = run.keys(now);
+        let have = snap.status.keys;
+        let shown = if mine { left.or(have) } else { have };
+        g.set_grid_keys(shown.map(fmt::num).unwrap_or_else(|| "–".into()).into());
+        g.set_grid_hot(mine && run.hot(now));
+
+        g.set_pick_open(gr.pick.is_some());
+        if let Some(p) = &gr.pick {
+            let keys = have.unwrap_or(0);
+            let all = present::locked_from(&gr.map, &p.from);
+            let (range, skip) = present::chosen(&gr.map, &all[..p.n.min(all.len())]);
+            g.set_pick_range(range.into());
+            g.set_pick_skip(skip.into());
+            if g.get_pick_text().parse() != Ok(p.n) {
+                g.set_pick_text(p.n.to_string().into());
+            }
+            let can = keys >= p.n as u64;
+            g.set_pick_can(can && !snap.status.running);
+            g.set_pick_cost(fmt::plural(p.n as u64, "key").into());
+            g.set_pick_left(match (can, snap.status.running) {
+                (false, _) => "You have no keys to spend".into(),
+                (_, true) => "The app is busy right now".into(),
+                _ => format!("{} left after", fmt::num(keys - p.n as u64)).into(),
+            });
+            g.set_pick_go(format!("Unlock {}", p.n).into());
+            let max = p.max.min(keys.max(1) as usize);
+            let mut chips: Vec<crate::Chip> = [5, 10, 25].into_iter().filter(|&n| n < max).map(|n| crate::Chip { n: n as i32, label: n.to_string().into() }).collect();
+            let word = if max < p.max { "Most" } else { "All" };
+            chips.push(crate::Chip { n: max as i32, label: format!("{word} {}", fmt::num(max as u64)).into() });
+            set_list(g.get_pick_chips(), chips, |m| g.set_pick_chips(m));
+            g.set_pick_n(p.n as i32);
+        }
+
+        let any = gr.map.groups.iter().flat_map(|g| &g.chapters).any(present::is_locked);
+        let total = format!("{spent} {}, {} left.", if spent == 1 { "key spent" } else { "keys spent" }, shown.map(fmt::num).unwrap_or_else(|| "–".into()));
+        let opened = run.open(now).count();
+        let (mut tone, mut line, mut more, mut button, mut action) = ("", String::new(), String::new(), "", "");
+        let refused = self.bench.refused.borrow();
+        if !refused.is_empty() {
+            (tone, line) = ("bad", refused.clone());
+        } else if let Some(p) = &gr.pick {
+            line = format!("{} chosen.", fmt::plural(p.n as u64, "chapter"));
+        } else if mine {
+            let done = fmt::plural(opened as u64, "chapter");
+            match run.now(now) {
+                Now::Begun => (tone, line) = ("gold", "Getting ready".into()),
+                Now::At(p, n) => (tone, line, more) = ("gold", format!("Unlocking {}", present::label_of(&gr.map, &p)), format!("· {n} of {}", run.len())),
+                Now::Done => (tone, line, more) = ("good", format!("{done} unlocked."), total),
+                Now::Stopped => (line, more, button) = (format!("Stopped after {done}."), total, "Continue"),
+                Now::Failed(Some(p), _) => (tone, line, more, button) = ("bad", format!("{} didn’t open, so it stopped.", present::label_of(&gr.map, &p)), format!("{done} unlocked, {total}"), "Try it again"),
+                Now::Failed(None, why) => (tone, line, more, button) = ("bad", format!("{}.", why.trim_end_matches('.')), if spent > 0 { format!("{done} unlocked, {total}") } else { String::new() }, "Try it again"),
+            }
+            if !run.over(now) {
+                (button, action) = if self.bench.stopping.get() { ("Stopping", "") } else { ("Stop", "unlock-stop") };
+            } else if run.left(now).is_empty() || snap.status.halted.is_some() {
+                button = "";
+            } else {
+                action = "unlock-again";
+            }
+        } else if any {
+            line = "Click a locked chapter to unlock it with keys.".into();
+        }
+        g.set_unlock_tone(tone.into());
+        g.set_unlock_line(line.into());
+        g.set_unlock_more(more.into());
+        g.set_unlock_button(button.into());
+        g.set_unlock_action(action.into());
+        g.set_unlock_bar(mine && gr.pick.is_none() && refused.is_empty());
+        g.set_unlock_share(opened as f32 / run.len().max(1) as f32);
     }
 
     // ------------------------------------------------------------- actions --
@@ -1118,6 +1566,38 @@ impl Ui {
             "grid" => self.open_grid(arg),
             "grid-close" => self.close_grid(),
             "grid-width" => self.render_grid(),
+            "pick" => self.pick(arg),
+            "pick-square" => {
+                let at: Vec<f32> = arg.split(' ').filter_map(|v| v.parse().ok()).collect();
+                let path = match (&self.data.borrow().grid, &at[..]) {
+                    (Some(gr), [i, x, y]) => present::square_at(&gr.map, *i as usize, gr.newest, g.get_grid_width(), *x, *y).map(|c| c.p.clone()),
+                    _ => None,
+                };
+                self.pick(&path.unwrap_or_default());
+            }
+            "pick-n" => self.choose(arg.parse().unwrap_or(1)),
+            "pick-less" => self.choose(self.picked().unwrap_or(1).saturating_sub(1)),
+            "pick-more" => self.choose(self.picked().unwrap_or(1) + 1),
+            "pick-cancel" => self.unpick(),
+            "unlock" => {
+                let job = self.data.borrow().grid.as_ref().and_then(|gr| Some((gr.slug.clone(), gr.pick.as_ref()?.list.clone())));
+                if let Some((slug, list)) = job.filter(|_| g.get_pick_can()) {
+                    self.unlock(&slug, list);
+                }
+            }
+            // The rest of the ones agreed to before.
+            "unlock-again" => {
+                let (slug, left) = {
+                    let run = self.bench.run.borrow();
+                    (run.slug.clone(), run.left(clock()))
+                };
+                self.unlock(&slug, left);
+            }
+            "unlock-stop" => {
+                self.bench.stopping.set(true);
+                self.call("stop_unlocking", json!({}));
+                self.render_bench();
+            }
             "grid-sort" => {
                 if let Some(gr) = &mut self.data.borrow_mut().grid {
                     gr.newest = arg == "newest";
@@ -1186,6 +1666,8 @@ impl Ui {
                 ui.flash(v.as_str().unwrap_or_default());
             }),
             "key-goal" => self.save(json!({ "keyGoal": number(0, 100_000_000).filter(|&n| n > 0) }), |_, _| {}),
+            // Half typed, it's not a number yet.
+            "pick" => if let Some(n) = number(1, 100_000).filter(|_| !text.is_empty()) { self.choose(n as usize) },
             "interval" => self.save(json!({ "intervalValue": number(1, 1_000_000).unwrap_or(1) }), |_, _| {}),
             "dwell" => self.save(json!({ "dwellSeconds": number(1, 120).unwrap_or(6) }), |_, _| {}),
             "credentials" => self.call("save_credentials", json!({ "username": arg, "password": text })),
@@ -1214,7 +1696,9 @@ impl Ui {
 
     fn escape(&self) {
         let g = self.g();
-        if g.get_grid_open() {
+        if g.get_grid_open() && self.picked().is_some() {
+            self.unpick();
+        } else if g.get_grid_open() {
             self.close_grid();
         } else if !g.get_editing().is_empty() || !g.get_replacing().is_empty() {
             g.set_editing(SharedString::new());

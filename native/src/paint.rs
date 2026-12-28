@@ -72,6 +72,8 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
 pub struct Art {
     covers: HashMap<String, (u32, Pixmap)>,
     lights: HashMap<Rgb, Pixmap>,
+    /// Drawings kept by name, with the size and scale they were made for.
+    kept: HashMap<&'static str, ([u32; 3], Pixmap)>,
 }
 
 impl Art {
@@ -273,6 +275,52 @@ impl<'a> Pen<'a> {
                     self.px.fill_path(&p, &paint, FillRule::Winding, t, None);
                 }
             }
+        }
+    }
+
+    /// Draws `f`, `w` by `h`, once for this size and keeps it for `kept`.
+    pub fn keep(&mut self, name: &'static str, w: f32, h: f32, f: impl FnOnce(&mut Pen)) {
+        // A little finer than the screen's, for when it's shown bigger.
+        let scale = self.t.sx.hypot(self.t.ky).clamp(0.5, 6.0).ceil();
+        let made = [w.to_bits(), h.to_bits(), scale.to_bits()];
+        if self.art.kept.get(name).is_some_and(|k| k.0 == made) {
+            return;
+        }
+        let Some(mut px) = Pixmap::new((w * scale).ceil() as u32, (h * scale).ceil() as u32) else { return };
+        let mut art = Art::default();
+        f(&mut Pen { px: px.as_mut(), art: &mut art, t: Transform::from_scale(scale, scale), a: 1.0 });
+        self.art.kept.insert(name, (made, px));
+    }
+
+    /// The part of a kept drawing from `x` on, `w` wide, its middle at (0, 0).
+    pub fn kept(&mut self, name: &'static str, x: f32, w: f32, h: f32) {
+        let (Some((made, img)), Some(r)) = (self.art.kept.get(name), Rect::from_xywh(-w / 2.0, -h / 2.0, w, h)) else { return };
+        let k = 1.0 / f32::from_bits(made[2]);
+        let fit = Transform::from_translate(-w / 2.0 - x, -h / 2.0).pre_scale(k, k);
+        let shader = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, self.a, fit);
+        self.px.fill_rect(r, &Paint { shader, anti_alias: false, ..Paint::default() }, self.t, None);
+    }
+
+    /// A tile's face and edge, as far as `far` from `from`.
+    pub fn spread(&mut self, w: f32, h: f32, r: f32, from: (f32, f32), far: f32, (face, edge): (Rgb, Rgb)) {
+        if far <= 0.5 {
+            return;
+        }
+        let end = (w + h) * 1.5;
+        let q = cl(far / end);
+        let shader = |c: Rgb| {
+            let stops = vec![GradientStop::new(0.0, color(c, self.a)), GradientStop::new(q, color(c, self.a)), GradientStop::new((q + 0.004).min(1.0), color(c, 0.0))];
+            RadialGradient::new(Point::from_xy(from.0, from.1), 0.0, Point::from_xy(from.0, from.1), end, stops, SpreadMode::Pad, Transform::identity())
+        };
+        if far >= w {
+            self.card(0.0, 0.0, w, h, r, face, 1.0);
+            return self.frame(0.5, 0.5, w - 1.0, h - 1.0, r - 0.5, edge, 1.0, 1.0, None);
+        }
+        if let (Some(p), Some(shader)) = (rounded(0.0, 0.0, w, h, r), shader(face)) {
+            self.px.fill_path(&p, &Paint { shader, ..Paint::default() }, FillRule::Winding, self.t, None);
+        }
+        if let (Some(p), Some(shader)) = (rounded(0.5, 0.5, w - 1.0, h - 1.0, r - 0.5), shader(edge)) {
+            self.px.stroke_path(&p, &Paint { shader, ..Paint::default() }, &Stroke { width: 1.6, ..Stroke::default() }, self.t, None);
         }
     }
 

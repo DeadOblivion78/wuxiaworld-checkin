@@ -75,6 +75,11 @@ step({ do: 'read' }); step({ do: 'paid', goal: 2, keys: 2 });
 await shot('run');
 ui.send({ t: 'close-main' }); await ui.until('closed', 'main');
 step({ do: 'end', ok: true });
+// Unlocking with keys while no grid is open, in any order.
+const unlock = (step) => ui.send({ t: 'unlock', ago: 0, step });
+unlock({ do: 'open', path: '/novel/novel-0/ch-1', keys: 3 }); unlock({ do: 'dance' });
+unlock({ do: 'begin', slug: slugs[0], paths: ['/novel/novel-0/ch-1'] }); unlock({ do: 'keys', keys: 4 });
+unlock({ do: 'try', path: '/novel/novel-0/ch-1' }); unlock({ do: 'end', stopped: false, why: 'no' });
 // Closed before it was even drawn, and a change of app style while open.
 ui.send(main(true)); ui.send({ t: 'close-main' }); await ui.until('closed', 'main');
 ui.heard.length = 0;

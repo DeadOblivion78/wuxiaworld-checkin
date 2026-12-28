@@ -467,7 +467,9 @@ def part_scroll():
     for hz, args in (("", [f"{w}x{h}", "40"]), ("", ["380x600", "40"]), ("", [f"{w}x{h}", "40", "grid"]),
                      ("200", ["380x600", "40"]), ("200", [f"{w}x{h}", "40"]), ("200", ["2560x1400", "40"]), ("200", [f"{w}x{h}", "120"]),
                      # The header's animation, with the app's updates coming in.
-                     ("200", ["2560x1400", "17", "scan"]), ("200", ["2560x1400", "17", "run"])):
+                     ("200", ["2560x1400", "17", "scan"]), ("200", ["2560x1400", "17", "run"]),
+                     # The grid in chains, and those cut.
+                     ("200", ["2560x1400", "17", "locked"]), ("200", ["2560x1400", "17", "unlock"])):
         out = subprocess.run([str(EXE.with_name("scroll.exe")), *args], capture_output=True, text=True, timeout=60,
                              env={**os.environ, "WW_UI_HZ": hz})
         print(f"[{hz or 'monitor'} Hz]", out.stdout, out.stderr, flush=True)

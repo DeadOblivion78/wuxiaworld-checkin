@@ -2,10 +2,12 @@
 //! cargo run --example preview -- snap.json 1280x820 out.png [step ...]
 //! A step is what a click would do, such as `tab=settings`, `act:grid=slug`
 //! `moment=steps.json@1500` (the header's animation 1500 ms into those steps,
-//! `[[ms, step], ...]`; saves out.1500.png), `query=text`, `size=1000x700`, `y=-300` (scrolls the grid) or `wait=900`.
+//! `[[ms, step], ...]`; saves out.1500.png), `unlock=steps.json@1500` (the same for
+//! chapters being unlocked with keys, in the open grid), `query=text`, `size=1000x700`, `y=-300` (scrolls the grid) or `wait=900`.
 
 use checkin_ui::show::{Show, Step};
 use checkin_ui::ui::{clock, App, Then, Ui};
+use checkin_ui::unlock::{self, Unlocks};
 use checkin_ui::{Snapshot, A, S};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Timer};
@@ -71,6 +73,22 @@ fn go(ui2: Rc<Ui>, mut steps: Vec<String>, out: String) {
                 let file = format!("{}.{ms:05}.png", out.trim_end_matches(".png"));
                 // Laid out with the animation in it first.
                 return Timer::single_shot(Duration::from_millis(60), move || {
+                    save(&ui2, &file);
+                    go(ui2, steps, out)
+                });
+            }
+            "unlock" => {
+                let (file, ms) = v.split_once('@').unwrap();
+                let ms: f64 = ms.parse().unwrap();
+                let all: Vec<(f64, unlock::Step)> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+                let mut run = Unlocks::default();
+                for (at, step) in all.into_iter().filter(|s| s.0 <= ms) {
+                    // The chosen ones turn gold first.
+                    run.step(step, clock() + 0.3 - (ms - at) / 1000.0);
+                }
+                ui2.unlocking(run);
+                let file = format!("{}.{ms:05}.png", out.trim_end_matches(".png"));
+                return Timer::single_shot(Duration::from_millis(300), move || {
                     save(&ui2, &file);
                     go(ui2, steps, out)
                 });

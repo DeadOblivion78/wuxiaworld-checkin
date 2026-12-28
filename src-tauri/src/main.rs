@@ -283,14 +283,20 @@ static RETRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 async fn scheduler(app: AppHandle) {
     chapters::backfill(&app);
     // The update check goes first (updater::run_loop, at 8 s).
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    for _ in 0..80 {
+        // A click on Unlock doesn't wait for that.
+        if direct::spend::waiting() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     let mut first = true;
     loop {
         let st = app.state::<AppState>();
         let interval = st.data.lock().unwrap().settings.interval();
         // Woken early, at the daily reset, only for the post-reset rewards check.
         let mut reset_tick = false;
-        if !first {
+        if !first && !direct::spend::waiting() {
             state::update(&app, |d| d.status.next_tick_ms = Some(now_ms() + interval.as_millis() as i64));
             let until_reset = {
                 let d = st.data.lock().unwrap();
@@ -300,6 +306,14 @@ async fn scheduler(app: AppHandle) {
             tokio::select! {
                 _ = tokio::time::sleep(early.unwrap_or(interval)) => reset_tick = early.is_some(),
                 _ = st.wake.notified() => {}
+            }
+        }
+        // The chapters the user chose in the grid and clicked Unlock for. The
+        // rest of this turn goes on as if that click hadn't woken it.
+        if let Some(job) = direct::spend::take() {
+            direct::spend::run(&app, job).await;
+            if !first && !reset_tick && !st.force_run.load(Ordering::SeqCst) && !st.force_scan.load(Ordering::SeqCst) {
+                continue;
             }
         }
         let boot = std::mem::replace(&mut first, false);
@@ -889,6 +903,8 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
         "replace_story" => to_json(replace_story(app, arg(&args, "slug")?, arg(&args, "input")?)?),
         "move_story" => to_json(move_story(app, arg(&args, "slug")?, arg(&args, "up")?)),
         "run_now" => to_json(run_now(app)),
+        "unlock_with_keys" => to_json(direct::spend::ask(&app, direct::spend::Job { slug: arg(&args, "slug")?, paths: arg(&args, "paths")? })?),
+        "stop_unlocking" => to_json(direct::spend::stop()),
         "refresh_stories" => to_json(refresh_stories(app)?),
         "full_scan_stories" => to_json(full_scan_stories(app)?),
         "deep_scan_stories" => to_json(deep_scan_stories(app)?),
@@ -1195,6 +1211,32 @@ mod data_tests {
         assert_eq!(src.matches("do_run_guarded(&app, Mode::Full").count(), 1);
         assert_eq!(src.matches(".request_run()").count(), 1);
         assert!(src.contains("fn run_now(app: AppHandle) {\n    app.state::<AppState>().request_run();"));
+    }
+
+    #[test]
+    fn only_the_unlock_button_spends_keys() {
+        // One place asks for it, the window's command, and one does it, the
+        // scheduler with what was asked for.
+        let main = include_str!("main.rs").split("mod tests").next().unwrap();
+        assert_eq!(main.matches("spend::ask(").count(), 1);
+        assert!(main.contains("\"unlock_with_keys\" => to_json(direct::spend::ask("));
+        assert_eq!(main.matches("spend::run(").count(), 1);
+        assert!(main.contains("if let Some(job) = direct::spend::take() {\n            direct::spend::run("));
+        // Nothing else can send it.
+        for (name, src) in [
+            ("automation", include_str!("automation.rs")),
+            ("direct", include_str!("direct.rs").split("mod tests").next().unwrap()),
+            ("state", include_str!("state.rs")),
+            ("tray", include_str!("tray.rs")),
+            ("ui", include_str!("ui.rs")),
+            ("updater", include_str!("updater.rs")),
+        ] {
+            assert!(!src.contains("spend::") && !src.contains("UnlockItem") && !src.contains("unlock_with_key"), "{name}");
+        }
+        assert_eq!(include_str!("direct.rs").matches(".send(method, req)").count(), 1);
+        // And the window asks only from the Unlock button.
+        let ui = include_str!("../../native/src/ui.rs");
+        assert_eq!(ui.matches("\"unlock_with_keys\"").count(), 1);
     }
 
     #[test]

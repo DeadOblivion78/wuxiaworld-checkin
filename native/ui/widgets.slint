@@ -41,7 +41,7 @@ export component TipArea inherits TouchArea {
 
 export component Btn inherits Rectangle {
     in property <string> text;
-    // "primary", "ghost", "danger"
+    // "primary", "ghost", "danger", and "gold" for spending keys
     in property <string> kind: "ghost";
     in property <bool> enabled: true;
     in property <string> tip;
@@ -52,8 +52,8 @@ export component Btn inherits Rectangle {
     vertical-stretch: 0;
     border-radius: 9px;
     opacity: root.enabled ? 1 : 0.5;
-    background: root.kind == "primary" ? (area.has-hover && root.enabled ? @linear-gradient(180deg, #6aa0ff, #4a86f5) : @linear-gradient(180deg, #5b95ff, #3f7cf0)) : area.has-hover ? T.glass-hi : T.glass;
-    border-width: root.kind == "primary" ? 0px : 1px;
+    background: root.kind == "primary" ? (area.has-hover && root.enabled ? @linear-gradient(180deg, #6aa0ff, #4a86f5) : @linear-gradient(180deg, #5b95ff, #3f7cf0)) : root.kind == "gold" ? (area.has-hover && root.enabled ? #ffe07a : T.gold) : area.has-hover ? T.glass-hi : T.glass;
+    border-width: root.kind == "primary" || (root.kind == "gold" && !area2.has-focus) ? 0px : 1px;
     border-color: area2.has-focus ? T.accent : T.edge;
     accessible-role: button;
     accessible-label: root.text;
@@ -83,8 +83,8 @@ export component Btn inherits Rectangle {
             text: root.text;
             font-size: root.small ? 12px : 13px;
             horizontal-alignment: center;
-            color: root.kind == "primary" ? white : root.kind == "danger" ? T.bad : T.text;
-            font-weight: root.kind == "primary" ? 600 : 400;
+            color: root.kind == "primary" ? white : root.kind == "gold" ? #2b1e00 : root.kind == "danger" ? T.bad : T.text;
+            font-weight: root.kind == "gold" ? 700 : root.kind == "primary" ? 600 : 400;
         }
     }
 }
@@ -279,6 +279,8 @@ export component Field inherits Rectangle {
     in property <string> placeholder;
     in property <InputType> input-type: InputType.text;
     in property <bool> search;
+    // A number, in the middle and gold.
+    in property <bool> amount;
     out property <bool> has-focus: input.has-focus;
     callback accepted(text: string);
     callback edited(text: string);
@@ -304,7 +306,7 @@ export component Field inherits Rectangle {
         x: root.search ? 31px : 10px;
         width: parent.width - self.x - (root.search ? 30px : 10px);
         clip: true;
-        if input.text == "" && input.preedit-text == "" : Label {
+        if input.text == "" && input.preedit-text == "" && !root.amount : Label {
             x: 0;
             width: parent.width;
             height: 100%;
@@ -320,8 +322,10 @@ export component Field inherits Rectangle {
             width: max(clip.width, self.preferred-width + 4px);
             height: 100%;
             vertical-alignment: center;
-            font-size: 13px;
-            color: T.text;
+            font-size: root.amount ? 16px : 13px;
+            font-weight: root.amount ? 700 : 400;
+            horizontal-alignment: root.amount ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+            color: root.amount ? T.gold : T.text;
             selection-background-color: T.accent;
             selection-foreground-color: white;
             input-type: root.input-type;

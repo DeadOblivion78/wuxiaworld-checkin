@@ -18,6 +18,7 @@ mod present;
 mod run;
 pub mod show;
 pub mod ui;
+pub mod unlock;
 mod view;
 mod wheel;
 
