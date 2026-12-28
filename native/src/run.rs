@@ -220,7 +220,6 @@ impl Shell {
         let pace = ui.pace.clone();
         ui.win.window().on_winit_window_event(move |_, e| {
             let Some(shell) = me.upgrade() else { return EventResult::Propagate };
-            if !matches!(e, WindowEvent::CursorMoved{..}) { eprintln!("T {:.3} {e:?}", ui::clock()); }
             match e {
                 WindowEvent::ModifiersChanged(m) => shell.held.set(m.state()),
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && closes(&event.logical_key, shell.held.get()) => {
@@ -391,11 +390,10 @@ impl Shell {
     /// Sizes and places the window before it's first drawn, then shows it.
     fn open(&self, ui: &Rc<Ui>, menu: bool, focus: bool, set_up: impl FnOnce(&Ui, &winit::window::Window) + 'static) {
         let (ui, pipe, me) = (ui.clone(), self.pipe.clone(), self.me.clone());
-        eprintln!("T {:.3} open", ui::clock());
         let task = slint::spawn_local(async move {
             let made = ui.win.window().winit_window().await;
             match made {
-                Ok(w) => { eprintln!("T {:.3} made", ui::clock()); set_up(&ui, &w) }
+                Ok(w) => set_up(&ui, &w),
                 Err(e) => pipe.event("problem", json!({ "text": format!("couldn't place the window: {e}") })),
             }
             // Closed again before it was ready.
@@ -406,13 +404,10 @@ impl Shell {
             if !wanted {
                 return;
             }
-            eprintln!("T {:.3} fit", ui::clock());
             ui.fit();
-            eprintln!("T {:.3} show", ui::clock());
             if let Err(e) = ui.win.show() {
                 return pipe.event("problem", json!({ "text": format!("couldn't show the window: {e}") }));
             }
-            eprintln!("T {:.3} shown", ui::clock());
             ui.set_live(true);
             if focus {
                 ui.win.window().with_winit_window(|w| w.focus_window());

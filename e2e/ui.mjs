@@ -47,7 +47,8 @@ const main = (window, over = {}) => ({ t: 'main', window, toggle: false, focus: 
 const menu = { t: 'menu', anchor: { x: 1200, y: 960, w: 24, h: 24 } };
 const shot = async (name) => {
   if (!shots) return;
-  await wait(1500);
+  // GitHub's Macs are slow to open the first windows.
+  await wait(process.platform === 'darwin' ? 3500 : 1500);
   if (process.platform === 'darwin') execFileSync('screencapture', ['-x', `${shots}/${name}.png`]);
   else execFileSync('import', ['-window', 'root', `${shots}/${name}.png`]);
 };
