@@ -2,7 +2,7 @@
 // Silicon app, it starts from Applications, opens its window and saves its
 // state. Prints small screenshots as base64 ("SHOT name data").
 // It replaces the app's saved state, so don't run it on a Mac that uses the app.
-// Run: node e2e/mac-app.mjs path/to/app.dmg
+// Run: node e2e/mac-app.mjs path/to/app.dmg [the same app for an Intel Mac, to open there]
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -33,6 +33,11 @@ run('hdiutil', 'detach', mount);
 run('codesign', '--verify', '--deep', '--strict', app);
 const exe = join(app, 'Contents/MacOS', readdirSync(join(app, 'Contents/MacOS'))[0]);
 assert.equal(run('lipo', '-archs', exe).trim(), 'arm64');
+console.log('ok   the .dmg holds a signed Apple Silicon app');
+if (process.arch !== 'arm64') {
+  rmSync(app, { recursive: true, force: true });
+  run('ditto', process.argv[3], app);
+}
 
 // Its window process alone.
 const shots = mkdtempSync(join(tmp, 'shots-'));
