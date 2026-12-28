@@ -13,7 +13,9 @@
 //!   3. whether reading one owned or free chapter through the API counts
 //!      toward the daily "read chapters" missions.
 //!
-//! SAFETY (hard rule: never spend keys or karma):
+//! SAFETY (hard rule: never spend keys or karma). The one exception is
+//! direct/spend.rs, which unlocks the chapters the user chose in the grid when
+//! they click Unlock there. Nothing in this file calls it.
 //!   - Only the requests in `ALLOWED` can be sent. Unlocks, purchases,
 //!     subscriptions, settings changes and mission redeems are not in it.
 //!   - Opening a locked chapter can make the server unlock it, and it picks
@@ -33,6 +35,8 @@ use serde_json::json;
 use tauri::Manager;
 use std::time::Duration;
 use tauri::AppHandle;
+
+pub mod spend;
 
 /// The API's address. Debug builds can point at e2e/mock-api.mjs with `WW_API`,
 /// which needs no login; release builds always use the real one.
@@ -272,6 +276,11 @@ impl Api {
         if !ALLOWED.contains(&method) {
             return Err(format!("{method} is not an allowed request"));
         }
+        self.send(method, req)
+    }
+
+    /// Sends any request. Only for `call`, and for the unlock in spend.rs.
+    fn send(&self, method: &str, req: &[u8]) -> Result<Msg, String> {
         let url = format!("{}/{SVC}.{method}", *API);
         let site = bridge::SITE.as_str();
         let mut req_b = self.agent.post(&url);

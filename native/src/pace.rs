@@ -111,7 +111,7 @@ impl Pace {
         if cfg!(target_os = "macos") || !matches!(e, WindowEvent::RedrawRequested) {
             return EventResult::Propagate;
         }
-        let moving = self.win.upgrade().is_some_and(|w| w.window().has_active_animations());
+        let moving = self.steps();
         let lost = self.asked.get().is_some_and(|t| t.elapsed() > LOST);
         // What isn't a step of a movement is drawn at once.
         if self.due.replace(false) || lost || !moving {
@@ -124,9 +124,19 @@ impl Pace {
 
     /// The window was just drawn: on to the next step, if there is one.
     fn drawn(&self) {
-        if self.win.upgrade().is_some_and(|w| w.window().has_active_animations()) {
+        if self.steps() {
             self.next();
         }
+    }
+
+    /// Something is moving on its own. Slint may already have forgotten what
+    /// goes by its clock alone, as the header's and the grid's drawings do,
+    /// and would go on at 60 a second.
+    fn steps(&self) -> bool {
+        self.win.upgrade().is_some_and(|w| {
+            let s = w.global::<crate::S>();
+            w.window().has_active_animations() || w.window().is_visible() && (s.get_show_live() || s.get_unlock_live())
+        })
     }
 
     /// Something is moving, so nothing slow should be done now.

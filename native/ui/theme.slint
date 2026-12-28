@@ -61,7 +61,23 @@ export struct Story {
 // The parts of a row that change every second, apart from the rest so that
 // only they are redrawn.
 export struct Ticks { next: string, free: string, free-ready: bool, free-bar: float }
-export struct Tile { text: string, sub: string, state: string, cur: bool, gap: bool, spoiler: bool, tip: string }
+export struct Tile { text: string, sub: string, state: string, cur: bool, gap: bool, spoiler: bool, tip: string,
+    path: string,
+    // Chosen for unlocking, or no longer, after `delay` ms.
+    gold: bool, delay: int,
+    // It's drawn on its own right now (Lift).
+    gone: bool,
+    // The green wave passes it after `wait` ms.
+    wave: bool, wait: int,
+}
+// A chapter being unlocked: the box its drawing is in, seen from the list's
+// top, and its words in there: their left end and the middles of both lines.
+export struct Lift {
+    on: bool, x: length, y: length, w: length, h: length,
+    text: string, sub: string, tx: length, ty: length, sy: length, tw: length, size: float, tint: color,
+}
+// A number of chapters to choose with one click.
+export struct Chip { n: int, label: string }
 export struct GridLine {
     // "head", "squares" or "tiles"
     kind: string, last: bool,
@@ -235,6 +251,41 @@ export global S {
     in property <[GridLine]> grid-lines;
     in-out property <length> grid-width;
     in-out property <length> grid-y;
+    // How much of the list shows.
+    in-out property <length> grid-view;
+    // The key count there, shining as a key is used.
+    in property <string> grid-keys;
+    in property <bool> grid-hot;
+    // Animations are switched off.
+    in property <bool> grid-calm;
+    // unlocking with keys: tiles in chains, the card next to the chapter
+    // clicked, and the line under the list
+    in property <image> face-locked;
+    in property <image> face-chosen;
+    in property <image> face-refused;
+    in property <length> face-width;
+    in property <bool> unlock-live;
+    in property <int> unlock-beat;
+    in property <bool> pick-open;
+    in property <length> pick-x;
+    in property <length> pick-y;
+    in property <length> pick-h;
+    in property <string> pick-range;
+    in property <string> pick-skip;
+    in-out property <string> pick-text;
+    in property <int> pick-n;
+    in property <string> pick-cost;
+    in property <string> pick-left;
+    in property <[Chip]> pick-chips;
+    in property <string> pick-go;
+    in property <bool> pick-can;
+    in property <string> unlock-tone;
+    in property <string> unlock-line;
+    in property <string> unlock-more;
+    in property <string> unlock-button;
+    in property <string> unlock-action;
+    in property <bool> unlock-bar;
+    in property <float> unlock-share;
     // Where the wheel last put a list, for the scroll benchmark.
     in-out property <length> glided;
     in-out property <string> tab: "stories";
@@ -254,6 +305,11 @@ export global A {
     pure callback fly(beat: duration, width: length, i: int, to-x: length) -> Fly;
     pure callback cut(beat: duration, goal: int) -> Cut;
     pure callback cut-art(beat: duration, goal: int, width: length, height: length) -> image;
+    // A line of the chapter grid is this far down the list.
+    callback line-at(line: int, y: length);
+    pure callback lift(beat: duration, i: int) -> Lift;
+    // `name` and `sub` are how wide its words are, before it grew.
+    pure callback lift-art(beat: duration, i: int, width: length, height: length, name: length, sub: length) -> image;
     // The chapter under the pointer in a closed group's squares.
     pure callback square-tip(group: int, x: length, y: length) -> string;
 }

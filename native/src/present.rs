@@ -7,6 +7,8 @@ use crate::show::Show;
 use crate::view::{free_now, View, FILTERS};
 use crate::{forecast, log, plan, view};
 use slint::{Color, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 fn list<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
@@ -670,7 +672,7 @@ pub fn squares_per_line(width: f32) -> usize {
 }
 
 /// A closed group's chapters as small squares, drawn at the screen's scale.
-fn squares(chapters: &[&Chapter], marks: impl Fn(&Chapter) -> Option<[u8; 3]>, cols: usize, scale: f32) -> (slint::Image, f32, f32) {
+fn squares(chapters: &[&Chapter], gold: impl Fn(&Chapter) -> bool, marks: impl Fn(&Chapter) -> Option<[u8; 3]>, cols: usize, scale: f32) -> (slint::Image, f32, f32) {
     let lines = chapters.len().div_ceil(cols).max(1);
     let px = |v: usize| (v as f32 * scale).round() as usize;
     let step = (SQUARE + GAP) as usize;
@@ -683,6 +685,7 @@ fn squares(chapters: &[&Chapter], marks: impl Fn(&Chapter) -> Option<[u8; 3]>, c
         let (r, g, b, a) = match c.s.as_str() {
             "o" => (62, 224, 161, 140),
             "f" => (255, 255, 255, 217),
+            _ if gold(c) => (252, 211, 77, 235),
             _ => (255, 122, 69, 115),
         };
         let ring = marks(c);
@@ -707,6 +710,121 @@ pub struct GridLook<'a> {
     pub open: &'a [String],
     pub width: f32,
     pub scale: f32,
+    /// Chapters chosen or being unlocked, by path.
+    pub marks: &'a HashMap<String, Mark>,
+    /// The groups' squares as last drawn.
+    pub drawn: &'a RefCell<HashMap<usize, (String, (slint::Image, f32, f32))>>,
+}
+
+/// How a chapter is shown while it's chosen for unlocking, and after.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    /// Gold; it gets or loses that after `delay` ms.
+    pub gold: bool,
+    pub delay: i32,
+    /// The site didn't unlock it.
+    pub bad: bool,
+    /// Drawn on its own right now, so its place is empty.
+    pub gone: bool,
+    /// The green wave passes it after this many ms.
+    pub wave: Option<i32>,
+}
+
+/// Tiles in a line, and how wide each is.
+fn columns(width: f32) -> (usize, f32) {
+    let cols = (((width + 5.0) / 195.0) as usize).max(2);
+    (cols, ((width + 2.0 - 5.0 * (cols - 1) as f32) / cols as f32).max(1.0))
+}
+
+pub fn tile_width(width: f32) -> f32 {
+    columns(width).1
+}
+
+/// Where a chapter is in the grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    /// The line of the list it's in, and about how far down that is.
+    pub line: usize,
+    pub top: f32,
+    /// Its place in that line.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// A square of a closed group.
+    pub small: bool,
+    pub text: String,
+    pub sub: String,
+}
+
+/// Its place, given the lines' looks.
+pub fn spot(map: &ChapterMap, look: &GridLook, path: &str) -> Option<Spot> {
+    let (cols, w) = columns(look.width);
+    let per = squares_per_line(look.width);
+    let (mut line, mut top) = (0, 0.0);
+    let order: Vec<&crate::model::Group> = if look.newest { map.groups.iter().rev().collect() } else { map.groups.iter().collect() };
+    for g in order {
+        let (n, open) = (g.chapters.len(), look.open.contains(&g.name));
+        let at = g.chapters.iter().position(|c| c.p == path).map(|i| if look.newest { n - 1 - i } else { i });
+        (line, top) = (line + 1, top + 36.0);
+        if let Some(i) = at {
+            let c = g.chapters.iter().find(|c| c.p == path)?;
+            if !open {
+                let step = (SQUARE + GAP) as f32;
+                let (x, y) = (10.0 + (i % per) as f32 * step, (i / per) as f32 * step);
+                return Some(Spot { line, top, x, y, w: SQUARE as f32, h: SQUARE as f32, small: true, text: String::new(), sub: String::new() });
+            }
+            let (text, sub) = names(c);
+            return Some(Spot { line: line + i / cols, top: top + (i / cols) as f32 * 43.0, x: 10.0 + (i % cols) as f32 * (w + 5.0), y: 0.0, w, h: 38.0, small: false, text, sub });
+        }
+        if n == 0 {
+            top += 11.0;
+        } else if open {
+            line += n.div_ceil(cols);
+            top += n.div_ceil(cols) as f32 * 43.0 + 12.0;
+        } else {
+            line += 1;
+            top += (n.div_ceil(per) as u32 * (SQUARE + GAP) - GAP) as f32 + 17.0;
+        }
+    }
+    None
+}
+
+/// A tile's two lines.
+fn names(c: &Chapter) -> (String, String) {
+    let label = c.label();
+    let text = if label.is_empty() { c.t.clone() } else { label.clone() };
+    let sub = if c.sp == Some(true) { "(Spoiler Title)".into() } else if label.is_empty() { String::new() } else { c.t.clone() };
+    (text, sub)
+}
+
+/// The locked chapters from this one on, in story order.
+pub fn locked_from<'a>(map: &'a ChapterMap, path: &str) -> Vec<&'a Chapter> {
+    let all = map.groups.iter().flat_map(|g| &g.chapters);
+    all.skip_while(|c| c.p != path).filter(|c| is_locked(c)).collect()
+}
+
+pub fn is_locked(c: &Chapter) -> bool {
+    !matches!(c.s.as_str(), "o" | "f")
+}
+
+/// "Ch. 31 to 42" and "2 owned skipped", for the chapters chosen.
+pub fn chosen(map: &ChapterMap, list: &[&Chapter]) -> (String, String) {
+    let (Some(a), Some(b)) = (list.first(), list.last()) else { return Default::default() };
+    let name = |c: &Chapter| names(c).0;
+    let range = match a.p == b.p {
+        true => name(a),
+        false if name(a).starts_with("Ch. ") && name(b).starts_with("Ch. ") => format!("{} to {}", name(a), b.n),
+        false => format!("{} to {}", name(a), name(b)),
+    };
+    let all = map.groups.iter().flat_map(|g| &g.chapters);
+    let between: Vec<&Chapter> = all.skip_while(|c| c.p != a.p).take_while(|c| c.p != b.p).filter(|c| !is_locked(c)).collect();
+    let word = if between.iter().all(|c| c.s == "o") { "owned" } else { "open" };
+    (range, if between.is_empty() { String::new() } else { format!("{} {word} skipped", between.len()) })
+}
+
+pub fn label_of(map: &ChapterMap, path: &str) -> String {
+    map.groups.iter().flat_map(|g| &g.chapters).find(|c| c.p == path).map(|c| names(c).0).unwrap_or_default()
 }
 
 /// The chapter list as lines: a heading per group, then one image of squares
@@ -774,32 +892,50 @@ pub fn grid_lines(snap: &Snapshot, s: &Story, map: &ChapterMap, look: &GridLook)
                     None
                 }
             };
-            let (img, w, h) = squares(&chapters, ring, squares_per_line(look.width), look.scale);
+            let gold = |c: &Chapter| look.marks.get(&c.p).is_some_and(|m| m.gold);
+            let per = squares_per_line(look.width);
+            // Drawn again only if one of them looks different now.
+            let mut as_is = format!("{per} {} ", look.scale);
+            for c in &chapters {
+                as_is.push(match c.s.as_str() { "o" => 'o', "f" => 'f', _ if gold(c) => 'g', _ => 'l' });
+                as_is.push_str(ring(c).map_or("", |r| if r[0] == 255 { "!" } else { "?" }));
+            }
+            let mut drawn = look.drawn.borrow_mut();
+            if drawn.get(&i).is_none_or(|d| d.0 != as_is) {
+                drawn.insert(i, (as_is, squares(&chapters, gold, ring, per, look.scale)));
+            }
+            let (img, w, h) = drawn[&i].1.clone();
             out.push(crate::GridLine { kind: "squares".into(), last: true, group: i as i32, squares: img, squares_w: w, squares_h: h, ..Default::default() });
             y += h + 17.0;
             continue;
         }
-        let cols = (((look.width + 5.0) / 195.0) as usize).max(2);
+        let cols = columns(look.width).0;
         let lines = chapters.chunks(cols).count();
         for (j, chunk) in chapters.chunks(cols).enumerate() {
             let mut tiles: Vec<crate::Tile> = chunk
                 .iter()
                 .map(|c| {
-                    let label = c.label();
                     let long = match (&c.h, c.n.as_str()) {
                         (Some(h), _) if !h.is_empty() => h.clone(),
                         (_, "") => String::new(),
                         (_, n) => format!("Chapter {n}"),
                     };
                     let sep = if !long.is_empty() && !c.t.is_empty() { ": " } else { "" };
-                    let spoiler = c.sp == Some(true);
+                    let (text, sub) = names(c);
+                    let m = look.marks.get(&c.p).copied().unwrap_or_default();
                     crate::Tile {
-                        text: if label.is_empty() { &c.t } else { &label }.into(),
-                        sub: if spoiler { "(Spoiler Title)" } else if label.is_empty() { "" } else { &c.t }.into(),
-                        state: if matches!(c.s.as_str(), "o" | "f") { c.s.as_str() } else { "l" }.into(),
+                        text: text.into(),
+                        sub: sub.into(),
+                        state: if !is_locked(c) { c.s.as_str() } else if m.bad { "b" } else { "l" }.into(),
+                        path: c.p.as_str().into(),
+                        gold: m.gold,
+                        delay: m.delay,
+                        gone: m.gone,
+                        wave: m.wave.is_some(),
+                        wait: m.wave.unwrap_or(0),
                         cur: is_current(s, c),
                         gap: is_gap(c),
-                        spoiler,
+                        spoiler: c.sp == Some(true),
                         tip: format!("{long}{sep}{} · {}", c.t, state_name(&c.s)).into(),
                     }
                 })
@@ -830,6 +966,58 @@ pub fn square_at<'a>(map: &'a ChapterMap, group: usize, newest: bool, width: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grid() -> ChapterMap {
+        let chapters = |from: u32, states: &str| -> Vec<serde_json::Value> {
+            states.chars().enumerate().map(|(i, s)| json!({ "n": (from + i as u32).to_string(), "t": "Cats", "s": s.to_string(), "p": format!("/{}", from + i as u32) })).collect()
+        };
+        serde_json::from_value(json!({ "groups": [
+            { "name": "A", "index": 1, "chapters": chapters(1, "ffolllolll") },
+            { "name": "None", "index": 2, "chapters": [] },
+            { "name": "B", "index": 3, "chapters": chapters(11, &"l".repeat(130)) },
+            { "name": "C", "index": 4, "chapters": chapters(141, "lll") },
+        ] })).unwrap()
+    }
+
+    #[test]
+    fn the_next_locked_chapters_skip_open_ones() {
+        let m = grid();
+        let l = locked_from(&m, "/5");
+        assert_eq!(l.iter().take(4).map(|c| c.n.as_str()).collect::<Vec<_>>(), ["5", "6", "8", "9"]);
+        assert_eq!(l.len(), 5 + 130 + 3);
+        assert_eq!(chosen(&m, &l[..3]), ("Ch. 5 to 8".into(), "1 owned skipped".into()));
+        assert_eq!(chosen(&m, &l[..1]), ("Ch. 5".into(), String::new()));
+        assert!(locked_from(&m, "/nowhere").is_empty());
+    }
+
+    #[test]
+    fn a_chapters_place_agrees_with_the_lines() {
+        let m = grid();
+        let s = snap(json!([{ "slug": "a" }]), json!({}), json!({}));
+        for newest in [true, false] {
+            for open in [vec!["B".to_string()], vec!["A".into(), "C".into()]] {
+                let (marks, drawn) = Default::default();
+                let look = GridLook { newest, open: &open, width: 800.0, scale: 1.0, marks: &marks, drawn: &drawn };
+                let (lines, at) = grid_lines(&s, &s.stories[0], &m, &look);
+                for c in m.groups.iter().flat_map(|g| &g.chapters) {
+                    let p = spot(&m, &look, &c.p).unwrap();
+                    let l = &lines[p.line];
+                    assert_eq!(l.kind, if p.small { "squares" } else { "tiles" });
+                    if p.small {
+                        let found = square_at(&m, l.group as usize, newest, 800.0, p.x - 10.0 + 1.0, p.y + 1.0);
+                        assert_eq!(found.map(|f| f.p.as_str()), Some(c.p.as_str()));
+                    } else {
+                        let col = ((p.x - 10.0) / (p.w + 5.0)).round() as usize;
+                        assert_eq!(slint::Model::row_data(&l.tiles, col).unwrap().path, c.p);
+                    }
+                }
+                // The first open group's first tile is right under its heading.
+                let g = if newest { m.groups.iter().rev().find(|g| open.contains(&g.name)) } else { m.groups.iter().find(|g| open.contains(&g.name)) }.unwrap();
+                let c = if newest { g.chapters.last() } else { g.chapters.first() }.unwrap();
+                assert_eq!(spot(&m, &look, &c.p).unwrap().top, at + 36.0);
+            }
+        }
+    }
     use serde_json::json;
 
     fn snap(stories: serde_json::Value, settings: serde_json::Value, status: serde_json::Value) -> Snapshot {
@@ -889,7 +1077,8 @@ mod tests {
             {"name":"Two","index":2,"chapters":[{"n":"4","s":"l","p":"/novel/a/a-4"}]}]}))
         .unwrap();
         let open = ["One".to_string()];
-        let look = GridLook { newest: false, open: &open, width: 400.0, scale: 1.0 };
+        let (marks, drawn) = Default::default();
+        let look = GridLook { newest: false, open: &open, width: 400.0, scale: 1.0, marks: &marks, drawn: &drawn };
         let (lines, at) = grid_lines(&s, &s.stories[0], &map, &look);
         assert_eq!(lines.iter().map(|l| l.kind.to_string()).collect::<Vec<_>>(), ["head", "tiles", "tiles", "head", "squares"]);
         assert_eq!((lines[0].share.as_str(), lines[0].info.as_str(), at), ("67% owned", "Ch. 1–3 · 1 free · 1 owned · 1 locked", 0.0));

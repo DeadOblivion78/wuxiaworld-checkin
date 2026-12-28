@@ -6,10 +6,13 @@
 //! `scan` and `run` measure the header's animation instead, with the app's
 //! updates coming in meanwhile.
 //! `idle` and `away`: the deck between runs, with the window in focus and not.
+//! `locked`: the grid with all its chapters in chains. `unlock`: those being
+//! unlocked with keys.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
 use checkin_ui::show::{Show, Step};
 use checkin_ui::ui::{clock, App, Then, Ui};
+use checkin_ui::unlock::Unlocks;
 use checkin_ui::{Snapshot, A, S};
 use serde_json::{json, Value};
 use slint::winit_030::{winit::event::WindowEvent as WinitEvent, EventResult, WinitWindowAccessor};
@@ -32,7 +35,7 @@ impl App for Quiet {
         let groups: Vec<Value> = (0..20)
             .map(|g| {
                 let chapters: Vec<Value> = (1..=100)
-                    .map(|c| json!({ "n": (g * 100 + c).to_string(), "t": "The Quiet Night", "s": if c % 7 == 0 { "l" } else { "o" }, "p": format!("/novel/novel-0/ch-{}", g * 100 + c) }))
+                    .map(|c| json!({ "n": (g * 100 + c).to_string(), "t": "The Quiet Night", "s": if c % 7 == 0 || chained() { "l" } else { "o" }, "p": format!("/novel/novel-0/ch-{}", g * 100 + c) }))
                     .collect();
                 json!({ "name": format!("Volume {}", g + 1), "index": g + 1, "chapters": chapters })
             })
@@ -40,6 +43,29 @@ impl App for Quiet {
         then(Ok(json!({ "v": 1, "groups": groups })));
     }
     fn tell(&self, _: &str, _: Value) {}
+}
+
+/// Every chapter in the grid is locked.
+fn chained() -> bool {
+    std::env::args().any(|a| a == "locked" || a == "unlock")
+}
+
+/// Forty chapters, about as fast as the site lets them go.
+fn unlock(ui: &Rc<Ui>) {
+    let run: Rc<RefCell<Unlocks>> = Default::default();
+    let path = |i: u64| format!("/novel/novel-0/ch-{}", 1901 + i);
+    let mut all = vec![(0, json!({ "do": "begin", "slug": "novel-0", "paths": (0..40).map(path).collect::<Vec<_>>() })), (50, json!({ "do": "keys", "keys": 1234 }))];
+    for i in 0..40 {
+        all.push((100 + i * 950, json!({ "do": "try", "path": path(i) })));
+        all.push((600 + i * 950, json!({ "do": "open", "path": path(i), "keys": 1233 - i })));
+    }
+    for (at, step) in all {
+        let (ui, run, step) = (ui.clone(), run.clone(), serde_json::from_value(step).unwrap());
+        Timer::single_shot(Duration::from_millis(1500 + at), move || {
+            run.borrow_mut().step(step, clock());
+            ui.unlocking(run.borrow().clone());
+        });
+    }
 }
 
 /// A real notch of the mouse wheel, so it goes the way the user's does.
@@ -223,8 +249,16 @@ fn main() {
     ui.win.show().unwrap();
     ui.set_live(true);
 
-    if args.iter().any(|a| a == "grid") {
+    if args.iter().any(|a| a == "grid") || chained() {
         ui.win.global::<A>().invoke_act("grid".into(), "novel-0".into());
+    }
+    if chained() {
+        for g in 15..20 {
+            ui.win.global::<A>().invoke_act("grid-group".into(), slint::format!("{g}"));
+        }
+        // From the top, not from the chapter being read.
+        let ui = ui.clone();
+        Timer::single_shot(Duration::from_millis(700), move || ui.win.global::<S>().set_grid_y(0.0));
     }
 
     let frames: Rc<RefCell<Vec<Instant>>> = Default::default();
@@ -247,10 +281,11 @@ fn main() {
     }
 
     let kind = args.get(2).map_or("list", |a| a.as_str()).to_string();
-    let grid = kind == "grid";
-    let wheels = !matches!(kind.as_str(), "scan" | "run" | "idle" | "away");
+    let grid = kind == "grid" || kind == "locked";
+    let wheels = !matches!(kind.as_str(), "scan" | "run" | "idle" | "away" | "unlock");
     match kind.as_str() {
         "scan" | "run" => play(&ui, &kind, novels),
+        "unlock" => unlock(&ui),
         "idle" | "away" => ui.set_focus(kind == "idle"),
         _ => {}
     }

@@ -5,9 +5,13 @@
 // NOVELS: [{ slug, left, per, states }], states being one letter a chapter:
 // "f" free for everyone, "o" owned, "l" locked. BOOKMARK is after the last
 // "f"/"o" before the first "l" unless `at` (1-based) says otherwise.
+// UNLOCKS: what each unlock with a key does in turn, "ok" by default:
+// "no" (refused), "lost" (it works, but the answer never comes) or "greedy"
+// (it takes 3 keys).
 import http from 'node:http';
 
 const novels = JSON.parse(process.env.NOVELS).map((n, i) => ({ ...n, id: i + 1, at: n.at || n.states.indexOf('l') }));
+const answers = (process.env.UNLOCKS || '').split(',').filter(Boolean);
 const S = { count: +(process.env.COUNT || 0), keys: 100, redeemed: {}, events: [], justOpened: new Set() };
 const log = (e) => { S.events.push(e); console.log(e); };
 
@@ -70,6 +74,16 @@ const calls = {
     log(`unlock ${n.slug} ${k}`);
     return msg([1, chapter(n, k, [text, [16, msg([6, msg([1, true], [2, 4])])]])]);
   },
+  'Unlocks/UnlockItem': (r) => {
+    const id = parse(r[2])[2], n = novels.find((x) => x.id === Math.floor(id / 1000)), k = id % 1000;
+    const how = answers.shift() || 'ok';
+    if (r[1] !== 5) { log(`!!! unlock by method ${r[1]}`); return msg(); }
+    if (n.states[k - 1] !== 'l' || S.keys < 1) { log(`!!! key on ${n.slug} ${k}, which is ${n.states[k - 1]}`); return msg(); }
+    if (how === 'no') { log(`refused ${n.slug} ${k}`); return { error: 9, text: 'not now' }; }
+    S.keys -= how === 'greedy' ? 3 : 1; n.states = `${n.states.slice(0, k - 1)}o${n.states.slice(k)}`;
+    log(`key ${n.slug} ${k}`);
+    return how === 'lost' ? { error: 14, text: 'lost' } : msg([1, msg([2, id], [5, 5])]);
+  },
   'Bookmarks/AddBookmark': (r) => { if (S.justOpened.delete(r[1])) S.count++; return msg([1, true]); },
 };
 
@@ -82,6 +96,7 @@ http.createServer((req, res) => {
     const data = f(parse(Buffer.concat(parts).subarray(5)));
     const frame = (flag, b) => { const h = Buffer.alloc(5); h[0] = flag; h.writeUInt32BE(b.length, 1); return Buffer.concat([h, b]); };
     res.writeHead(200, { 'content-type': 'application/grpc-web+proto' });
+    if (data.error) return res.end(frame(128, Buffer.from(`grpc-status: ${data.error}\r\ngrpc-message: ${data.text}\r\n`)));
     res.end(Buffer.concat([frame(0, data), frame(128, Buffer.from('grpc-status: 0\r\n'))]));
   });
 }).listen(4598, '127.0.0.1', () => console.log('mock API on http://127.0.0.1:4598'));

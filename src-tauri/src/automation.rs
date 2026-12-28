@@ -1,6 +1,7 @@
 //! One run: check in, read chapters for the daily missions, redeem rewards.
 //!
-//! HARD RULE: this never spends keys or karma. Layers that enforce it:
+//! HARD RULE: this never spends keys or karma. (Only the Unlock button in the
+//! chapter grid spends keys, in direct/spend.rs.) Layers that enforce it:
 //!   1. page.js refuses every purchase/unlock request and swallows clicks on
 //!      "Unlock with", "Buy and read", auto-unlock and similar controls.
 //!   2. A locked chapter is only ever opened with unlocks allowed when the

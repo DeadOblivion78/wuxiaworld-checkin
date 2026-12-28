@@ -48,6 +48,8 @@ static WANTED: Mutex<Option<Value>> = Mutex::new(None);
 /// The steps of the scan or run going on, with when each was, for a window
 /// opened halfway. Locked only while holding PROC, so none comes twice.
 static STEPS: Mutex<Vec<(i64, Value)>> = Mutex::new(Vec::new());
+/// The same for the chapters being unlocked with keys.
+static UNLOCK: Mutex<Vec<(i64, Value)>> = Mutex::new(Vec::new());
 static RECOVERIES: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 fn proc_lock() -> std::sync::MutexGuard<'static, Option<Proc>> {
@@ -107,7 +109,9 @@ fn start<'a>(app: &AppHandle, slot: &'a mut Option<Proc>) -> Option<&'a mut Proc
         return None;
     }
     if slot.is_none() {
-        let exe = std::env::current_exe().ok()?;
+        // e2e/unlock.mjs plays the window itself, in debug builds.
+        let stand_in = cfg!(debug_assertions).then(|| std::env::var_os("WW_UI_EXE")).flatten();
+        let exe = stand_in.map(Into::into).or_else(|| std::env::current_exe().ok())?;
         let made = Command::new(exe).arg(FLAG).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
         let mut child = match made {
             Ok(c) => c,
@@ -124,6 +128,9 @@ fn start<'a>(app: &AppHandle, slot: &'a mut Option<Proc>) -> Option<&'a mut Proc
         let _ = tx.send(Out::Say(json!({ "t": "init", "covers": covers })));
         for (at, step) in STEPS.lock().unwrap().iter() {
             let _ = tx.send(Out::Step(json!({ "t": "step", "ago": now_ms() - at, "step": step })));
+        }
+        for (at, step) in UNLOCK.lock().unwrap().iter() {
+            let _ = tx.send(Out::Step(json!({ "t": "unlock", "ago": now_ms() - at, "step": step })));
         }
         let pid = child.id();
         let app2 = app.clone();
@@ -269,6 +276,21 @@ pub fn step(step: Value) {
     }
     if let Some(p) = slot.as_ref() {
         let _ = p.tx.send(Out::Step(json!({ "t": "step", "ago": 0, "step": step })));
+    }
+}
+
+/// What the unlocking with keys just did, for the chapter grid (the steps are
+/// listed in native/src/unlock.rs). It starts with "begin" and ends with "end".
+pub fn unlock_step(step: Value) {
+    let slot = proc_lock();
+    let mut all = UNLOCK.lock().unwrap();
+    match step["do"].as_str() {
+        Some("begin") => *all = vec![(now_ms(), step.clone())],
+        Some("end") => all.clear(),
+        _ => all.push((now_ms(), step.clone())),
+    }
+    if let Some(p) = slot.as_ref() {
+        let _ = p.tx.send(Out::Step(json!({ "t": "unlock", "ago": 0, "step": step })));
     }
 }
 

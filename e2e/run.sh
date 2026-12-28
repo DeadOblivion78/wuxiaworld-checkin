@@ -18,6 +18,7 @@ export MAP_VERSION
 node e2e/parse-items.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/ui.mjs
+xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/unlock.mjs
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},
@@ -631,6 +632,7 @@ const d = require(file);
 require("http").get("http://127.0.0.1:4598/__state", (r) => { let b=""; r.on("data", c => b += c); r.on("end", () => {
   const s = JSON.parse(b); const fail = [];
   if (s.events.some((e) => e.startsWith("!!!"))) fail.push("a request it must never send");
+  if (s.events.some((e) => e.startsWith("key "))) fail.push("a run spent a key");
   const got = s.events.filter((e) => e.startsWith("unlock ")).map((e) => e.slice(7)).join(", ");
   if (got !== unlocks) fail.push(`unlocked ${got} instead of ${unlocks}`);
   if (s.count !== +count) fail.push(`count ${s.count} instead of ${count}`);

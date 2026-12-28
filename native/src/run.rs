@@ -6,6 +6,7 @@ use crate::model::Snapshot;
 use crate::place::{self, Rect, Screen};
 use crate::show::{Show, Step};
 use crate::ui::{self, App, Then, Ui};
+use crate::unlock::{self, Unlocks};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -39,6 +40,8 @@ enum Msg {
     State { snap: Value },
     /// A step of a scan or run, `ago` ms ago, for the header's animation.
     Step { step: Step, ago: i64 },
+    /// The same for chapters being unlocked with keys, for the chapter grid.
+    Unlock { step: unlock::Step, ago: i64 },
     /// Show the main window (or popup). `toggle`: hide it if it's there.
     Main { window: bool, toggle: bool, focus: bool, anchor: Option<Rect>, geom: Option<Geom> },
     CloseMain,
@@ -102,6 +105,7 @@ struct Shell {
     snap: RefCell<Option<Rc<Snapshot>>>,
     /// The animation as it is now, for a window opened halfway.
     show: RefCell<Show>,
+    unlocks: RefCell<Unlocks>,
     main: RefCell<Option<Main>>,
     menu: RefCell<Option<Rc<Ui>>>,
     menu_shown: Cell<bool>,
@@ -158,6 +162,14 @@ impl Shell {
                     ui.play(self.show.borrow().clone());
                 }
             }
+            Msg::Unlock { step, ago } => {
+                let at = ui::clock() - ago.max(0) as f64 / 1000.0;
+                self.unlocks.borrow_mut().step(step, at);
+                let main = self.main.borrow().as_ref().map(|m| m.ui.clone());
+                if let Some(ui) = main {
+                    ui.unlocking(self.unlocks.borrow().clone());
+                }
+            }
             Msg::Main { window, toggle, focus, anchor, geom } => self.show_main(window, toggle, focus, anchor, geom),
             Msg::CloseMain => self.close_main(),
             Msg::Menu { anchor } => {
@@ -185,6 +197,9 @@ impl Shell {
                 }
                 if !menu {
                     ui.play(self.show.borrow().clone());
+                    if !self.unlocks.borrow().over(ui::clock()) {
+                        ui.unlocking(self.unlocks.borrow().clone());
+                    }
                 }
                 Some(ui)
             }
@@ -439,6 +454,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         font: font(),
         snap: Default::default(),
         show: Default::default(),
+        unlocks: Default::default(),
         main: Default::default(),
         menu: Default::default(),
         menu_shown: Default::default(),

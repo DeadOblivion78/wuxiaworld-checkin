@@ -2,7 +2,8 @@
 
 A small tray app (Windows system tray, macOS menu bar) that does the daily
 Wuxiaworld check-in and the "read 2 / 5 / 10 new chapters" missions in the
-background, then redeems the mission keys. **It never spends keys or karma.**
+background, then redeems the mission keys. **It never spends keys
+on its own, and never spends karma.**
 
 Click the tray icon for the popup: today's check-in, mission progress, your key
 balance, and your stories, each with the next chapter, whether you own it, and
@@ -104,6 +105,21 @@ gaps left it goes back to reading on from where you are.
   never picks a new novel on its own.
 - Same safety rules as below: the free timer only, never keys or karma.
 
+### Unlocking chapters with keys
+
+In a novel's chapter grid, locked chapters are in chains. Click one and choose
+how many to unlock from there: it counts locked chapters only, in story order,
+and shows the cost and what you'd have left. Nothing is spent until you click
+**Unlock**.
+
+- They're unlocked one at a time, and your key count is read again after each.
+  **Stop** ends it after the chapter being unlocked.
+- If one doesn't open, it stops there. An unlock whose answer got lost is looked
+  up in the chapter list, never sent twice.
+- If more than one key goes for a chapter, or any karma, automation halts.
+- There's no limit and no reserve: you can spend every key you have.
+- Activity lists what was unlocked and how many keys it took.
+
 The tray icon shows the day at a glance:
 
 - a **diamond inside the key's ring** for the daily check-in: green once
@@ -137,7 +153,11 @@ If a run can't finish (not enough free chapters yet), click **Run now** again
 once more are ready. A new day starts at the site's reset
 (the "Resets in" timer, 00:00 UTC).
 
-## Never spending keys or karma
+## Never spending keys on its own, or karma
+
+Keys are only ever spent by the **Unlock** button in the chapter grid
+(`src-tauri/src/direct/spend.rs`), on the chapters you chose there. Check-ins,
+refreshes, runs and gap filling never spend one, and nothing spends karma.
 
 The reader is an ordinary browser window, so the app adds layers of protection
 in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
@@ -247,6 +267,7 @@ End-to-end test (Linux, needs `xvfb`): `./e2e/run.sh`. It runs the app against
 `e2e/mock-site.mjs`, a stand-in for the site that includes a novel with Auto
 Unlock on and pages that try to spend keys and karma, and checks that the app
 checks in, reads 10 chapters, redeems all three missions and spends nothing.
+`e2e/unlock.mjs` checks unlocking with keys against `e2e/mock-api.mjs`.
 
 ### How it works with the site
 
