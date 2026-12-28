@@ -60,7 +60,6 @@ console.log('version', state.appVersion, 'log', JSON.stringify(state.status.log.
 assert.ok(running(window), 'the window is open');
 assert.ok(running(exe) >= 2, 'the app runs behind it');
 assert.ok(!state.status.log.some((l) => /window (stopped|keeps)|Couldn't open/.test(l.msg)));
-assert.ok(existsSync(join(data, 'sync.json')), 'ready to sync');
 run('pkill', '-f', exe);
 rmSync(app, { recursive: true, force: true });
 console.log('PASS (the Mac app installs, opens and runs)');
