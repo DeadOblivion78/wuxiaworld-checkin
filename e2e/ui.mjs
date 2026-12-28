@@ -48,7 +48,8 @@ const menu = { t: 'menu', anchor: { x: 1200, y: 960, w: 24, h: 24 } };
 const shot = async (name) => {
   if (!shots) return;
   await wait(1500);
-  execFileSync('import', ['-window', 'root', `${shots}/${name}.png`]);
+  if (process.platform === 'darwin') execFileSync('screencapture', ['-x', `${shots}/${name}.png`]);
+  else execFileSync('import', ['-window', 'root', `${shots}/${name}.png`]);
 };
 
 const ui = start({ WW_UI_IDLE_MS: '1500' });
@@ -94,6 +95,8 @@ for (let i = 0; i < 2; i++) {
 }
 // A state it can't read is reported, not fatal.
 ui.send({ t: 'state', snap: 5 }); await ui.until('problem');
+// A release build waits five minutes for that.
+if (process.env.WW_UI_RELEASE) ui.p.stdin.end();
 assert.equal(await Promise.race([ui.ended, wait(8000).then(() => 'still running')]), 0, 'ends by itself once idle');
 assert.doesNotMatch(ui.err(), /panicked/);
 
