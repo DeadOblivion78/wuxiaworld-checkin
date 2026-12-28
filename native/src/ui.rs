@@ -530,6 +530,7 @@ impl Ui {
     }
 
     fn frame(&self, beat: i64, width: f32) -> Image {
+        eprintln!("T {:.3} frame {width}", clock());
         let scale = self.win.window().scale_factor();
         let (w, h) = ((width * scale).round() as u32, (show::H * scale).round() as u32);
         if w == 0 || h == 0 {
