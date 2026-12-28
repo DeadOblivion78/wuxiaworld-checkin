@@ -109,8 +109,8 @@ async function main() {
     ask(cmd, args = {}) { return new Promise((ok) => { const id = this.next++; this.answers.set(id, ok); this.line.write(`${JSON.stringify({ id, cmd, args })}\n`); }); }
     async ok(cmd, args) { const r = await this.ask(cmd, args); assert.equal(r.err, undefined, `${cmd}: ${r.err}`); return r.ok; }
     set(over) { return this.ok('save_settings', { settings: { ...this.snap.settings, ...over } }); }
-    // The app may be busy with its own check-in or refresh.
-    async sync() { for (let i = 0; ; i++) { const r = await this.ask('sync_now'); if (!/busy/.test(r.err) || i > 80) return r; await wait(250); } }
+    // While the app is busy with its own check-in or refresh, nothing comes in.
+    async sync() { for (let i = 0; ; i++) { const r = await this.ask('sync_now'); if (!/^Sent/.test(r.ok) || i > 20) return r; await wait(250); } }
     novels() { return (this.snap?.stories || []).map((s) => s.slug); }
     story(slug) { return this.snap.stories.find((s) => s.slug === slug); }
   }
@@ -133,7 +133,7 @@ async function main() {
     box.deny = false;
     assert.equal(await one.ok('sync_connect'), 'Dropbox connected');
     await until('the first file', () => box.files.size === 1);
-    await until('synced', () => one.snap.sync.lastMs && !one.snap.sync.busy);
+    await until('synced', () => one.snap.sync.lastMs);
     assert.match(readFileSync(join(root, 'pages'), 'utf8'), /You can close this tab/);
 
     // The second computer: both lists together, the first one's settings.
@@ -157,8 +157,25 @@ async function main() {
 
     // Quiet once both agree.
     await two.sync(); await one.sync(); await two.sync(); await wait(3000); box.log.length = 0;
-    await one.sync(); await two.sync(); await wait(3000);
-    assert.ok(!box.log.some((p) => /upload|download/.test(p)), box.log.join());
+    await wait(3000);
+    assert.deepEqual(box.log, [], 'nothing goes back and forth by itself');
+    // Still, every click on Sync now sends and fetches, and takes long enough to be seen.
+    for (const p of [one, one, two]) {
+      box.log.length = 0; const t = Date.now(); const last = p.snap.sync.lastMs;
+      assert.deepEqual([(await p.sync()).err, p.snap.sync.problem], [undefined, null]);
+      assert.deepEqual(box.log.filter((x) => /load$/.test(x)), ['/2/files/download', '/2/files/upload']);
+      assert.ok(Date.now() - t >= 700); assert.ok(p.snap.sync.lastMs > last);
+    }
+
+    // Also during a run: its changes go up at once, and the others' come in after.
+    await two.set({ dwellSeconds: 9 }); await two.sync();
+    assert.equal(await one.ok('debug_hold', { ms: 7000 }), null);
+    await one.set({ keyGoal: 77 });
+    const t = Date.now(); assert.match((await one.ask('sync_now')).ok, /^Sent to Dropbox/); assert.ok(Date.now() - t < 5000);
+    assert.ok([...box.files.values()].some((f) => JSON.parse(f.text).entries['s/keyGoal'].v === 77));
+    assert.notEqual(one.snap.settings.dwellSeconds, 9);
+    await until('the rest after it', () => one.snap.settings.dwellSeconds === 9, 15);
+    await two.sync(); await until('the goal', () => two.snap.settings.keyGoal === 77);
 
     // Dropbox out of reach: changes wait, and an older one doesn't undo a newer one.
     box.down = true;

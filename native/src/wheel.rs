@@ -1,4 +1,4 @@
-//! How far a notch of the mouse wheel scrolls.
+//! How far a notch of the mouse wheel scrolls, and whether things may move.
 
 /// What Slint makes of one notch.
 const SLINT: f32 = 60.0;
@@ -8,7 +8,7 @@ const SLINT: f32 = 60.0;
 pub struct Mouse {
     /// "Lines to scroll at a time". None is "one screen at a time".
     lines: Option<u32>,
-    /// "Animation effects" are on.
+    /// A notch glides: "Animation effects" are on.
     pub glide: bool,
 }
 
@@ -56,6 +56,19 @@ pub fn mouse() -> Mouse {
 pub fn mouse() -> Mouse {
     // A Mac's own events already glide.
     Mouse { glide: cfg!(not(target_os = "macos")), ..Mouse::default() }
+}
+
+/// Whether the user lets apps animate: "Animation effects" on Windows,
+/// "Reduce motion" off on a Mac. Not the same as `glide`, which a Mac never
+/// needs from us.
+#[cfg(not(target_os = "macos"))]
+pub fn motion() -> bool {
+    mouse().glide
+}
+
+#[cfg(target_os = "macos")]
+pub fn motion() -> bool {
+    !objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

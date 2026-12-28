@@ -50,6 +50,8 @@ static WANTED: Mutex<Option<Value>> = Mutex::new(None);
 static STEPS: Mutex<Vec<(i64, Value)>> = Mutex::new(Vec::new());
 /// The same for the chapters being unlocked with keys.
 static UNLOCK: Mutex<Vec<(i64, Value)>> = Mutex::new(Vec::new());
+/// The window process said it ends by itself.
+static RESTING: AtomicBool = AtomicBool::new(false);
 static RECOVERIES: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 fn proc_lock() -> std::sync::MutexGuard<'static, Option<Proc>> {
@@ -133,6 +135,7 @@ fn start<'a>(app: &AppHandle, slot: &'a mut Option<Proc>) -> Option<&'a mut Proc
             let _ = tx.send(Out::Step(json!({ "t": "unlock", "ago": now_ms() - at, "step": step })));
         }
         let pid = child.id();
+        RESTING.store(false, Ordering::SeqCst);
         let app2 = app.clone();
         std::thread::spawn(move || feed(app2, to, rx));
         let app2 = app.clone();
@@ -165,6 +168,9 @@ fn ended(app: &AppHandle, pid: u32) {
     MAIN_FOCUSED.store(false, Ordering::SeqCst);
     let wanted = WANTED.lock().unwrap().take();
     let failed = how.is_none_or(|s| !s.success());
+    if quit_there(cfg!(target_os = "macos"), failed, RESTING.load(Ordering::SeqCst)) {
+        return app.exit(0);
+    }
     if failed {
         let code = how.and_then(|s| s.code()).map_or("no exit code".into(), |c| format!("code 0x{:08X}", c as u32));
         state::log(app, "warn", format!("The window stopped unexpectedly ({code})"));
@@ -178,6 +184,13 @@ fn ended(app: &AppHandle, pid: u32) {
             state::log(app, "warn", "The window keeps failing; click the tray icon to try again");
         }
     }
+}
+
+/// On a Mac the windows' process has the app's Dock icon and menu, so
+/// Command+Q and every other Quit there end only that process: orderly, but
+/// without a word. The user means the whole app.
+fn quit_there(mac: bool, failed: bool, resting: bool) -> bool {
+    mac && !failed && !resting
 }
 
 /// Notes a recovery; false after 4 within a minute, so something that fails
@@ -228,6 +241,7 @@ fn heard(app: &AppHandle, v: Value) {
                 crate::clear_reset_badge(app);
             }
         }
+        "resting" => RESTING.store(true, Ordering::SeqCst),
         "seen" => crate::clear_reset_badge(app),
         "open-app" => show(app, None),
         "geom" => {
@@ -399,6 +413,14 @@ mod tests {
         assert!(!may_recover(&mut past, 5_000));
         // A minute later it may try again.
         assert!(may_recover(&mut past, 60_500));
+    }
+
+    #[test]
+    fn quitting_the_windows_on_a_mac_quits_the_app() {
+        assert!(quit_there(true, false, false));
+        assert!(!quit_there(true, false, true), "closed for a while: it ends by itself");
+        assert!(!quit_there(true, true, false), "a crash brings the window back");
+        assert!(!quit_there(false, false, false));
     }
 
     #[test]

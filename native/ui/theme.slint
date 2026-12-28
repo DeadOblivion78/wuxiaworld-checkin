@@ -219,7 +219,9 @@ export global S {
     in property <bool> has-creds;
     in property <bool> sync-on;
     in property <bool> sync-connecting;
-    in property <bool> sync-busy;
+    // Sync now was clicked and isn't done; it's just done.
+    in property <bool> sync-asked;
+    in property <bool> sync-done;
     in property <bool> sync-problem;
     in property <string> sync-text;
     in property <string> update-text;

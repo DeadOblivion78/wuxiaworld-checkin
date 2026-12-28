@@ -916,6 +916,7 @@ dependencies = [
  "chrono",
  "i-slint-renderer-software",
  "image",
+ "objc2-app-kit 0.3.2",
  "serde",
  "serde_json",
  "slint",
@@ -8256,7 +8257,7 @@ dependencies = [
 
 [[package]]
 name = "wuxiaworld-checkin"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "checkin-ui",
  "getrandom 0.3.4",

@@ -32,6 +32,11 @@ const FORMAT: u32 = 1;
 const POLL: Duration = Duration::from_secs(5 * 60);
 /// Changes made close together go up together.
 const SETTLE: Duration = Duration::from_secs(2);
+/// How long a sync waits for whatever else the app is doing.
+const BRIEFLY: Duration = Duration::from_secs(2);
+/// A click shows "Syncing…" for at least this long, or it looks like nothing
+/// happened.
+const SEEN: Duration = Duration::from_millis(700);
 /// More than anyone's list, so a broken file can't fill the app.
 const MAX_NOVELS: usize = 2000;
 
@@ -365,6 +370,20 @@ impl Local {
     }
 }
 
+impl Local {
+    /// The first half of `pass`, for when nothing may come in yet. Just
+    /// connected, or with another state.json, it takes a whole pass.
+    fn note(&mut self, d: &Persisted, now: i64) {
+        if self.mine.is_empty() || d.status.sync_device.as_deref() != Some(self.device.as_str()) {
+            return;
+        }
+        let (old, cur) = (self.entries.clone(), values(d));
+        note_changes(&mut self.entries, &self.mine, &cur, now);
+        self.mine = cur;
+        self.dirty |= self.entries != old;
+    }
+}
+
 // ----------------------------------------------------------- on this side --
 
 static LOCAL: Mutex<Option<Local>> = Mutex::new(None);
@@ -382,7 +401,6 @@ pub struct View {
     available: bool,
     connected: bool,
     connecting: bool,
-    busy: bool,
     last_ms: Option<i64>,
     others: Vec<String>,
     /// What went wrong at the last try.
@@ -393,7 +411,6 @@ static VIEW: Mutex<View> = Mutex::new(View {
     available: false,
     connected: false,
     connecting: false,
-    busy: false,
     last_ms: None,
     others: Vec::new(),
     problem: None,
@@ -512,15 +529,33 @@ fn look(app: &AppHandle, news: Vec<(String, Seen, Entries)>) {
     }
 }
 
+/// Only writes down what changed here, while a run or scan goes on. Nothing on
+/// this computer changes by it.
+fn note(app: &AppHandle) {
+    with(app, |l| {
+        let st = app.state::<AppState>();
+        let d = st.data.lock().unwrap();
+        l.note(&d, now_ms());
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Done {
+    Both,
+    /// Sent, but a run or scan goes on: what others changed comes in after.
+    Sent,
+}
+
 /// Reads the other computers' files that changed, merges, and writes this
-/// computer's own if it has news.
-async fn sync(app: &AppHandle) -> Result<(), Fail> {
+/// computer's own if it has news. With `all`, it reads and writes every file,
+/// changed or not: the user clicked, and wants it done.
+async fn sync(app: &AppHandle, all: bool) -> Result<Done, Fail> {
     let (me, seen) = with(app, |l| (l.device.clone(), l.others.clone()));
     let files = dropbox::run(|c| c.list()).await?;
     let mut news = Vec::new();
     for f in &files {
         let Some(id) = file_id(&f.name).filter(|id| *id != me) else { continue };
-        if seen.get(id).is_some_and(|s| s.rev == f.rev) {
+        if !all && seen.get(id).is_some_and(|s| s.rev == f.rev) {
             continue;
         }
         let name = f.name.clone();
@@ -533,21 +568,31 @@ async fn sync(app: &AppHandle) -> Result<(), Fail> {
         let name: String = file.name.chars().take(40).collect();
         news.push((id.to_string(), Seen { rev: f.rev.clone(), name }, file.entries));
     }
-    {
-        let _guard = crate::automation::WORKER_LOCK.lock().await;
+    let done = {
+        // A run can take an hour. Waiting for it here would hold up a click.
+        let free = tokio::time::timeout(BRIEFLY, crate::automation::WORKER_LOCK.lock()).await;
         // Disconnected meanwhile.
         if !ON.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(Done::Both);
         }
-        look(app, news);
-    }
+        if free.is_ok() {
+            look(app, news);
+            Done::Both
+        } else {
+            note(app);
+            Done::Sent
+        }
+    };
     let gone = !files.iter().any(|f| file_id(&f.name) == Some(me.as_str()));
-    let entries = with(app, |l| (l.dirty || gone).then(|| l.entries.clone()));
+    let entries = with(app, |l| (all || l.dirty || gone).then(|| l.entries.clone()));
     if let Some(entries) = entries {
         let file = File { format: FORMAT, name: this_computer().into(), app_version: app.package_info().version.to_string(), entries };
         let text = serde_json::to_vec(&file).unwrap_or_default();
         dropbox::run(move |c| c.upload(&file_name(&me), &text)).await?;
         with(app, |l| l.dirty = l.entries != file.entries);
+    }
+    if done == Done::Sent {
+        return Ok(done);
     }
     let now = now_ms();
     let others = with(app, |l| {
@@ -555,7 +600,7 @@ async fn sync(app: &AppHandle) -> Result<(), Fail> {
         names(l)
     });
     show(|v| (v.last_ms, v.others) = (Some(now), others));
-    Ok(())
+    Ok(done)
 }
 
 fn names(l: &Local) -> Vec<String> {
@@ -563,13 +608,12 @@ fn names(l: &Local) -> Vec<String> {
 }
 
 /// A sync, with what Settings says about it.
-async fn sync_shown(app: &AppHandle) -> Result<(), String> {
+async fn sync_shown(app: &AppHandle, all: bool) -> Result<Done, String> {
     let _one = SYNCING.lock().await;
     if !ON.load(Ordering::SeqCst) {
         return Err("Dropbox isn't connected".into());
     }
-    show(|v| v.busy = true);
-    let r = sync(app).await;
+    let r = sync(app, all).await;
     let lost = matches!(r, Err(Fail::SignedOut));
     let r = r.map_err(|e| e.to_string());
     if lost {
@@ -577,7 +621,6 @@ async fn sync_shown(app: &AppHandle) -> Result<(), String> {
         state::log(app, "warn", "Dropbox isn't connected anymore. Connect it again in Settings to keep syncing");
     }
     show(|v| {
-        v.busy = false;
         // Nothing to say about a sync that was switched off halfway.
         v.problem = r.clone().err().filter(|_| lost || v.connected);
     });
@@ -621,8 +664,9 @@ pub async fn run_loop(app: AppHandle) {
         drop(guard);
         // After a failed try, changes wait for the next regular one.
         if full || (with(&app, |l| l.dirty) && view().problem.is_none()) {
-            let _ = sync_shown(&app).await;
-            next = tokio::time::Instant::now() + POLL;
+            let r = sync_shown(&app, false).await;
+            // A run began meanwhile: again as soon as it's over.
+            next = tokio::time::Instant::now() + if r == Ok(Done::Sent) { Duration::ZERO } else { POLL };
         }
     }
 }
@@ -666,11 +710,15 @@ pub async fn disconnect(app: AppHandle) {
     state::log(&app, "info", "Dropbox disconnected: this computer no longer syncs");
 }
 
-pub async fn sync_now(app: AppHandle) -> Result<(), String> {
-    if crate::automation::WORKER_LOCK.try_lock().is_err() {
-        return Err("The app is busy with a run or refresh; it syncs right after".into());
+/// A click on Sync now: sends and fetches everything, whatever was synced
+/// before and also during a run. Answers what's left to say, if anything.
+pub async fn sync_now(app: AppHandle) -> Result<String, String> {
+    let (done, _) = tokio::join!(sync_shown(&app, true), tokio::time::sleep(SEEN));
+    if done? == Done::Sent {
+        ASKED.notify_one();
+        return Ok("Sent to Dropbox. Changes from your other computers come in when this run or refresh ends".into());
     }
-    sync_shown(&app).await
+    Ok(String::new())
 }
 
 #[cfg(test)]

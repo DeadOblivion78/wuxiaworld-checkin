@@ -111,6 +111,8 @@ pub struct Ui {
     ticks: Rc<VecModel<crate::Ticks>>,
     flash: RefCell<Option<(String, &'static str)>>,
     flash_timer: Timer,
+    /// Until "Synced" goes from the Sync now button again.
+    synced: Timer,
     second: Timer,
     pub pace: Rc<Pace>,
     importing: Cell<bool>,
@@ -220,6 +222,7 @@ impl Ui {
             ticks: Default::default(),
             flash: Default::default(),
             flash_timer: Timer::default(),
+            synced: Timer::default(),
             second: Timer::default(),
             importing: Cell::new(false),
             backdrop: Default::default(),
@@ -396,7 +399,7 @@ impl Ui {
     fn deck(&self) -> Vec<String> {
         let d = self.data.borrow();
         let width = self.win.window().size().width as f32 / self.win.window().scale_factor();
-        let Some(snap) = d.snap.as_ref().filter(|s| width >= 1300.0 && s.status.logged_in == Some(true)) else { return vec![] };
+        let Some(snap) = d.snap.as_ref().filter(|s| width >= 1150.0 && s.status.logged_in == Some(true)) else { return vec![] };
         let all: Vec<&str> = snap.stories.iter().filter(|s| s.enabled).map(|s| s.slug.as_str()).collect();
         let nice: Vec<&str> = all.iter().copied().filter(|s| d.covers.contains_key(*s)).collect();
         (if nice.len() >= 3 { nice } else { all }).into_iter().map(String::from).collect()
@@ -462,7 +465,7 @@ impl Ui {
     fn look(&self) {
         let (g, st, now) = (self.g(), &self.stage, clock());
         // Not where it can't be seen, nor for who switched animations off.
-        let can = st.live.get() && !self.menu && self.win.get_wide() && wheel::mouse().glide;
+        let can = st.live.get() && !self.menu && self.win.get_wide() && wheel::motion();
         let mut pulse = if can { st.show.borrow().pulse(now) } else { Pulse::Gone };
         let over = pulse == Pulse::Gone;
         if st.show.borrow().on() && st.show.borrow().pulse(now) == Pulse::Gone {
@@ -805,7 +808,6 @@ impl Ui {
         let sy = &snap.sync;
         g.set_sync_on(sy.connected);
         g.set_sync_connecting(sy.connecting);
-        g.set_sync_busy(sy.busy);
         g.set_sync_problem(sy.problem.is_some());
         g.set_version(format!("v{}", snap.version).into());
         g.set_update_text(match &st.update_available {
@@ -1118,7 +1120,7 @@ impl Ui {
     fn tend(&self) {
         let (g, b, now) = (self.g(), &self.bench, clock());
         let open = g.get_grid_open() && self.data.borrow().grid.as_ref().is_some_and(|gr| gr.slug == b.run.borrow().slug);
-        let calm = !wheel::mouse().glide;
+        let calm = !wheel::motion();
         let pulse = b.run.borrow().pulse(now);
         g.set_grid_calm(calm);
         g.set_unlock_live(pulse == Pulse::Full && open && !calm && self.stage.live.get());
@@ -1464,6 +1466,27 @@ impl Ui {
         self.call_then(cmd, json!({}), move |ui, _| ui.flash(text));
     }
 
+    /// The button says what goes on: "Syncing…", then "Synced", or the reason
+    /// it failed.
+    fn sync_now(&self) {
+        let g = self.g();
+        g.set_sync_asked(true);
+        g.set_sync_done(false);
+        let me = self.me.clone();
+        self.app.call("sync_now", json!({}), Box::new(move |r| {
+            let Some(ui) = me.upgrade() else { return };
+            let g = ui.g();
+            g.set_sync_asked(false);
+            // During a run there's more to say than "Synced".
+            g.set_sync_done(r.as_ref().is_ok_and(|v| v.as_str().is_none_or(str::is_empty)));
+            ui.synced.start(TimerMode::SingleShot, Duration::from_secs(4), move || if let Some(ui) = me.upgrade() { ui.g().set_sync_done(false) });
+            match r {
+                Ok(v) => ui.flash(v.as_str().unwrap_or_default()),
+                Err(e) => ui.flash(e),
+            }
+        }));
+    }
+
     fn act(&self, name: &str, arg: &str) {
         let g = self.g();
         match name {
@@ -1476,7 +1499,7 @@ impl Ui {
             "clear-credentials" => self.call("clear_credentials", json!({})),
             "sync-connect" => self.call_then("sync_connect", json!({}), |ui, v| ui.flash(v.as_str().unwrap_or_default())),
             "sync-disconnect" => self.call("sync_disconnect", json!({})),
-            "sync-now" => self.call("sync_now", json!({})),
+            "sync-now" => self.sync_now(),
             "install-update" => {
                 self.flash("Installing…");
                 self.call("install_update", json!({}));

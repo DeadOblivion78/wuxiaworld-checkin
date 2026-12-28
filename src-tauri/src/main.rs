@@ -931,6 +931,17 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
         "sync_connect" => to_json(sync::connect(app).await?),
         "sync_disconnect" => to_json(sync::disconnect(app).await),
         "sync_now" => to_json(sync::sync_now(app).await?),
+        // For e2e/sync.mjs: busy as during a run.
+        #[cfg(debug_assertions)]
+        "debug_hold" => {
+            let guard = automation::WORKER_LOCK.lock().await;
+            let ms = arg(&args, "ms")?;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                drop(guard);
+            });
+            Ok(serde_json::Value::Null)
+        }
         "quit" => to_json(quit(app)),
         _ => Err(format!("unknown command {cmd}")),
     }
