@@ -66,3 +66,24 @@ pub fn clear_session() {
         let _ = e.delete_credential();
     }
 }
+
+/// The Dropbox sign-in, for syncing (dropbox.rs).
+const DROPBOX: &str = "dropbox-sync";
+
+fn dropbox_entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(SERVICE, DROPBOX).ok()
+}
+
+pub fn set_dropbox(refresh_token: &str) -> Result<(), String> {
+    dropbox_entry().ok_or("Keychain unavailable")?.set_password(refresh_token).map_err(|e| e.to_string())
+}
+
+pub fn get_dropbox() -> Option<String> {
+    dropbox_entry()?.get_password().ok()
+}
+
+pub fn clear_dropbox() {
+    if let Some(e) = dropbox_entry() {
+        let _ = e.delete_credential();
+    }
+}

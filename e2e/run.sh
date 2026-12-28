@@ -19,6 +19,7 @@ node e2e/parse-items.mjs
 (cd src-tauri && TAURI_CONFIG="$(cat ../e2e/tauri.e2e.json)" cargo build --quiet)
 xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/ui.mjs
 xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/unlock.mjs
+xvfb-run -a -s "-screen 0 1600x1000x24" node e2e/sync.mjs
 rm -rf "$DATA" && mkdir -p "$DATA"
 cat > "$DATA/state.json" <<'JSON'
 {"settings":{"intervalValue":20,"intervalUnit":"seconds","dwellSeconds":1,"notifications":false,"fillGaps":false},

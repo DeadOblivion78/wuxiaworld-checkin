@@ -61,6 +61,29 @@ Download the latest installer from
    keeping the list fresh do, on the interval you set (seconds, minutes or
    hours).
 
+## Sync between computers
+
+**Settings → Sync → Connect Dropbox** keeps your novels and reading settings
+the same on all your computers. Approve it once on each, in your browser; the
+Dropbox app isn't needed. This app sees only its own folder in your Dropbox.
+
+- **Syncs:** the novel list and its order, favorites, on/off, Fill gaps and
+  Refresh ticks per novel, start chapters you picked yourself, Check every,
+  Read up to, seconds on each chapter, Shuffle, Fill gaps, the check after the
+  reset and your key goal.
+- **Stays on each computer:** your Wuxiaworld login and saved password, app
+  style, window, start and notification settings, updates, Activity, and what
+  the site knows (countdowns, missions, keys).
+- The first time, both lists are put together and nothing is removed. After
+  that the newest change wins, one setting at a time, so a computer that was
+  offline can't undo newer changes, and a removed novel stays removed.
+- Changes go up a few seconds after you make them. Other computers look every
+  5 minutes, when you open the app, and with **Sync now**. During a run or
+  refresh it waits. Syncing never starts a run.
+
+Each computer writes only its own file, `device-….json`
+(`src-tauri/src/sync.rs`). The Dropbox sign-in is kept in the system keychain.
+
 ## What a run does
 
 1. Opens wuxiaworld.com signed in (this is what grants the daily check-in) and

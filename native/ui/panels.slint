@@ -132,6 +132,26 @@ export component Settings inherits VerticalLayout {
         }
     }
     Group {
+        title: "SYNC";
+        if !S.sync-on : Note { text: "Keeps your novels and reading settings the same on all your computers, through your own Dropbox. The app sees only its own folder there. Your Wuxiaworld login never syncs."; }
+        if S.sync-problem : Note { text: S.sync-text; color: T.warn; }
+        Row {
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Label { text: S.sync-problem ? "" : S.sync-text; color: T.muted; wrap: word-wrap; }
+            }
+            VerticalLayout {
+                alignment: center;
+                if !S.sync-on : Btn { text: S.sync-connecting ? "Open again" : "Connect Dropbox"; clicked => { A.act("sync-connect", ""); } }
+                if S.sync-on : Row {
+                    Btn { text: "Sync now"; enabled: !S.sync-busy; clicked => { A.act("sync-now", ""); } }
+                    Btn { text: "Disconnect"; kind: "danger"; clicked => { A.act("sync-disconnect", ""); } }
+                }
+            }
+        }
+    }
+    Group {
         title: "UPDATES";
         Switch { text: "Install updates automatically"; name: "auto-update"; on: S.auto-update; }
         Row {

@@ -215,7 +215,21 @@ pub struct Snapshot {
     pub now: i64,
     pub free_total: u32,
     pub has_credentials: bool,
+    pub sync: Sync,
     pub version: String,
+}
+
+/// Syncing through Dropbox, as sync.rs in src-tauri tells it.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sync {
+    pub available: bool,
+    pub connected: bool,
+    pub connecting: bool,
+    pub busy: bool,
+    pub last_ms: Option<i64>,
+    pub others: Vec<String>,
+    pub problem: Option<String>,
 }
 
 impl Snapshot {
