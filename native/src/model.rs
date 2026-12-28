@@ -226,7 +226,6 @@ pub struct Sync {
     pub available: bool,
     pub connected: bool,
     pub connecting: bool,
-    pub busy: bool,
     pub last_ms: Option<i64>,
     pub others: Vec<String>,
     pub problem: Option<String>,

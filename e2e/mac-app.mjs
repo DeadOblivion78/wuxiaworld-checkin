@@ -1,10 +1,10 @@
 // The Mac installer on a real Mac (GitHub's): the .dmg holds a signed Apple
-// Silicon app, it starts from Applications, opens its window and saves its
-// state. Prints small screenshots as base64 ("SHOT name data").
+// Silicon app, it starts from Applications, opens its window, saves its
+// state, and follows Command+W and Command+Q. Prints small screenshots as base64 ("SHOT name data").
 // It replaces the app's saved state, so don't run it on a Mac that uses the app.
 // Run: node e2e/mac-app.mjs path/to/app.dmg [the same app for an Intel Mac, to open there]
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -42,6 +42,10 @@ if (process.arch !== 'arm64') {
 // Its window process alone.
 const shots = mkdtempSync(join(tmp, 'shots-'));
 process.env.WW_UI_RELEASE = '1';
+// GitHub's Macs have "Reduce motion" on, and the app then shows no animation.
+if (process.env.CI) run('defaults', 'write', 'com.apple.universalaccess', 'reduceMotion', '-bool', 'false');
+const still = run('osascript', '-l', 'JavaScript', '-e', "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion").trim();
+console.log('Reduce motion:', still);
 console.log(run('node', join(import.meta.dirname, 'ui.mjs'), exe, shots));
 for (const f of readdirSync(shots)) show(join(shots, f), f.replace('.png', ''));
 
@@ -61,5 +65,43 @@ assert.ok(running(window), 'the window is open');
 assert.ok(running(exe) >= 2, 'the app runs behind it');
 assert.ok(!state.status.log.some((l) => /window (stopped|keeps)|Couldn't open/.test(l.msg)));
 run('pkill', '-f', exe);
+for (let i = 0; i < 20 && running(exe); i++) await wait(500);
+
+// Command+W closes the window and leaves the app in the menu bar; Command+Q
+// ends all of it, the menu bar icon too.
+state.settings.appMode = 'window';
+writeFileSync(join(data, 'state.json'), JSON.stringify(state));
+const windows = () => Number(run('osascript', '-e', `tell application "System Events"
+  set n to 0
+  repeat with p in (every process whose bundle identifier is "com.deadoblivion78.wuxiaworld-checkin")
+    set n to n + (count windows of p)
+  end repeat
+  return n
+end tell`));
+const press = (key) => run('osascript', '-e', `tell application "System Events" to keystroke "${key}" using command down`);
+const until = async (what, test) => {
+  for (let i = 0; i < 40; i++) { if (test()) return; await wait(500); }
+  run('screencapture', '-x', join(tmp, 'stuck.png')); show(join(tmp, 'stuck.png'), 'stuck');
+  throw new Error(`waited in vain for ${what}: ${windows()} windows, ${running(exe)} processes`);
+};
+run('open', app);
+await until('the window', () => running(window) && windows() === 1);
+await wait(8000);
+run('screencapture', '-x', join(tmp, 'before.png')); show(join(tmp, 'before.png'), 'before-keys');
+press('w');
+await until('Command+W to close the window', () => windows() === 0);
+await wait(3000);
+assert.ok(running(exe) >= 2, 'Command+W leaves the app running');
+console.log('ok   Command+W closes the window, and the app stays');
+run('pkill', '-f', exe);
+for (let i = 0; i < 20 && running(exe); i++) await wait(500);
+run('open', app);
+await until('the window again', () => running(window) && windows() === 1);
+await wait(5000);
+press('q');
+await until('Command+Q to quit the app', () => !running(exe));
+await wait(5000);
+assert.equal(running(exe), 0, 'and it stays that way');
+console.log('ok   Command+Q quits the whole app');
 rmSync(app, { recursive: true, force: true });
 console.log('PASS (the Mac app installs, opens and runs)');

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use winit::event::{ElementState, WindowEvent};
+use winit::keyboard::{Key, ModifiersState};
 
 /// The process stays this long after the last window is hidden, so opening it
 /// again is instant; then its memory is freed.
@@ -113,6 +114,8 @@ struct Shell {
     moved: Timer,
     left: Timer,
     menu_left: Timer,
+    /// The keys held down, for Command+W.
+    held: Cell<ModifiersState>,
     me: Weak<Shell>,
 }
 
@@ -218,6 +221,12 @@ impl Shell {
         ui.win.window().on_winit_window_event(move |_, e| {
             let Some(shell) = me.upgrade() else { return EventResult::Propagate };
             match e {
+                WindowEvent::ModifiersChanged(m) => shell.held.set(m.state()),
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && closes(&event.logical_key, shell.held.get()) => {
+                    // Not while this window's own event is being handled.
+                    let _ = slint::spawn_local(async move { if menu { shell.hide_menu() } else { shell.close_main() } });
+                    return EventResult::PreventDefault;
+                }
                 WindowEvent::Focused(on) => shell.focused(menu, *on),
                 WindowEvent::MouseInput { state: ElementState::Pressed, .. } | WindowEvent::KeyboardInput { .. } => {
                     if shell.snap.borrow().as_ref().is_some_and(|s| s.status.reset_badge.is_some()) {
@@ -414,10 +423,19 @@ impl Shell {
         if self.main.borrow().is_some() || self.menu_shown.get() {
             return;
         }
-        self.idle.start(TimerMode::SingleShot, idle(), || {
+        let pipe = self.pipe.clone();
+        self.idle.start(TimerMode::SingleShot, idle(), move || {
+            // Without this the app takes it for Command+Q (ended() in ui.rs).
+            pipe.event("resting", json!({}));
             let _ = slint::quit_event_loop();
         });
     }
+}
+
+/// Command+W, as in every Mac app. Command+Q comes with the Mac's own menu: it
+/// ends this process, and the app then quits too.
+fn closes(key: &Key, held: ModifiersState) -> bool {
+    cfg!(target_os = "macos") && held == ModifiersState::SUPER && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("w"))
 }
 
 /// Tests can't wait five minutes.
@@ -462,6 +480,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         moved: Default::default(),
         left: Default::default(),
         menu_left: Default::default(),
+        held: Default::default(),
         me: me.clone(),
     });
     *pipe.shell.borrow_mut() = Rc::downgrade(&shell);
