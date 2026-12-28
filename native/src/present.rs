@@ -2,7 +2,7 @@
 //! and share of a bar. Nothing here touches the window, so it's all testable.
 
 use crate::fmt::{self, num, plural};
-use crate::model::{Chapter, ChapterMap, Snapshot, Status, Story};
+use crate::model::{Chapter, ChapterMap, Snapshot, Status, Story, Sync};
 use crate::show::Show;
 use crate::view::{free_now, View, FILTERS};
 use crate::{forecast, log, plan, view};
@@ -549,6 +549,23 @@ pub fn who(st: &Status) -> String {
     }
 }
 
+/// The line in Settings about syncing.
+pub fn sync_text(s: &Sync, now: i64) -> String {
+    if s.connecting {
+        return "Approve it in your browser…".into();
+    }
+    if let Some(p) = &s.problem {
+        return p.clone();
+    }
+    match (s.connected, s.last_ms) {
+        (false, _) if s.available => "Not connected".into(),
+        (false, _) => "Not set up in this version yet".into(),
+        (true, None) => "Syncing…".into(),
+        (true, Some(t)) if s.others.is_empty() => format!("Synced {}. Connect your other computer too", fmt::ago(t, now)),
+        (true, Some(t)) => format!("Synced {} with your {}", fmt::ago(t, now), s.others.join(" and ")),
+    }
+}
+
 // --------------------------------------------------------------- activity --
 
 pub fn log_rows(st: &Status, open: &[i64], now: i64) -> Vec<crate::LogRow> {
@@ -977,6 +994,23 @@ mod tests {
             { "name": "B", "index": 3, "chapters": chapters(11, &"l".repeat(130)) },
             { "name": "C", "index": 4, "chapters": chapters(141, "lll") },
         ] })).unwrap()
+    }
+
+    #[test]
+    fn sync_line_says_where_it_stands() {
+        let now = 10 * 60_000;
+        let mut s = Sync { available: true, ..Default::default() };
+        assert_eq!(sync_text(&s, now), "Not connected");
+        s.connecting = true;
+        assert_eq!(sync_text(&s, now), "Approve it in your browser…");
+        s = Sync { available: true, connected: true, ..Default::default() };
+        assert_eq!(sync_text(&s, now), "Syncing…");
+        s.last_ms = Some(now - 2 * 60_000);
+        assert_eq!(sync_text(&s, now), "Synced 2 min ago. Connect your other computer too");
+        s.others = vec!["Mac".into()];
+        assert_eq!(sync_text(&s, now), "Synced 2 min ago with your Mac");
+        s.problem = Some("Your Dropbox is full".into());
+        assert_eq!(sync_text(&s, now), "Your Dropbox is full");
     }
 
     #[test]

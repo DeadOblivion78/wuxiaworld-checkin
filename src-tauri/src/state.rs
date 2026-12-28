@@ -314,6 +314,10 @@ pub struct Status {
     /// Set just before the app restarts to update: whether the app's window
     /// was in use, so the new version opens it again only then.
     pub reopen_after_update: Option<bool>,
+    /// The sync.json that goes with this file (sync.rs). Missing when the
+    /// file was lost and started over or came back from a backup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_device: Option<String>,
     /// The newest WebView2 crash file already noted in Activity (crash.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crash_seen_ms: Option<i64>,
@@ -604,7 +608,11 @@ impl AppState {
                     let aside = dir.join(format!("state.unreadable-{}.json", now_ms()));
                     let _ = std::fs::rename(&path, aside);
                 }
-                newest_backup(&dir).and_then(|b| read(&b)).unwrap_or_default()
+                let mut d = newest_backup(&dir).and_then(|b| read(&b)).unwrap_or_default();
+                // Not what the user last had: a sync mustn't take the
+                // difference for changes they made.
+                d.status.sync_device = None;
+                d
             }
         };
         // Runtime-only status fields are never loaded back.
@@ -727,6 +735,7 @@ pub fn update<R>(app: &AppHandle, f: impl FnOnce(&mut Persisted) -> R) -> R {
     st.save();
     crate::ui::changed();
     crate::tray::refresh(app);
+    crate::sync::touched();
     r
 }
 
@@ -748,6 +757,7 @@ pub fn snapshot(app: &AppHandle) -> serde_json::Value {
         "now": now_ms(),
         "freeTotal": d.free_total(now_ms()),
         "hasCredentials": crate::creds::has(),
+        "sync": crate::sync::view(),
         "version": app.package_info().version.to_string(),
     })
 }

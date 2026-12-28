@@ -802,6 +802,11 @@ impl Ui {
             _ => "Not signed in".into(),
         }.into());
         g.set_has_creds(snap.has_credentials);
+        let sy = &snap.sync;
+        g.set_sync_on(sy.connected);
+        g.set_sync_connecting(sy.connecting);
+        g.set_sync_busy(sy.busy);
+        g.set_sync_problem(sy.problem.is_some());
         g.set_version(format!("v{}", snap.version).into());
         g.set_update_text(match &st.update_available {
             Some(v) => format!("v{v} available"),
@@ -836,6 +841,7 @@ impl Ui {
         if targets.len() == 3 {
             set_list(g.get_picks(), targets.iter().map(|&t| t as i32).collect(), |m| g.set_picks(m));
         }
+        g.set_sync_text(present::sync_text(&snap.sync, now).into());
         let left = st.reset_at_ms.map(|r| r - now);
         g.set_reset(left.map(fmt::dur).unwrap_or_else(|| "–".into()).into());
         // Steps of a pixel or so: finer ones redraw the bar for nothing.
@@ -1468,6 +1474,9 @@ impl Ui {
             "sign-in" => self.call("sign_in", json!({})),
             "sign-out" => self.call("sign_out", json!({})),
             "clear-credentials" => self.call("clear_credentials", json!({})),
+            "sync-connect" => self.call_then("sync_connect", json!({}), |ui, v| ui.flash(v.as_str().unwrap_or_default())),
+            "sync-disconnect" => self.call("sync_disconnect", json!({})),
+            "sync-now" => self.call("sync_now", json!({})),
             "install-update" => {
                 self.flash("Installing…");
                 self.call("install_update", json!({}));

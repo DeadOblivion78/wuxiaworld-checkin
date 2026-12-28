@@ -224,6 +224,7 @@ fn heard(app: &AppHandle, v: Value) {
                 MAIN_FOCUSED.store(on, Ordering::SeqCst);
             }
             if on {
+                crate::sync::opened();
                 crate::clear_reset_badge(app);
             }
         }

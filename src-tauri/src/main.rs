@@ -7,9 +7,11 @@ mod chapters;
 mod crash;
 mod creds;
 mod direct;
+mod dropbox;
 mod engine;
 mod plan;
 mod state;
+mod sync;
 mod tray;
 mod tray_art;
 mod ui;
@@ -554,6 +556,16 @@ fn pin_start(story: &mut Story, slug: &str, chapter: &str, name: Option<&str>) {
     story.note = None;
 }
 
+/// Follow the site's Continue Reading again.
+fn unpin_start(story: &mut Story) {
+    story.pinned_start = false;
+    story.chapter_url = None;
+    story.chapter_label = None;
+    story.chapter_status = "unknown".into();
+    story.parked = false;
+    story.next_locked = false;
+}
+
 fn add_story(app: AppHandle, input: String, title: Option<String>) -> Result<String, String> {
     let (slug, chapter) =
         parse_link(&input).ok_or("Paste a novel or chapter link, like wuxiaworld.com/novel/overgeared/og-chapter-21")?;
@@ -613,12 +625,7 @@ fn set_story_start(app: AppHandle, slug: String, input: Option<String>) -> Resul
                 format!("Starts from {}", name.clone().unwrap_or_else(|| chapter_label(c)))
             }
             None => {
-                st.pinned_start = false;
-                st.chapter_url = None;
-                st.chapter_label = None;
-                st.chapter_status = "unknown".into();
-                st.parked = false;
-                st.next_locked = false;
+                unpin_start(st);
                 "Follows Continue Reading again".into()
             }
         })
@@ -921,6 +928,9 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
         "import_bookmarks" => to_json(import_bookmarks(app).await?),
         "check_updates" => to_json(check_updates(app).await?),
         "install_update" => to_json(install_update(app).await?),
+        "sync_connect" => to_json(sync::connect(app).await?),
+        "sync_disconnect" => to_json(sync::disconnect(app).await),
+        "sync_now" => to_json(sync::sync_now(app).await?),
         "quit" => to_json(quit(app)),
         _ => Err(format!("unknown command {cmd}")),
     }
@@ -1023,6 +1033,7 @@ fn main() {
             tray::refresh(app.handle());
             tauri::async_runtime::spawn(scheduler(app.handle().clone()));
             tauri::async_runtime::spawn(updater::run_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(sync::run_loop(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![bridge::automation_report])
@@ -1227,6 +1238,7 @@ mod data_tests {
             ("automation", include_str!("automation.rs")),
             ("direct", include_str!("direct.rs").split("mod tests").next().unwrap()),
             ("state", include_str!("state.rs")),
+            ("sync", include_str!("sync.rs").split("mod tests").next().unwrap()),
             ("tray", include_str!("tray.rs")),
             ("ui", include_str!("ui.rs")),
             ("updater", include_str!("updater.rs")),
