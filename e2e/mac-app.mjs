@@ -124,6 +124,7 @@ const js = (s) => run('osascript', '-l', 'JavaScript', '-e', `ObjC.import('CoreG
 const click = (x, y) => js(`const p = $.CGPointMake(${x}, ${y}); for (const [t, w] of [[5, 0.3], [1, 0.08], [2, 0.05]]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, p, 0)); delay(w); }`);
 const of = (id, what) => run('osascript', '-e', `tell application "System Events" to tell (first process whose unix id is ${id}) to ${what}`).trim().split(', ').map(Number);
 const main = pid(false);
+const quitFromOutside = () => js(`$.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid(true)}).terminate`);
 const closing = {
   red: () => { const [x, y] = of(pid(true), 'get position of window 1'); click(x + 20, y + 15); },
   'Command+W': () => press('w'),
@@ -144,7 +145,12 @@ for (const [close, open] of [['red', 'Applications'], ['red', 'Dock'], ['red', '
   // The user goes on with something else.
   js(`$.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.finder').objectAtIndex(0).activateWithOptions(3)`);
   await wait(2000);
+  // Some Mac utilities (DockDoor, for one) tell an app to quit once its last
+  // window closes. On the user's Mac that ended all of it, up to v0.3.14.
+  quitFromOutside();
+  await wait(1500);
   assert.equal(pid(false), main, `${close} leaves the app running`);
+  assert.ok(!pid(true), 'only the window process quits');
   opening[open]();
   await until(`${open} to open the window`, () => windows() === 1);
   await until('the app to be in front', () => front() === ours);
@@ -157,5 +163,29 @@ await until('Command+Q to quit the app', () => !running(exe));
 await wait(5000);
 assert.equal(running(exe), 0, 'and it stays that way');
 console.log('ok   Command+Q quits the whole app');
+run('open', app);
+await until('the window', () => windows() === 1);
+await wait(3000);
+quitFromOutside();
+await until('another app to quit it with its window open', () => !running(exe));
+console.log('ok   another app can quit it while its window is open');
+if (seen) {
+  run('open', app);
+  await until('the window', () => windows() === 1);
+  press('w');
+  await until('Command+W to close it', () => windows() === 0);
+  run('osascript', '-e', `tell application "System Events"
+  tell UI element "${NAME}" of list 1 of process "Dock"
+    perform action "AXShowMenu"
+    repeat 20 times
+      if exists menu item "Quit" of menu 1 then exit repeat
+      delay 0.5
+    end repeat
+    click menu item "Quit" of menu 1
+  end tell
+end tell`);
+  await until("the Dock's Quit to quit the app", () => !running(exe));
+  console.log("ok   Quit in the Dock icon's menu quits the whole app");
+}
 rmSync(app, { recursive: true, force: true });
 console.log('PASS (the Mac app installs, opens and runs)');

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{Key, ModifiersState};
 
@@ -116,6 +116,8 @@ struct Shell {
     menu_left: Timer,
     /// The keys held down, for Command+W.
     held: Cell<ModifiersState>,
+    /// When the main window was last closed.
+    closed: Cell<Option<Instant>>,
     me: Weak<Shell>,
 }
 
@@ -323,6 +325,7 @@ impl Shell {
         self.left.stop();
         self.moved.stop();
         let Some(m) = self.main.borrow_mut().take() else { return };
+        self.closed.set(Some(Instant::now()));
         m.ui.set_live(false);
         let _ = m.ui.win.hide();
         self.pipe.event("closed", json!({ "win": "main" }));
@@ -418,6 +421,21 @@ impl Shell {
         }
     }
 
+    /// The user's own Quit ends the whole app. Another app's does too, but not
+    /// when it follows the window being closed: closing only closes it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn asked_to_quit(&self, user: bool) {
+        let open = self.main.borrow().is_some();
+        match on_quit(user, open, self.closed.get().map(|c| c.elapsed())) {
+            Quit::All => self.pipe.event("quit", json!({})),
+            Quit::Window if !self.menu_shown.get() => {
+                self.pipe.event("resting", json!({}));
+                let _ = slint::quit_event_loop();
+            }
+            _ => {}
+        }
+    }
+
     /// Nothing on screen: end the process after a while.
     fn rest(&self) {
         if self.main.borrow().is_some() || self.menu_shown.get() {
@@ -428,6 +446,27 @@ impl Shell {
             pipe.event("resting", json!({}));
             let _ = slint::quit_event_loop();
         });
+    }
+}
+
+#[derive(PartialEq, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Quit {
+    /// The whole app.
+    All,
+    /// Only this process: the app stays in the menu bar.
+    Window,
+    Nothing,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn on_quit(user: bool, open: bool, closed: Option<Duration>) -> Quit {
+    match (user, open) {
+        (true, _) => Quit::All,
+        (false, false) => Quit::Window,
+        // Meant for the window before this one: opened again meanwhile.
+        (false, true) if closed.is_some_and(|c| c < Duration::from_secs(10)) => Quit::Nothing,
+        (false, true) => Quit::All,
     }
 }
 
@@ -490,6 +529,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         left: Default::default(),
         menu_left: Default::default(),
         held: Default::default(),
+        closed: Default::default(),
         me: me.clone(),
     });
     *pipe.shell.borrow_mut() = Rc::downgrade(&shell);
@@ -516,8 +556,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let pipe = pipe.clone();
         let _ = slint::spawn_local(async move {
-            let again = pipe.clone();
-            crate::dock::listen(move || again.event("open-app", json!({})), move || pipe.event("quit", json!({})));
+            let quit = move |who| {
+                if let Some(s) = SHELL.with_borrow(Weak::upgrade) {
+                    s.asked_to_quit(who == crate::dock::Who::User);
+                }
+            };
+            crate::dock::listen(move || pipe.event("open-app", json!({})), quit);
         });
     }
     shell.rest();
@@ -526,4 +570,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
 thread_local! {
     static SHELL: RefCell<Weak<Shell>> = const { RefCell::new(Weak::new()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_app_cannot_quit_the_app_for_closing_its_window() {
+        let ago = |s| Some(Duration::from_secs(s));
+        assert_eq!(on_quit(true, true, None), Quit::All);
+        assert_eq!(on_quit(true, false, ago(2)), Quit::All, "Command+Q with the window closed");
+        assert_eq!(on_quit(false, false, ago(2)), Quit::Window, "DockDoor, right after closing");
+        assert_eq!(on_quit(false, true, ago(2)), Quit::Nothing, "the same, opened again meanwhile");
+        assert_eq!(on_quit(false, true, None), Quit::All);
+    }
 }

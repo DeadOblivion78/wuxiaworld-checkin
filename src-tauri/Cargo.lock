@@ -8257,7 +8257,7 @@ dependencies = [
 
 [[package]]
 name = "wuxiaworld-checkin"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "checkin-ui",
  "getrandom 0.3.4",
