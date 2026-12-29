@@ -10,6 +10,8 @@ mod forecast;
 mod idle;
 mod log;
 mod model;
+#[cfg(target_os = "macos")]
+mod dock;
 pub mod pace;
 mod paint;
 mod place;

@@ -216,7 +216,7 @@ in every Wuxiaworld page it opens (`src-tauri/src/page.js` and
 | Notifications | on (problems, and once a day when the missions are done) |
 | Show the reader window while it runs | off (it runs off-screen) |
 | Fill gaps first (oldest locked chapter) | on. See [Fill the gaps](#fill-the-gaps); each novel can be switched off on its own |
-| Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
+| Sign back in automatically | off; if you turn it on, the login is saved in the Windows Credential Manager / macOS Keychain only. On a Mac the app uses Apple's `security` tool for it, so macOS doesn't ask for your password after each update; other programs you run could read it that way too. Accounts with an authenticator app get a "sign in" prompt instead, since the code can't be saved |
 
 **Sign out** clears the app's browser storage and any saved login.
 

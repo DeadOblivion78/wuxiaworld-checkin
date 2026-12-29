@@ -1052,6 +1052,13 @@ fn main() {
         .expect("error while building the app");
 
     app.run(|_app, event| {
+        // Opened again while it runs. Clicks on the Dock icon go to the window's
+        // own process (native/src/dock.rs).
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            apply_activation_policy(_app);
+            ui::show(_app, None);
+        }
         if let RunEvent::Exit = event {
             ui::stop();
         }

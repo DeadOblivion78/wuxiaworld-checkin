@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The app lives in the menu bar. Its window is a process of its own, which
+       asks for the Dock icon itself; without this, opening the app again while
+       it runs puts a second icon there. -->
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

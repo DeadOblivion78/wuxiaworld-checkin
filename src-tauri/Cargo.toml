@@ -3,7 +3,7 @@ members = ["../native"]
 
 [package]
 name = "wuxiaworld-checkin"
-version = "0.3.12"
+version = "0.3.13"
 description = "Lightweight tray app that does the daily Wuxiaworld check-in and reading missions"
 edition = "2021"
 publish = false
@@ -37,8 +37,9 @@ keyring = { version = "3" }
 webview2-com = "0.39"
 windows-core = "0.62"
 
-# Slint's renderer with two changes for speed: see native/vendor/README.md.
+# Changed for speed: see native/vendor/README.md.
 [patch.crates-io]
+softbuffer = { path = "../native/vendor/softbuffer" }
 i-slint-renderer-software = { path = "../native/vendor/i-slint-renderer-software" }
 
 [profile.release]

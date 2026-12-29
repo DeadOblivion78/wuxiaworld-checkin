@@ -1,5 +1,8 @@
 //! How far a notch of the mouse wheel scrolls, and whether things may move.
 
+use slint::winit_030::winit::event::MouseScrollDelta;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// What Slint makes of one notch.
 const SLINT: f32 = 60.0;
 
@@ -54,8 +57,18 @@ pub fn mouse() -> Mouse {
 
 #[cfg(not(windows))]
 pub fn mouse() -> Mouse {
-    // A Mac's own events already glide.
-    Mouse { glide: cfg!(not(target_os = "macos")), ..Mouse::default() }
+    // On a Mac a trackpad's own events already glide, momentum and all. Those
+    // of a mouse with a wheel come in notches, as on Windows.
+    let glide = cfg!(not(target_os = "macos")) || NOTCHES.load(Ordering::Relaxed) && motion();
+    Mouse { glide, ..Mouse::default() }
+}
+
+/// The last turn came from a wheel with notches, not from a trackpad.
+static NOTCHES: AtomicBool = AtomicBool::new(false);
+
+/// The wheel or trackpad was used. Called before the lists hear of it.
+pub fn turned(by: &MouseScrollDelta) {
+    NOTCHES.store(matches!(by, MouseScrollDelta::LineDelta(..)), Ordering::Relaxed);
 }
 
 /// Whether the user lets apps animate: "Animation effects" on Windows,
