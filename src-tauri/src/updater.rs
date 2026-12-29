@@ -244,6 +244,9 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// How long an update waits for the user to be done with the window.
+const LONGEST_WAIT: Duration = Duration::from_secs(30 * 60);
+
 /// Background loop: shortly after start, then every 6 hours.
 pub async fn run_loop(app: AppHandle) {
     // Check first, before any run starts: a fixed version can replace one
@@ -255,8 +258,16 @@ pub async fn run_loop(app: AppHandle) {
                 let manual = app.state::<AppState>().data.lock().unwrap().settings.manual_updates;
                 if manual {
                     state::log(&app, "info", format!("Update v{v} is available"));
-                } else if let Err(e) = install(&app).await {
-                    state::log(&app, "warn", format!("Update v{v} didn't install: {e}"));
+                } else {
+                    // It ends the app for a moment. Right after the user closed
+                    // the window that looks as if closing it quit the app.
+                    let start = std::time::Instant::now();
+                    while crate::ui::busy() && start.elapsed() < LONGEST_WAIT {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    if let Err(e) = install(&app).await {
+                        state::log(&app, "warn", format!("Update v{v} didn't install: {e}"));
+                    }
                 }
             }
             Ok(None) => {}

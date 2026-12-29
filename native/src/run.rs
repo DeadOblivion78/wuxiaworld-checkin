@@ -425,15 +425,14 @@ impl Shell {
         }
         let pipe = self.pipe.clone();
         self.idle.start(TimerMode::SingleShot, idle(), move || {
-            // Without this the app takes it for Command+Q (ended() in ui.rs).
             pipe.event("resting", json!({}));
             let _ = slint::quit_event_loop();
         });
     }
 }
 
-/// Command+W, as in every Mac app. Command+Q comes with the Mac's own menu: it
-/// ends this process, and the app then quits too.
+/// Command+W, as in every Mac app. Command+Q comes with the Mac's own menu and
+/// quits the whole app (dock.rs).
 fn closes(key: &Key, held: ModifiersState) -> bool {
     cfg!(target_os = "macos") && held == ModifiersState::SUPER && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("w"))
 }
@@ -516,7 +515,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     {
         let pipe = pipe.clone();
-        let _ = slint::spawn_local(async move { crate::dock::on_reopen(move || pipe.event("open-app", json!({}))) });
+        let _ = slint::spawn_local(async move {
+            let again = pipe.clone();
+            crate::dock::listen(move || again.event("open-app", json!({})), move || pipe.event("quit", json!({})));
+        });
     }
     shell.rest();
     slint::run_event_loop_until_quit()

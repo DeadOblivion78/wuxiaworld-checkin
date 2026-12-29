@@ -70,14 +70,15 @@ for (let i = 0; i < 20 && running(exe); i++) await wait(500);
 // Command+W closes the window and leaves the app in the menu bar; Command+Q
 // ends all of it, the menu bar icon too.
 state.settings.appMode = 'window';
+state.settings.paused = true;
 writeFileSync(join(data, 'state.json'), JSON.stringify(state));
-const windows = () => Number(run('osascript', '-e', `tell application "System Events"
-  set n to 0
-  repeat with p in (every process whose bundle identifier is "com.deadoblivion78.wuxiaworld-checkin")
-    set n to n + (count windows of p)
-  end repeat
-  return n
-end tell`));
+const ps = () => run('ps', 'axo', 'pid,args').split('\n').filter((l) => l.includes(exe)).map((l) => ({ pid: l.trim().split(' ')[0], args: l.trim() }));
+const pid = (ui) => ps().find((p) => p.args.endsWith('--ui') === ui)?.pid;
+// Only the window process: the app itself has hidden ones for the site.
+const windows = () => {
+  const id = pid(true);
+  return id ? Number(run('osascript', '-e', `tell application "System Events" to count windows of (first process whose unix id is ${id})`)) : 0;
+};
 const press = (key) => run('osascript', '-e', `tell application "System Events" to keystroke "${key}" using command down`);
 const until = async (what, test) => {
   for (let i = 0; i < 40; i++) { if (test()) return; await wait(500); }
@@ -95,7 +96,10 @@ assert.ok(running(exe) >= 2, 'Command+W leaves the app running');
 console.log('ok   Command+W closes the window, and the app stays');
 // Then it opens again, from Applications and with its icon in the Dock.
 const dock = (what) => run('osascript', '-e', `tell application "System Events" to tell process "Dock" to ${what}`).trim();
-const icons = () => dock('get name of every UI element of list 1').split(', ').filter((n) => n === NAME).length;
+// macOS 26 on GitHub's Macs doesn't show the Dock's icons to others.
+let seen = true;
+try { dock('get name of every UI element of list 1'); } catch { seen = false; console.log("     the Dock's icons can't be read here: sending what a click on one sends"); }
+const icons = () => !seen ? 1 : dock('get name of every UI element of list 1').split(', ').filter((n) => n === NAME).length;
 const front = () => run('osascript', '-e', 'tell application "System Events" to get {bundle identifier, count menu bars} of (first process whose frontmost is true)').trim();
 const ours = 'com.deadoblivion78.wuxiaworld-checkin, 1';
 run('open', app);
@@ -106,7 +110,8 @@ await until('the app to be in front with its menus', () => front() === ours);
 press('w');
 await until('Command+W to close it again', () => windows() === 0);
 await wait(1000);
-dock(`click UI element "${NAME}" of list 1`);
+const clickDock = () => (seen ? dock(`click UI element "${NAME}" of list 1`) : run('osascript', '-e', `tell application "${app}"`, '-e', 'reopen', '-e', 'activate', '-e', 'end tell'));
+clickDock();
 await until('the Dock icon to open the window', () => windows() === 1);
 await until('the app to be in front again', () => front() === ours);
 await wait(5000);
@@ -114,6 +119,39 @@ assert.equal(icons(), 1, 'still one icon in the Dock');
 assert.ok(running(exe) >= 2);
 run('screencapture', '-x', join(tmp, 'again.png')); show(join(tmp, 'again.png'), 'opened-again');
 console.log('ok   opening the app again and its Dock icon bring the window back');
+// However often and whichever way it's closed and opened, the app stays.
+const js = (s) => run('osascript', '-l', 'JavaScript', '-e', `ObjC.import('CoreGraphics'); ObjC.import('AppKit'); ${s}`).trim();
+const click = (x, y) => js(`const p = $.CGPointMake(${x}, ${y}); for (const [t, w] of [[5, 0.3], [1, 0.08], [2, 0.05]]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, p, 0)); delay(w); }`);
+const of = (id, what) => run('osascript', '-e', `tell application "System Events" to tell (first process whose unix id is ${id}) to ${what}`).trim().split(', ').map(Number);
+const main = pid(false);
+const closing = {
+  red: () => { const [x, y] = of(pid(true), 'get position of window 1'); click(x + 20, y + 15); },
+  'Command+W': () => press('w'),
+};
+const opening = {
+  Applications: () => run('open', app),
+  Dock: clickDock,
+  // Its icon is in the last menu bar: the first can be the app's own menus.
+  'menu bar': () => {
+    const [x, y, w, h] = of(main, 'get {position, size} of menu bar item 1 of menu bar (count of menu bars)');
+    console.log(`     the menu bar icon is at ${x}, ${y}`);
+    click(x + w / 2, y + h / 2);
+  },
+};
+for (const [close, open] of [['red', 'Applications'], ['red', 'Dock'], ['red', 'menu bar'], ['Command+W', 'Applications'], ['red', 'Dock'], ['Command+W', 'menu bar'], ['red', 'Applications'], ['red', 'Applications']]) {
+  closing[close]();
+  await until(`${close} to close the window`, () => windows() === 0);
+  // The user goes on with something else.
+  js(`$.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.finder').objectAtIndex(0).activateWithOptions(3)`);
+  await wait(2000);
+  assert.equal(pid(false), main, `${close} leaves the app running`);
+  opening[open]();
+  await until(`${open} to open the window`, () => windows() === 1);
+  await until('the app to be in front', () => front() === ours);
+  await wait(1000);
+}
+console.log('ok   the app stays however the window is closed and opened');
+
 press('q');
 await until('Command+Q to quit the app', () => !running(exe));
 await wait(5000);
