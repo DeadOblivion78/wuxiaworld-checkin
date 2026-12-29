@@ -23,9 +23,10 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# To ask whether "Reduce motion" is on, and to hear clicks on the Dock icon.
+# To ask whether "Reduce motion" is on, and to hear clicks on the Dock icon and Quit.
 # Slint already brings the same versions.
 objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 
 [build-dependencies]

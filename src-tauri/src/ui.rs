@@ -40,6 +40,8 @@ static PROC: Mutex<Option<Proc>> = Mutex::new(None);
 /// The main window is open / in front.
 static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
 static MAIN_FOCUSED: AtomicBool = AtomicBool::new(false);
+/// When it was last closed.
+static MAIN_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
 /// The app is quitting: don't start it again.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 /// A window asked for that hasn't opened yet, in case the process was just
@@ -168,8 +170,10 @@ fn ended(app: &AppHandle, pid: u32) {
     MAIN_FOCUSED.store(false, Ordering::SeqCst);
     let wanted = WANTED.lock().unwrap().take();
     let failed = how.is_none_or(|s| !s.success());
-    if quit_there(cfg!(target_os = "macos"), failed, RESTING.load(Ordering::SeqCst)) {
-        return app.exit(0);
+    // Never a reason to quit the app: only the user's own Quit is ("quit" in
+    // heard()).
+    if !failed && !RESTING.load(Ordering::SeqCst) && !STOPPED.load(Ordering::SeqCst) {
+        state::log(app, "info", "The window's process was ended from outside; the app keeps running");
     }
     if failed {
         let code = how.and_then(|s| s.code()).map_or("no exit code".into(), |c| format!("code 0x{:08X}", c as u32));
@@ -187,12 +191,6 @@ fn ended(app: &AppHandle, pid: u32) {
 }
 
 /// On a Mac the windows' process has the app's Dock icon and menu, so
-/// Command+Q and every other Quit there end only that process: orderly, but
-/// without a word. The user means the whole app.
-fn quit_there(mac: bool, failed: bool, resting: bool) -> bool {
-    mac && !failed && !resting
-}
-
 /// Notes a recovery; false after 4 within a minute, so something that fails
 /// over and over isn't started forever.
 pub fn may_recover(past: &mut Vec<i64>, now: i64) -> bool {
@@ -228,6 +226,7 @@ fn heard(app: &AppHandle, v: Value) {
             }
         }
         "closed" if main => {
+            *MAIN_CLOSED.lock().unwrap() = Some(Instant::now());
             MAIN_OPEN.store(false, Ordering::SeqCst);
             MAIN_FOCUSED.store(false, Ordering::SeqCst);
         }
@@ -241,6 +240,8 @@ fn heard(app: &AppHandle, v: Value) {
                 crate::clear_reset_badge(app);
             }
         }
+        // Command+Q and every other Quit on a Mac: the user means the whole app.
+        "quit" => app.exit(0),
         "resting" => RESTING.store(true, Ordering::SeqCst),
         "seen" => crate::clear_reset_badge(app),
         "open-app" => show(app, None),
@@ -391,6 +392,15 @@ pub fn in_use() -> bool {
     MAIN_OPEN.load(Ordering::SeqCst) && MAIN_FOCUSED.load(Ordering::SeqCst)
 }
 
+/// Whether the user is at the main window, or was a moment ago.
+pub fn busy() -> bool {
+    MAIN_OPEN.load(Ordering::SeqCst) || recent(*MAIN_CLOSED.lock().unwrap(), Instant::now())
+}
+
+fn recent(closed: Option<Instant>, now: Instant) -> bool {
+    closed.is_some_and(|c| now.saturating_duration_since(c) < Duration::from_secs(120))
+}
+
 /// The app is quitting: end the window process too, and wait until it's gone,
 /// so an update can replace the exe it runs from.
 pub fn stop() {
@@ -416,11 +426,11 @@ mod tests {
     }
 
     #[test]
-    fn quitting_the_windows_on_a_mac_quits_the_app() {
-        assert!(quit_there(true, false, false));
-        assert!(!quit_there(true, false, true), "closed for a while: it ends by itself");
-        assert!(!quit_there(true, true, false), "a crash brings the window back");
-        assert!(!quit_there(false, false, false));
+    fn a_window_just_closed_may_be_opened_again() {
+        let t = Instant::now();
+        assert!(!recent(None, t));
+        assert!(recent(Some(t), t + Duration::from_secs(60)));
+        assert!(!recent(Some(t), t + Duration::from_secs(121)));
     }
 
     #[test]
