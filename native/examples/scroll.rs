@@ -8,6 +8,7 @@
 //! `idle` and `away`: the deck between runs, with the window in focus and not.
 //! `locked`: the grid with all its chapters in chains. `unlock`: those being
 //! unlocked with keys.
+//! On a Mac `pad` after the kind scrolls as a trackpad does.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
 use checkin_ui::show::{Show, Step};
@@ -94,12 +95,56 @@ fn point(x: i32, y: i32) {
     unsafe { SetCursorPos(x, y) };
 }
 
-#[cfg(not(windows))]
+/// Real scrolling on a Mac. A pointer in points, a delta in notches or, as a
+/// trackpad sends it, in pixels.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Point(f64, f64);
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGWarpMouseCursorPosition(to: Point) -> i32;
+        fn CGEventCreateScrollWheelEvent2(source: *const c_void, unit: u32, count: u32, y: i32, x: i32, z: i32) -> *mut c_void;
+        fn CGEventPost(tap: u32, event: *mut c_void);
+        fn CFRelease(what: *mut c_void);
+    }
+    pub fn point(x: i32, y: i32) {
+        // SAFETY: plain numbers only.
+        unsafe { CGWarpMouseCursorPosition(Point(x as f64, y as f64)) };
+    }
+    pub fn scroll(delta: i32, pixels: bool) {
+        // SAFETY: the event is ours until released.
+        unsafe {
+            let e = CGEventCreateScrollWheelEvent2(std::ptr::null(), !pixels as u32, 1, delta, 0, 0);
+            if !e.is_null() {
+                CGEventPost(0, e);
+                CFRelease(e);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn point(x: i32, y: i32) {
+    mac::point(x, y);
+}
+
+/// With "pad", as a trackpad does it.
+#[cfg(target_os = "macos")]
+fn wheel(x: i32, y: i32, down: bool) {
+    mac::point(x, y);
+    let pad = std::env::args().any(|a| a == "pad");
+    let by = if pad { 9 } else { 1 };
+    mac::scroll(if down { -by } else { by }, pad);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn point(x: i32, y: i32) {
     let _ = std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string()]).spawn();
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn wheel(x: i32, y: i32, down: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     // winit on X11 takes both the press and the release for a notch, so each
@@ -297,8 +342,9 @@ fn main() {
         }
         // A notch every 60 ms, down and back up. The sample's grid is short: turn
         // before its end, where there's nothing to draw.
-        let run = if grid { 5 } else { 20 };
-        turn.start(TimerMode::Repeated, Duration::from_millis(60), move || {
+        let pad = std::env::args().any(|a| a == "pad");
+        let run = if grid { 5 } else if pad { 150 } else { 20 };
+        turn.start(TimerMode::Repeated, Duration::from_millis(if pad { 8 } else { 60 }), move || {
             let i = n.replace(n.get() + 1);
             let at = ui2.win.window().position();
             wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, i / run % 2 == 0);

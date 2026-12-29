@@ -107,6 +107,12 @@ impl Pace {
     /// Goes first for every event of the window. `PreventDefault` puts a
     /// drawing off until the refresh.
     pub fn event(&self, e: &WindowEvent) -> EventResult {
+        if let WindowEvent::MouseWheel { delta, .. } = e {
+            crate::wheel::turned(delta);
+            if cfg!(target_os = "macos") {
+                self.moved.set(Some(Instant::now()));
+            }
+        }
         // On a Mac, Slint already goes by the screen's own clock.
         if cfg!(target_os = "macos") || !matches!(e, WindowEvent::RedrawRequested) {
             return EventResult::Propagate;
@@ -141,7 +147,8 @@ impl Pace {
 
     /// Something is moving, so nothing slow should be done now.
     pub fn moving(&self) -> bool {
-        self.moved.get().is_some_and(|t| t.elapsed() < STILL)
+        // On a Mac nothing here follows the refreshes, so it asks.
+        self.moved.get().is_some_and(|t| t.elapsed() < STILL) || cfg!(target_os = "macos") && self.steps()
     }
 
     /// Asks for the next refresh, once.

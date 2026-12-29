@@ -464,7 +464,17 @@ fn skip_taskbar(w: &winit::window::Window) {
 
 /// Runs the windows until the app closes our stdin or they've been idle.
 pub fn run() -> Result<(), slint::PlatformError> {
-    slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
+    let backend = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into());
+    // The Dock icon and the menus are this process's. The app's Info.plist asks
+    // for neither, for the process in the menu bar.
+    #[cfg(target_os = "macos")]
+    let backend = {
+        use slint::winit_030::winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        let mut events = slint::winit_030::winit::event_loop::EventLoop::with_user_event();
+        events.with_activation_policy(ActivationPolicy::Regular);
+        backend.with_winit_event_loop_builder(events)
+    };
+    backend.select()?;
     let pipe = Rc::new(Pipe::default());
     let shell = Rc::new_cyclic(|me| Shell {
         pipe: pipe.clone(),
@@ -503,6 +513,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
         let _ = slint::invoke_from_event_loop(|| drop(slint::quit_event_loop()));
     });
+    #[cfg(target_os = "macos")]
+    {
+        let pipe = pipe.clone();
+        let _ = slint::spawn_local(async move { crate::dock::on_reopen(move || pipe.event("open-app", json!({}))) });
+    }
     shell.rest();
     slint::run_event_loop_until_quit()
 }
