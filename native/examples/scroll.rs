@@ -9,6 +9,9 @@
 //! `locked`: the grid with all its chapters in chains. `unlock`: those being
 //! unlocked with keys.
 //! On a Mac `pad` after the kind scrolls as a trackpad does.
+//! `inside`: the wheel is turned inside the app, which needs no permission.
+//! On a Mac `watch` also prints what rate the screen gives, and `ask` asks it
+//! for its fastest.
 //! With WW_UI_HZ=200 it goes as if the monitor ran at 200 Hz.
 
 use checkin_ui::show::{Show, Step};
@@ -153,6 +156,107 @@ fn wheel(x: i32, y: i32, down: bool) {
     let half = if HELD[down as usize].fetch_xor(true, Ordering::Relaxed) { "mouseup" } else { "mousedown" };
     let (x, y) = (x.to_string(), y.to_string());
     let _ = std::process::Command::new("xdotool").args(["mousemove", &x, &y, half, if down { "5" } else { "4" }]).spawn();
+}
+
+/// What the screen gives to a clock of its own, next to the app's.
+#[cfg(target_os = "macos")]
+mod link {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+    use objc2_foundation::{ns_string, NSObject, NSRunLoop, NSRunLoopCommonModes};
+    use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TICKS: RefCell<Vec<(f64, f64, f64)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        struct Tick;
+        impl Tick {
+            #[unsafe(method(tick:))]
+            fn tick(&self, l: &CADisplayLink) {
+                TICKS.with_borrow_mut(|t| t.push((l.timestamp(), l.targetTimestamp(), l.duration())));
+            }
+        }
+    );
+
+    pub fn start(ask: bool) {
+        let mtm = MainThreadMarker::new().unwrap();
+        // SAFETY: plain AppKit calls on the main thread.
+        unsafe {
+            let screen: Option<Retained<NSObject>> = msg_send![objc2::class!(NSScreen), mainScreen];
+            let Some(screen) = screen else { return println!("SCREEN none") };
+            let most: isize = msg_send![&screen, maximumFramesPerSecond];
+            let least: f64 = msg_send![&screen, minimumRefreshInterval];
+            let longest: f64 = msg_send![&screen, maximumRefreshInterval];
+            let scale: f64 = msg_send![&screen, backingScaleFactor];
+            let name: Retained<NSObject> = msg_send![&screen, localizedName];
+            let info: Retained<NSObject> = msg_send![objc2::class!(NSProcessInfo), processInfo];
+            let low: bool = msg_send![&info, isLowPowerModeEnabled];
+            println!("SCREEN {name:?}: up to {most} Hz, a refresh takes {:.2} to {:.2} ms, scale {scale}, low power {}", least * 1000.0, longest * 1000.0, low);
+            let to: Retained<Tick> = msg_send![Tick::alloc(mtm), init];
+            let l: Retained<CADisplayLink> = msg_send![&screen, displayLinkWithTarget: &*to, selector: sel!(tick:)];
+            if ask {
+                l.setPreferredFrameRateRange(CAFrameRateRange::new(most as f32, most as f32, most as f32));
+            }
+            let loops: Retained<NSRunLoop> = NSRunLoop::mainRunLoop();
+            l.addToRunLoop_forMode(&loops, NSRunLoopCommonModes);
+            std::mem::forget((l, to));
+            let _: Option<Retained<AnyObject>> = msg_send![&info, beginActivityWithOptions: 0x00ff_ffffu64, reason: ns_string!("measuring")];
+        }
+    }
+
+    pub fn report() {
+        TICKS.with_borrow(|t| {
+            if t.len() < 100 {
+                return;
+            }
+            let t = &t[t.len() / 4..];
+            let mean = |f: &dyn Fn(&(f64, f64, f64)) -> f64| t.iter().map(f).sum::<f64>() / t.len() as f64 * 1000.0;
+            let rate = (t.len() - 1) as f64 / (t[t.len() - 1].0 - t[0].0);
+            println!("LINK {rate:.1} ticks a second; the next picture due after {:.2} ms, the fastest is {:.2} ms", mean(&|t| t.1 - t.0), mean(&|t| t.2));
+        });
+    }
+}
+
+/// Processor time used so far, in ms.
+#[cfg(unix)]
+fn used() -> f64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Usage([i64; 18]);
+    extern "C" {
+        fn getrusage(who: i32, to: *mut Usage) -> i32;
+    }
+    let mut u = Usage::default();
+    // SAFETY: the struct is as big as the system's.
+    unsafe { getrusage(0, &mut u) };
+    let part = |i: usize| u.0[i] as f64 * 1000.0 + (u.0[i + 1] as u32) as f64 / 1000.0;
+    part(0) + part(2)
+}
+#[cfg(not(unix))]
+fn used() -> f64 {
+    0.0
+}
+
+/// Turns the wheel without the system.
+fn turn_inside(ui: &Ui, w: f32, h: f32, by: f32) {
+    use slint::platform::WindowEvent;
+    use slint::winit_030::winit::event::{DeviceId, MouseScrollDelta, TouchPhase};
+    let win = ui.win.window();
+    let pad = by.abs() < 20.0;
+    let delta = if pad { MouseScrollDelta::PixelDelta((0.0, by as f64).into()) } else { MouseScrollDelta::LineDelta(0.0, by / 60.0) };
+    let _ = ui.pace.event(&WinitEvent::MouseWheel { device_id: DeviceId::dummy(), delta, phase: TouchPhase::Moved });
+    let s = win.scale_factor();
+    // The window may be smaller than it was asked to be.
+    let (w, h) = (w.min(win.size().width as f32), h.min(win.size().height as f32));
+    let position = slint::LogicalPosition::new(w * 0.3 / s, h * 0.6 / s);
+    let _ = win.dispatch_event_with_result(WindowEvent::PointerMoved { position });
+    let _ = win.dispatch_event_with_result(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: by });
 }
 
 /// Cover pictures in the size the site has them.
@@ -346,26 +450,58 @@ fn main() {
         let run = if grid { 5 } else if pad { 150 } else { 20 };
         turn.start(TimerMode::Repeated, Duration::from_millis(if pad { 8 } else { 60 }), move || {
             let i = n.replace(n.get() + 1);
+            let down = i / run % 2 == 0;
+            if std::env::args().any(|a| a == "inside") {
+                return turn_inside(&ui2, w, h, if pad { 9.0 } else { 60.0 } * if down { -1.0 } else { 1.0 });
+            }
             let at = ui2.win.window().position();
-            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, i / run % 2 == 0);
+            wheel(at.x + (w * 0.3) as i32, at.y + (h * 0.6) as i32, down);
         });
         std::mem::forget(turn);
     });
     let start = Instant::now();
+    #[cfg(target_os = "macos")]
+    {
+        *softbuffer::FRAMES.lock().unwrap() = Some(vec![]);
+        if args.iter().any(|a| a == "watch" || a == "ask") {
+            let ask = args.iter().any(|a| a == "ask");
+            Timer::single_shot(Duration::from_millis(1000), move || link::start(ask));
+        }
+    }
+    let busy = Rc::new(Cell::new(0.0));
+    let to = busy.clone();
+    Timer::single_shot(Duration::from_millis(1700), move || to.set(used()));
     Timer::single_shot(Duration::from_millis(6500), || slint::quit_event_loop().unwrap());
     slint::run_event_loop().unwrap();
 
+    let busy = used() - busy.get();
+    let size = ui.win.window().size();
+    // On a Mac frames are drawn without an event, so they are counted where
+    // they are handed to the screen.
+    #[cfg(target_os = "macos")]
+    {
+        link::report();
+        let made = softbuffer::FRAMES.lock().unwrap().take().unwrap();
+        *frames.borrow_mut() = made.iter().map(|f| f.0).collect();
+        let mut handing: Vec<f64> = made.iter().map(|f| f.2.duration_since(f.1).as_secs_f64() * 1000.0).collect();
+        handing.sort_by(f64::total_cmp);
+        println!("HANDING to the screen: middle {:.1} ms, slowest 5% {:.1} ms", handing[handing.len() / 2], handing[handing.len() * 95 / 100]);
+        DRAWN.set(made.iter().map(|f| f.2.duration_since(f.0).as_secs_f64() * 1000.0).collect());
+    }
     let frames = frames.borrow();
     let mut gaps: Vec<f64> = frames
         .windows(2)
         .filter(|f| f[0].duration_since(start) > Duration::from_millis(1700))
         .map(|f| f[1].duration_since(f[0]).as_secs_f64() * 1000.0)
         .collect();
+    if gaps.is_empty() {
+        return println!("SCROLL nothing moved");
+    }
     gaps.sort_by(f64::total_cmp);
     let at = |q: f64| gaps[((gaps.len() - 1) as f64 * q) as usize];
     let mut drawn = DRAWN.take();
     drawn.sort_by(f64::total_cmp);
-    println!("{} frames, {:.0} ms of drawing in 4.8 s", gaps.len() + 1, drawn.iter().sum::<f64>());
+    println!("{} frames, {:.0} ms of drawing in 4.8 s; processor {:.0} ms, {:.2} ms per frame; the window is really {}x{}", gaps.len() + 1, drawn.iter().sum::<f64>(), busy, busy / (gaps.len() + 1) as f64, size.width, size.height);
     let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
     println!("SCROLL {} {w}x{h}, {novels} novels: {:.0} frames a second; between frames: middle {:.1} ms, slowest 5% {:.1} ms, worst {:.1} ms; drawing: middle {:.1} ms, slowest 5% {:.1} ms; refresh by {}", kind, 1000.0 / mean, at(0.5), at(0.95), at(1.0), drawn[drawn.len() / 2], drawn[drawn.len() * 95 / 100], if checkin_ui::pace::BY_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { "the monitor" } else { "the clock" });
 }

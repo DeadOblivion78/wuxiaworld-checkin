@@ -123,7 +123,8 @@ async function main() {
 
   try {
     await one.start(); await two.start();
-    assert.equal(one.snap.sync.available, true);
+    // The first state may be sent before syncing has started.
+    await until('syncing to be offered', () => one.snap.sync.available);
     await wait(1500);
     assert.deepEqual(box.log, [], 'nothing goes to Dropbox before the user connects it');
 

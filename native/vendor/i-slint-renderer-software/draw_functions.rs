@@ -1577,12 +1577,7 @@ fn copy_rgb<T: TargetPixel>(line: &mut [T], src: &[u8]) -> usize {
     }
 
     // Only for pixels laid out that way, which the compiler works out while building.
-    if size_of::<T>() != 4 || !std::is_x86_feature_detected!("ssse3") {
-        return 0;
-    }
-    let probe = T::from_rgb(1, 2, 3);
-    // SAFETY: T is 4 bytes, checked above.
-    if unsafe { core::mem::transmute_copy::<T, u32>(&probe) } != 0xff01_0203 {
+    if !is_argb(line) || !std::is_x86_feature_detected!("ssse3") {
         return 0;
     }
     let blocks = (line.len() / 16).min(src.len() / 48);
@@ -1591,9 +1586,58 @@ fn copy_rgb<T: TargetPixel>(line: &mut [T], src: &[u8]) -> usize {
     blocks * 16
 }
 
-#[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+/// The same on Apple's chips and other 64-bit Arm ones.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+fn copy_rgb<T: TargetPixel>(line: &mut [T], src: &[u8]) -> usize {
+    use core::arch::aarch64::*;
+    if !is_argb(line) {
+        return 0;
+    }
+    let blocks = (line.len() / 16).min(src.len() / 48);
+    let (to, from) = (line.as_mut_ptr().cast::<u8>(), src.as_ptr());
+    for i in 0..blocks {
+        // SAFETY: both slices hold that many blocks, and every 64-bit Arm chip
+        // that runs a full system has these instructions.
+        unsafe {
+            let uint8x16x3_t(r, g, b) = vld3q_u8(from.add(i * 48));
+            vst4q_u8(to.add(i * 64), uint8x16x4_t(b, g, r, vdupq_n_u8(0xff)));
+        }
+    }
+    blocks * 16
+}
+
+#[cfg(not(any(all(target_arch = "x86_64", feature = "std"), target_arch = "aarch64")))]
 fn copy_rgb<T: TargetPixel>(_: &mut [T], _: &[u8]) -> usize {
     0
+}
+
+/// Wuxiaworld Check In: the pixels are 0xAARRGGBB numbers.
+#[allow(unsafe_code)]
+#[inline]
+fn is_argb<T: TargetPixel>(_: &[T]) -> bool {
+    size_of::<T>() == 4
+        && align_of::<T>() == 4
+        // SAFETY: T is 4 bytes, checked above.
+        && unsafe { core::mem::transmute_copy::<T, u32>(&T::from_rgb(1, 2, 3)) } == 0xff01_0203
+}
+
+/// Wuxiaworld Check In: lays a see-through color over 0xAARRGGBB pixels, two
+/// channels in one number. The result is that of `blend`, to the last bit, but
+/// the compiler can do many pixels at once.
+fn blend_argb(line: &mut [u32], c: PremultipliedRgbaColor) {
+    const TWO: u32 = 0x00ff_00ff;
+    let rest = 255 - c.alpha as u32;
+    let red_blue = (c.red as u32) << 16 | c.blue as u32;
+    let alpha_green = (c.alpha as u32) << 16 | c.green as u32;
+    // Divides both halves by 255. Right for all that 8 bits times 8 bits give.
+    let by_255 = |x: u32| ((x + 0x0001_0001 + ((x >> 8) & TWO)) >> 8) & TWO;
+    for p in line {
+        let rb = by_255((*p & TWO) * rest) + red_blue;
+        // `blend` rounds the alpha up and the colors down.
+        let ag = by_255(((*p >> 8) & TWO) * rest + (254 << 16)) + alpha_green;
+        *p = (rb & TWO) | (ag & TWO) << 8;
+    }
 }
 
 /// Trait for the pixels in the buffer
@@ -1604,6 +1648,14 @@ pub trait TargetPixel: Sized + Copy {
     fn blend_slice(slice: &mut [Self], color: PremultipliedRgbaColor) {
         if color.alpha == u8::MAX {
             slice.fill(Self::from_rgb(color.red, color.green, color.blue))
+        } else if is_argb(slice) {
+            // Wuxiaworld Check In: see blend_argb.
+            // SAFETY: the pixels are plain 4-byte numbers, as is_argb found.
+            #[allow(unsafe_code)]
+            let line = unsafe {
+                core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<u32>(), slice.len())
+            };
+            blend_argb(line, color);
         } else {
             for x in slice {
                 Self::blend(x, color);
@@ -2337,5 +2389,25 @@ fn copy_rgb_matches_one_by_one() {
             let want = if i < done { Px::from_rgb(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]) } else { Px(0) };
             assert_eq!(*px, want, "pixel {i} of {len}");
         }
+    }
+}
+
+/// Wuxiaworld Check In: the same as `blend`, for all alphas and channel values.
+#[test]
+fn blend_argb_matches_blend() {
+    for alpha in 0..=255u8 {
+        let c = PremultipliedRgbaColor { alpha, red: alpha / 2, green: alpha, blue: 0 };
+        let mut line: alloc::vec::Vec<u32> = (0..=255u8).map(|v| u32::from_be_bytes([v, 255 - v, v, 255])).collect();
+        let want: alloc::vec::Vec<u32> = line
+            .iter()
+            .map(|p| {
+                let [a, r, g, b] = p.to_be_bytes();
+                let mut p = PremultipliedRgbaColor { alpha: a, red: r, green: g, blue: b };
+                p.blend(c);
+                u32::from_be_bytes([p.alpha, p.red, p.green, p.blue])
+            })
+            .collect();
+        blend_argb(&mut line, c);
+        assert_eq!(line, want, "alpha {alpha}");
     }
 }
