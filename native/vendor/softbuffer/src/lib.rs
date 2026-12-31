@@ -22,6 +22,9 @@ use std::sync::Arc;
 
 use error::InitError;
 pub use error::SoftBufferError;
+/// Wuxiaworld Check In: for the scroll benchmark.
+#[cfg(target_os = "macos")]
+pub use backends::cg::FRAMES;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 

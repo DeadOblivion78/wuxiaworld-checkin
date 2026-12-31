@@ -919,10 +919,12 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "softbuffer",
  "tiny-skia 0.12.0",
  "unicode-normalization",
 ]
@@ -2635,8 +2637,6 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-winit"
 version = "1.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d170c0918bd38f3afd3dcced2056f8741b8652867ab2554d58a47ad870eab09"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4152,6 +4152,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -5814,6 +5815,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "redox_syscall 0.5.18",
@@ -8257,7 +8259,7 @@ dependencies = [
 
 [[package]]
 name = "wuxiaworld-checkin"
-version = "0.3.15"
+version = "0.3.16"
 dependencies = [
  "checkin-ui",
  "getrandom 0.3.4",

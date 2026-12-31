@@ -29,5 +29,10 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 
+# Only the scroll benchmark uses these itself.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+softbuffer = { version = "0.4.8", default-features = false }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CADisplayLink", "CAFrameRateRange", "objc2-core-foundation"] }
+
 [build-dependencies]
 slint-build = "1.19"

@@ -5,26 +5,28 @@ use crate::{util, Rect, SoftBufferError};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, Message};
-use objc2_core_foundation::{CFRetained, CGPoint};
-use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGImageComponentInfo, CGImagePixelFormatInfo,
-};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
 use objc2_foundation::{
     ns_string, NSDictionary, NSKeyValueChangeKey, NSKeyValueChangeNewKey,
     NSKeyValueObservingOptions, NSNumber, NSObject, NSObjectNSKeyValueObserverRegistration,
     NSString, NSValue,
+};
+use objc2_io_surface::{
+    kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+    IOSurfaceLockOptions, IOSurfaceRef,
 };
 use objc2_quartz_core::{kCAGravityTopLeft, CALayer, CATransaction};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::mem::{size_of, take};
+use std::mem::take;
 use std::num::NonZeroU32;
 use std::ops::Deref;
-use std::ptr::{self, NonNull};
-use std::sync::{Arc, Mutex};
+use std::ptr;
+use std::sync::Mutex;
+use std::time::Instant;
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -95,21 +97,114 @@ impl Observer {
     }
 }
 
-/// Wuxiaworld Check In: a picture handed to Core Graphics. Its memory goes back
-/// to the pool when Core Graphics is done with it, which can be on any thread.
-struct Sent {
-    data: Vec<u32>,
-    pool: Pool,
+/// Wuxiaworld Check In: for the scroll benchmark, when each frame was begun,
+/// drawn and handed over. Nothing is kept unless it asks.
+pub static FRAMES: Mutex<Option<Vec<(Instant, Instant, Instant)>>> = Mutex::new(None);
+
+/// Wuxiaworld Check In: memory the screen shows directly.
+#[derive(Debug)]
+struct Shown {
+    surface: CFRetained<IOSurfaceRef>,
+    /// What changed since this one was last filled.
+    stale: Vec<Rect>,
 }
-type Pool = Arc<Mutex<Vec<Vec<u32>>>>;
+
+// SAFETY: IOSurfaces may be used from any thread, and are locked for writing.
+unsafe impl Send for Shown {}
+// SAFETY: Same as above.
+unsafe impl Sync for Shown {}
+
+impl Shown {
+    fn new(width: usize, height: usize) -> Option<Self> {
+        let number = |n: usize| CFNumber::new_i64(n as i64);
+        // SAFETY: Apple's own constants.
+        let keys: [&CFString; 4] = unsafe {
+            [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat]
+        };
+        let format = u32::from_be_bytes(*b"BGRA") as usize;
+        let values = [number(width), number(height), number(4), number(format)];
+        let values: [&CFType; 4] = [&values[0], &values[1], &values[2], &values[3]];
+        let how = CFDictionary::from_slices(&keys, &values);
+        // SAFETY: the keys are IOSurface's and the values are of their types.
+        let surface = unsafe { IOSurfaceRef::new(how.as_opaque()) }?;
+        // Its numbers mean what they mean everywhere else. Without this a
+        // screen with more colors, as a MacBook's, shows them stronger.
+        // SAFETY: Apple's own constant, and the value this key is for.
+        unsafe {
+            if let Some(colors) = CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).and_then(|c| c.property_list()) {
+                surface.set_value(kIOSurfaceColorSpace, &colors);
+            }
+        }
+        Some(Self { surface, stale: vec![whole(width, height)] })
+    }
+
+    /// Notes what the next filling has to bring. Many small parts become one.
+    fn changed(&mut self, parts: &[Rect]) {
+        for p in parts {
+            // What scrolls changes the same part each time: copy it once.
+            if !self.stale.iter().any(|s| covers(s, p)) {
+                self.stale.retain(|s| !covers(p, s));
+                self.stale.push(*p);
+            }
+        }
+        if self.stale.len() > 24 {
+            self.stale = util::union_damage(&self.stale).into_iter().collect();
+        }
+    }
+
+    /// Brings it up to `from`, a picture `width` wide. False if it can't be written.
+    fn fill(&mut self, from: &[u32], width: usize, height: usize) -> bool {
+        let how = IOSurfaceLockOptions::empty();
+        // SAFETY: a null seed is allowed.
+        if unsafe { self.surface.lock(how, ptr::null_mut()) } != 0 {
+            return false;
+        }
+        let (base, row) = (self.surface.base_address().cast::<u8>(), self.surface.bytes_per_row());
+        for r in self.stale.drain(..) {
+            let left = (r.x as usize).min(width);
+            let right = (left + r.width.get() as usize).min(width);
+            let top = (r.y as usize).min(height);
+            let bottom = (top + r.height.get() as usize).min(height);
+            for y in top..bottom {
+                let from = &from[y * width + left..y * width + right];
+                // SAFETY: inside the surface, which is locked and as big as the picture.
+                let to = unsafe {
+                    let to = base.as_ptr().add(y * row + left * 4).cast::<u32>();
+                    std::slice::from_raw_parts_mut(to, from.len())
+                };
+                for (to, from) in to.iter_mut().zip(from) {
+                    // Nothing shines through the window.
+                    *to = from | 0xff00_0000;
+                }
+            }
+        }
+        // SAFETY: locked above, the same way.
+        unsafe { self.surface.unlock(how, ptr::null_mut()) };
+        true
+    }
+}
+
+/// All of `b` is in `a`.
+fn covers(a: &Rect, b: &Rect) -> bool {
+    a.x <= b.x
+        && a.y <= b.y
+        && a.x.saturating_add(a.width.get()) >= b.x.saturating_add(b.width.get())
+        && a.y.saturating_add(a.height.get()) >= b.y.saturating_add(b.height.get())
+}
+
+fn whole(width: usize, height: usize) -> Rect {
+    let side = |n: usize| NonZeroU32::new(n as u32).unwrap_or(NonZeroU32::MIN);
+    Rect { x: 0, y: 0, width: side(width), height: side(height) }
+}
 
 #[derive(Debug)]
 pub struct CGImpl<D, W> {
+    /// Wuxiaworld Check In: what the screen shows and what it will show next,
+    /// the one shown longest ago first.
+    shown: Vec<Shown>,
     /// Wuxiaworld Check In: what was drawn last, so only what changed has to
     /// be drawn again. Empty before the first time and after a resize.
     last: Vec<u32>,
-    /// Wuxiaworld Check In: memory for the next pictures.
-    pool: Pool,
     /// Our layer.
     layer: SendCALayer,
     /// The layer that our layer was created from.
@@ -117,7 +212,6 @@ pub struct CGImpl<D, W> {
     /// Can also be retrieved from `layer.superlayer()`.
     root_layer: SendCALayer,
     observer: Retained<Observer>,
-    color_space: CFRetained<CGColorSpace>,
     /// The width of the underlying buffer.
     width: usize,
     /// The height of the underlying buffer.
@@ -239,9 +333,6 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         // resized to something that doesn't fit, see #177.
         layer.setContentsGravity(unsafe { kCAGravityTopLeft });
 
-        // Initialize color space here, to reduce work later on.
-        let color_space = CGColorSpace::new_device_rgb().unwrap();
-
         // Grab initial width and height from the layer (whose properties have just been initialized
         // by the observer using `NSKeyValueObservingOptionInitial`).
         let size = layer.bounds().size;
@@ -250,12 +341,11 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         let height = (size.height * scale_factor) as usize;
 
         Ok(Self {
+            shown: Vec::new(),
             last: Vec::new(),
-            pool: Pool::default(),
             layer: SendCALayer(layer),
             root_layer: SendCALayer(root_layer),
             observer,
-            color_space,
             width,
             height,
             _display: PhantomData,
@@ -272,7 +362,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         let new = (width.get() as usize, height.get() as usize);
         if new != (self.width, self.height) {
             self.last = Vec::new();
-            self.pool.lock().unwrap().clear();
+            self.shown.clear();
         }
         (self.width, self.height) = new;
         Ok(())
@@ -285,6 +375,7 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         Ok(BufferImpl {
             buffer: util::PixelBuffer(if kept { last } else { vec![0; len] }),
             age: kept as u8,
+            begun: Instant::now(),
             imp: self,
         })
     }
@@ -295,6 +386,7 @@ pub struct BufferImpl<'a, D, W> {
     imp: &'a mut CGImpl<D, W>,
     buffer: util::PixelBuffer,
     age: u8,
+    begun: Instant,
 }
 
 impl<D: HasDisplayHandle, W: HasWindowHandle> BufferInterface for BufferImpl<'_, D, W> {
@@ -321,86 +413,52 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> BufferInterface for BufferImpl<'_,
     }
 
     fn present(self) -> Result<(), SoftBufferError> {
-        unsafe extern "C-unwind" fn release(
-            info: *mut c_void,
-            _data: NonNull<c_void>,
-            _size: usize,
-        ) {
-            // SAFETY: This is what `Box::into_raw` gave below, and it's released once.
-            let sent = unsafe { Box::from_raw(info.cast::<Sent>()) };
-            let Sent { data, pool } = *sent;
-            if let Ok(mut pool) = pool.lock() {
-                // Two on their way at most; more would only take up memory.
-                if pool.len() < 2 {
-                    pool.push(data);
-                }
-            };
-        }
-
-        let data_provider = {
-            let len = self.buffer.len() * size_of::<u32>();
-            // Core Graphics needs a picture that doesn't change, so it gets a copy.
-            let spare = self.imp.pool.lock().unwrap().pop();
-            let data = match spare {
-                Some(mut d) if d.len() == self.buffer.len() => {
-                    d.copy_from_slice(&self.buffer);
-                    d
-                }
-                _ => self.buffer.to_vec(),
-            };
-            let sent = Box::into_raw(Box::new(Sent { data, pool: self.imp.pool.clone() }));
-
-            // SAFETY: The data pointer and length are valid until `release`, which frees both.
-            unsafe {
-                let data_ptr = (*sent).data.as_mut_ptr().cast::<c_void>();
-                CGDataProvider::with_data(sent.cast(), data_ptr, len, Some(release)).unwrap()
-            }
-        };
-
-        // `CGBitmapInfo` consists of a combination of `CGImageAlphaInfo`, `CGImageComponentInfo`
-        // `CGImageByteOrderInfo` and `CGImagePixelFormatInfo` (see e.g. `CGBitmapInfoMake`).
-        //
-        // TODO: Use `CGBitmapInfo::new` once the next version of objc2-core-graphics is released.
-        let bitmap_info = CGBitmapInfo(
-            CGImageAlphaInfo::NoneSkipFirst.0
-                | CGImageComponentInfo::Integer.0
-                | CGImageByteOrderInfo::Order32Little.0
-                | CGImagePixelFormatInfo::Packed.0,
-        );
-
-        let image = unsafe {
-            CGImage::new(
-                self.imp.width,
-                self.imp.height,
-                8,
-                32,
-                self.imp.width * 4,
-                Some(&self.imp.color_space),
-                bitmap_info,
-                Some(&data_provider),
-                ptr::null(),
-                false,
-                CGColorRenderingIntent::RenderingIntentDefault,
-            )
-        }
-        .unwrap();
-
-        // The CALayer has a default action associated with a change in the layer contents, causing
-        // a quarter second fade transition to happen every time a new buffer is applied. This can
-        // be avoided by wrapping the operation in a transaction and disabling all actions.
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-
-        // SAFETY: The contents is `CGImage`, which is a valid class for `contents`.
-        unsafe { self.imp.layer.setContents(Some(image.as_ref())) };
-
-        CATransaction::commit();
-        self.imp.last = self.buffer.0;
-        Ok(())
+        let all = whole(self.imp.width, self.imp.height);
+        self.present_with_damage(&[all])
     }
 
-    fn present_with_damage(self, _damage: &[Rect]) -> Result<(), SoftBufferError> {
-        self.present()
+    fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
+        let (begun, drawn) = (self.begun, Instant::now());
+        let done = self.show(damage);
+        if let Some(f) = FRAMES.lock().unwrap().as_mut() {
+            f.push((begun, drawn, Instant::now()));
+        }
+        done
+    }
+}
+
+impl<D: HasDisplayHandle, W: HasWindowHandle> BufferImpl<'_, D, W> {
+    /// Wuxiaworld Check In: gives the screen memory it shows as it is. An image
+    /// would be copied whole here and once more by Core Animation, each time.
+    fn show(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
+        let (width, height) = (self.imp.width, self.imp.height);
+        let all = &mut self.imp.shown;
+        for s in all.iter_mut() {
+            s.changed(damage);
+        }
+        // The last one is on the screen or on its way there. Of the others, one
+        // the screen is done with; two do as long as it keeps up.
+        let others = all.len().saturating_sub(1);
+        let free = all[..others].iter().position(|s| !s.surface.is_in_use());
+        let mut next = match free {
+            Some(i) => all.remove(i),
+            None if all.len() < 4 => Shown::new(width, height)
+                .ok_or(SoftBufferError::PlatformError(Some("no memory for the window".into()), None))?,
+            None => all.remove(0),
+        };
+        if !next.fill(&self.buffer, width, height) {
+            return Err(SoftBufferError::PlatformError(Some("can't write to the window".into()), None));
+        }
+        CATransaction::begin();
+        // Without this every frame would fade in.
+        CATransaction::setDisableActions(true);
+        let surface: &AnyObject = next.surface.as_ref();
+        // SAFETY: an IOSurface is a valid class for `contents`.
+        unsafe { self.imp.layer.setContents(Some(surface)) };
+        CATransaction::commit();
+        self.imp.shown.push(next);
+        self.imp.last = self.buffer.0;
+        Ok(())
     }
 }
 
