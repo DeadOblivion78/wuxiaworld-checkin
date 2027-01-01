@@ -220,7 +220,9 @@ pub fn remove(app: &AppHandle, slug: &str) {
         return;
     }
     let _ = std::fs::remove_file(map_path(app, slug));
-    if let Ok(rd) = std::fs::read_dir(data_dir(app).join("covers")) {
+    let covers = data_dir(app).join("covers");
+    for dir in [covers.join(checkin_ui::covers::SMALL), covers] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
         for e in rd.flatten() {
             if e.file_name().to_string_lossy().starts_with(&format!("{slug}.")) {
                 let _ = std::fs::remove_file(e.path());

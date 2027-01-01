@@ -22,7 +22,7 @@ use winit::keyboard::{Key, ModifiersState};
 
 /// The process stays this long after the last window is hidden, so opening it
 /// again is instant; then its memory is freed.
-const IDLE: Duration = Duration::from_secs(5 * 60);
+const IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Geom {
@@ -476,7 +476,7 @@ fn closes(key: &Key, held: ModifiersState) -> bool {
     cfg!(target_os = "macos") && held == ModifiersState::SUPER && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("w"))
 }
 
-/// Tests can't wait five minutes.
+/// Tests can't wait a minute.
 fn idle() -> Duration {
     let ms = cfg!(debug_assertions).then(|| std::env::var("WW_UI_IDLE_MS").ok()?.parse().ok()).flatten();
     ms.map_or(IDLE, Duration::from_millis)

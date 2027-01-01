@@ -261,7 +261,7 @@ One-time setup:
 - When idle it's just a tray icon and a timer: no web pages are loaded. On
   Linux the idle process uses about 20 MB of private memory and ~0% CPU.
 - The app's windows run in a second process of the same exe (`native/`), which
-  starts when you open one and ends 5 minutes after you close it, so their
+  starts when you open one and ends a minute after you close it, so their
   memory is given back. If it fails, check-ins carry on.
 - During a scan or run, the big window's header shows it as an animation
   (`native/src/show.rs`), drawn on the monitor's own refresh and only while

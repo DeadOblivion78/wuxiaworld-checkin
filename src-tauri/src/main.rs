@@ -947,6 +947,27 @@ pub async fn dispatch(app: &AppHandle, cmd: &str, args: serde_json::Value) -> Re
     }
 }
 
+/// The window library (winit) can blur what's behind a window, with two calls
+/// Apple doesn't document. This app never asks for it. With these here macOS's
+/// own aren't looked for, so the app still starts if Apple removes them.
+#[cfg(target_os = "macos")]
+mod no_blur {
+    use std::ffi::c_void;
+
+    #[no_mangle]
+    extern "C" fn CGSMainConnectionID() -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    #[no_mangle]
+    extern "C" fn CGSSetWindowBackgroundBlurRadius(_: *mut c_void, _: isize, _: i64) -> i32 {
+        0
+    }
+}
+
+#[global_allocator]
+static MEMORY: checkin_ui::big::Big = checkin_ui::big::Big;
+
 // ------------------------------------------------------------------- main --
 
 fn main() {

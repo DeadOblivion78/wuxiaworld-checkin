@@ -4,7 +4,8 @@
 //! in the tray stays small.
 
 mod backdrop;
-mod covers;
+pub mod big;
+pub mod covers;
 mod fmt;
 mod forecast;
 mod idle;

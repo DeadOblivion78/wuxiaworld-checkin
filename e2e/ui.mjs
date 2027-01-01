@@ -96,7 +96,7 @@ for (let i = 0; i < 2; i++) {
 }
 // A state it can't read is reported, not fatal.
 ui.send({ t: 'state', snap: 5 }); await ui.until('problem');
-// A release build waits five minutes for that.
+// A release build waits a minute for that.
 if (process.env.WW_UI_RELEASE) ui.p.stdin.end();
 assert.equal(await Promise.race([ui.ended, wait(8000).then(() => 'still running')]), 0, 'ends by itself once idle');
 assert.doesNotMatch(ui.err(), /panicked/);
