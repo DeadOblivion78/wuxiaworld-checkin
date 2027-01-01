@@ -17,7 +17,7 @@
 //! Remove this module once every wgpu version Slint builds against contains that fix.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSView, NSWindow};
+use objc2_app_kit::{NSView, NSWindow, NSWindowOcclusionState};
 
 /// Makes a window fully transparent for as long as this value lives.
 /// Drop it when the first frame is submitted.
@@ -48,4 +48,11 @@ pub(crate) fn ns_view(winit_window: &winit::window::Window) -> Option<&NSView> {
         return None;
     };
     Some(unsafe { handle.ns_view.cast().as_ref() })
+}
+
+/// Wuxiaworld Check In: whether any of the window is on a screen now.
+pub(crate) fn can_be_seen(winit_window: &winit::window::Window) -> bool {
+    ns_view(winit_window)
+        .and_then(|v| v.window())
+        .is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible))
 }

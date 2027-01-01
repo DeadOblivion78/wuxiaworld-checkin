@@ -25,6 +25,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// As in the app.
+#[global_allocator]
+static MEMORY: checkin_ui::big::Big = checkin_ui::big::Big;
+
 thread_local! {
     static DRAWN: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }

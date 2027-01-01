@@ -270,16 +270,22 @@ features = [
 ]
 default-features = false
 
-[target.'cfg(target_vendor = "apple")'.dependencies.objc2-io-surface]
+[target.'cfg(target_vendor = "apple")'.dependencies.objc2-metal]
 version = "0.3.2"
 features = [
     "std",
-    "objc2",
-    "objc2-core-foundation",
-    "IOSurfaceRef",
-    "IOSurfaceTypes",
-    "bitflags",
-    "libc",
+    "MTLAllocation",
+    "MTLBlitCommandEncoder",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
 ]
 default-features = false
 
@@ -288,7 +294,10 @@ version = "0.3.2"
 features = [
     "std",
     "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-metal",
     "CALayer",
+    "CAMetalLayer",
     "CATransaction",
 ]
 default-features = false

@@ -23,6 +23,9 @@ pub struct WinitSoftwareRenderer {
     surface: RefCell<
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
     >,
+    /// Wuxiaworld Check In: something was drawn that isn't on the screen yet.
+    #[cfg(target_os = "macos")]
+    unshown: std::cell::Cell<bool>,
 }
 
 #[repr(transparent)]
@@ -81,6 +84,8 @@ impl WinitSoftwareRenderer {
             renderer: SoftwareRenderer::new(),
             _context: RefCell::new(None),
             surface: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            unshown: Default::default(),
         }))
     }
 }
@@ -163,6 +168,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                 })
             })
             .collect::<Vec<_>>();
+        // Wuxiaworld Check In: Metal has no picture to give while the window can't
+        // be seen, and waits a second for one. It's shown once it can be: see
+        // `macos::RevealOnFirstFrame` and `WinitWindowEvent::Occluded`.
+        #[cfg(target_os = "macos")]
+        if !damage.is_empty() || self.unshown.get() {
+            self.unshown.set(true);
+            if !crate::macos::can_be_seen(&winit_window) {
+                return Ok(DrawOutcome::Occluded);
+            }
+            winit_window.pre_present_notify();
+            if target_buffer.present_with_damage(&damage).is_err() {
+                return Ok(DrawOutcome::Skipped);
+            }
+            self.unshown.set(false);
+        }
+        #[cfg(not(target_os = "macos"))]
         if !damage.is_empty() {
             winit_window.pre_present_notify();
             target_buffer
